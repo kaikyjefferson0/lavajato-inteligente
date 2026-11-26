@@ -18,7 +18,14 @@ Regras:
 - **Todo PR de funcionalidade vai para `develop`.** Nunca abra PR de `feature/*` para `main`.
 - A release sai de `develop` para `main`: `git switch -c release/1.0.0 develop`, ajustes, PR para `main`,
   tag `v1.0.0` depois do merge e merge de volta em `develop`.
-- O CI precisa estar verde para fazer merge. Proteja `main` e `develop` no GitHub (exigir PR e CI).
+- A branch padrão do repositório é `develop`; releases para `main` são abertas escolhendo `main` como base.
+- O CI precisa estar verde para fazer merge. Os checks obrigatórios têm estes nomes exatos (são os nomes
+  dos jobs em `.github/workflows/ci.yml`, e é assim que o GitHub os identifica):
+  - `Backend (ruff + pytest)`
+  - `Frontend (lint, typecheck, testes, build)`
+  - `Docker (build sem push)`
+- A `main` é protegida (exige PR e CI verde) quando o repositório estiver público. A `develop` aceita commit
+  direto apenas de documentação e ajustes pequenos sem lógica, conforme a seção "Quando precisa de PR".
 - A ordem das funcionalidades está na seção 18 do `docs/ARQUITETURA.md`.
 
 ## Quando precisa de PR

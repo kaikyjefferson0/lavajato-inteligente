@@ -123,17 +123,17 @@ navegador ──HTTPS──▶ Render (1 contêiner, 1 processo)
 | D23 | Campos do cadastro | Mantida e ampliada | Nome, e-mail, celular (E.164, obrigatório), senha e consentimento do WhatsApp |
 | D24 | 400 ou 422 | Mantida | 422 para dados inválidos |
 
-### 3.3 Propostas minhas que precisam do seu aceite
+### 3.3 Propostas P1–P5 (decididas em 26/11/2026)
 
-Estas não estavam no pedido; adotei um padrão para o projeto andar. Troque se quiser.
+Não estavam no pedido original; foram propostas para o projeto andar e decididas em 26/11/2026.
 
-| # | Proposta | Padrão |
-|---|---|---|
-| P1 | Horário de funcionamento e grade de horários (sem isso não há `horarios-disponiveis`) | `abertura=08:00`, `fechamento=18:00`, `intervalo_min=30`, `dias_semana=1,2,3,4,5,6` (seg–sáb), configuráveis pelo admin |
-| P2 | Um pedido ativo por conta e um atendimento ativo por placa | Índices únicos parciais (seção 9) |
-| P3 | Antecedência mínima para agendar | Não permite horário que já passou; sem antecedência mínima |
-| P4 | Limite de tentativas de login | 5 falhas por e-mail+IP em 15 min → 429 (em memória) |
-| P5 | Operador pode marcar `nao_compareceu` à mão antes da tolerância | Sim, registrado em `atendimento_eventos` |
+| # | Proposta | Decisão | Como fica |
+|---|---|---|---|
+| P1 | Horário de funcionamento e grade de horários (sem isso não há `horarios-disponiveis`) | **Aceita** | Abertura 08:00, fechamento 18:00, intervalo de 30 min, segunda a sábado (`abertura`, `fechamento`, `intervalo_min`, `dias_semana=1,2,3,4,5,6`); tudo configurável pelo admin |
+| P2 | Um pedido ativo por conta e um atendimento ativo por placa | **Aceita** | Índices únicos parciais (seção 9) |
+| P3 | Antecedência mínima para agendar | **Ajustada** | Antecedência mínima de 30 min (`antecedencia_min`) e horizonte máximo de 30 dias (`horizonte_dias`), ambos configuráveis pelo admin. Horário que já passou nunca é aceito |
+| P4 | Limite de tentativas de login | **Aceita** | 5 falhas por e-mail+IP em 15 min → 429 (em memória) |
+| P5 | Operador pode marcar `nao_compareceu` à mão antes da tolerância | **Aceita** | Registrado em `atendimento_eventos` |
 
 ---
 
@@ -286,6 +286,10 @@ A tabela de transições é **um dicionário puro** em `modulos/atendimentos/tra
 ### 6.5 Agendamento e capacidade
 
 - `GET /horarios-disponiveis?data=AAAA-MM-DD` devolve a grade do dia (P1) com as vagas livres de cada horário.
+- Janela de agendamento (P3): só vale horário com início **≥ agora + `antecedencia_min`** (padrão 30 min)
+  e data **≤ hoje + `horizonte_dias`** (padrão 30 dias), no fuso de Recife. Horário que já passou nunca é aceito.
+  A grade não mostra horários fora da janela; criar ou remarcar fora dela → **422** `fora_da_janela`.
+- Dia fora de `dias_semana` ou horário fora de `[abertura, fechamento)` → **422** `fora_do_funcionamento`.
 - Ocupam vaga do horário: `agendado`, `aguardando`, `em_lavagem`, `concluido`, `entregue`.
   Liberam: `cancelado` e `nao_compareceu`.
 - A checagem "ocupados < vagas" e o `INSERT`/`UPDATE` ficam **na mesma transação** (`BEGIN IMMEDIATE`). Lotado → **409** `horario_lotado`.
@@ -527,6 +531,8 @@ CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id);
 | `abertura` / `fechamento` | `08:00` / `18:00` | HH:MM (P1) | todos |
 | `intervalo_min` | `30` | 10–120 (P1) | todos |
 | `dias_semana` | `1,2,3,4,5,6` | ISO, 1 = segunda (P1) | todos |
+| `antecedencia_min` | `30` | 0–1440 (P3) | todos |
+| `horizonte_dias` | `30` | 1–365 (P3) | todos |
 | `whatsapp_avisos` | `["agendado","check_in","concluiu","entrega"]` | subconjunto dos 5 tipos | admin |
 
 ---
@@ -556,7 +562,7 @@ CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id);
 | 403 | Logado com papel errado | `sem_permissao` |
 | 404 | Não existe **ou não é seu** | `nao_encontrado` |
 | 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso` |
-| 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio` |
+| 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio`, `fora_da_janela`, `fora_do_funcionamento` |
 | 429 | Muitas tentativas de login (P4) | `muitas_tentativas` |
 | 500 / 503 | Erro interno / banco fora | `erro_interno`, `erro_banco`, `banco_indisponivel` |
 
@@ -814,7 +820,6 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 
 | Item | Situação |
 |---|---|
-| Propostas P1–P5 (seção 3.3) | Aguardam seu aceite |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |
 | Render free dorme | Conexões SSE caem; tarefas periódicas param (mitigado pela varredura nas leituras) |
