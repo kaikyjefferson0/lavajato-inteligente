@@ -1,6 +1,7 @@
 /**
- * Sessão do usuário no front. A fonte da verdade é GET /usuarios/eu (TanStack Query):
- * 401 vira `null` (ninguém logado), não erro. O cookie é HttpOnly: o front nunca vê o token.
+ * Sessão do usuário no front. A fonte da verdade é GET /sessoes/atual (TanStack Query): rota
+ * pública que sempre responde 200, com `autenticado: false` quando ninguém está logado. Assim as
+ * telas públicas não geram 401 no console. O cookie é HttpOnly: o front nunca vê o token.
  */
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
@@ -16,12 +17,20 @@ export type Usuario = {
   whatsapp_consentimento: boolean
   papel: Papel
   ativo: boolean
+  /** Senha provisória: só libera o app depois de criar a própria senha. */
+  deve_trocar_senha: boolean
 }
 
 export type SessaoAberta = {
-  usuario: { id: number; nome: string; papel: Papel }
+  usuario: { id: number; nome: string; papel: Papel; deve_trocar_senha: boolean }
   destino: string
 }
+
+export type EstadoSessao = { autenticado: boolean; usuario: Usuario | null }
+
+export type DadosTrocaDeSenha = { senha_atual: string; senha_nova: string }
+
+export const ROTA_TROCAR_SENHA = '/trocar-senha'
 
 export type DadosLogin = { email: string; senha: string }
 
@@ -50,13 +59,14 @@ export function podeAcessar(papel: Papel, permitidos: readonly Papel[]): boolean
   return papel === 'admin' && permitidos.includes('operador')
 }
 
+/** Para onde o usuário vai depois de entrar: a troca de senha pendente vem antes de tudo. */
+export function destinoDoUsuario(usuario: { papel: Papel; deve_trocar_senha: boolean }): string {
+  return usuario.deve_trocar_senha ? ROTA_TROCAR_SENHA : DESTINO_POR_PAPEL[usuario.papel]
+}
+
 export async function buscarUsuarioAtual(): Promise<Usuario | null> {
-  try {
-    return await api.get<Usuario>('/usuarios/eu')
-  } catch (erro) {
-    if (erro instanceof ErroApi && erro.status === 401) return null
-    throw erro
-  }
+  const estado = await api.get<EstadoSessao>('/sessoes/atual')
+  return estado.autenticado ? estado.usuario : null
 }
 
 export function useUsuarioAtual() {
@@ -87,6 +97,15 @@ export function useCriarConta() {
       await carregarUsuario(queryClient)
       return sessao
     },
+  })
+}
+
+export function useTrocarSenha() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (dados: DadosTrocaDeSenha) => api.patch<Usuario>('/usuarios/eu/senha', dados),
+    // A resposta já é o usuário atualizado (deve_trocar_senha: false): a rota protegida libera.
+    onSuccess: (usuario) => queryClient.setQueryData(CHAVE_USUARIO, usuario),
   })
 }
 

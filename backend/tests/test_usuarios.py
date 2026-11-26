@@ -61,6 +61,7 @@ def test_cadastro_cria_cliente_ja_logado(cliente: TestClient, banco_temporario: 
         "whatsapp_consentimento": True,
         "papel": "cliente",
         "ativo": True,
+        "deve_trocar_senha": False,
     }
     linha = _linha(banco_temporario, "SELECT * FROM usuarios WHERE id = ?", (eu["id"],))
     assert linha["senha_hash"].startswith("scrypt$16384$8$1$")

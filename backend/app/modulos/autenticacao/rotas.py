@@ -1,5 +1,6 @@
-"""POST /sessoes (login) e DELETE /sessoes/atual (logout)."""
+"""POST /sessoes (login), GET /sessoes/atual (há sessão?) e DELETE /sessoes/atual (logout)."""
 
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Request, Response, status
@@ -11,14 +12,17 @@ from app.modulos.autenticacao import repositorio
 from app.modulos.autenticacao.dependencias import (
     DESTINO_POR_PAPEL,
     ConexaoDep,
-    UsuarioLogadoDep,
+    SessaoValidaDep,
     agora_utc,
     apagar_cookie,
     duracao_sessao,
     gravar_cookie,
+    resolver_sessao,
 )
 from app.modulos.autenticacao.esquemas import Login, SessaoAberta, UsuarioResumo
 from app.modulos.autenticacao.limite import LimiteTentativas
+from app.modulos.usuarios import repositorio as repositorio_usuarios
+from app.modulos.usuarios.esquemas import EstadoSessao
 
 router = APIRouter(prefix="/sessoes", tags=["sessões"])
 
@@ -31,13 +35,47 @@ def abrir_sessao(conexao: Conexao, response: Response, usuario: Any) -> SessaoAb
         token = repositorio.criar_sessao(conexao, usuario["id"], agora, duracao_sessao())
     gravar_cookie(response, token)
     return SessaoAberta(
-        usuario=UsuarioResumo(id=usuario["id"], nome=usuario["nome"], papel=usuario["papel"]),
+        usuario=UsuarioResumo(
+            id=usuario["id"],
+            nome=usuario["nome"],
+            papel=usuario["papel"],
+            deve_trocar_senha=bool(usuario["deve_trocar_senha"]),
+        ),
         destino=DESTINO_POR_PAPEL[usuario["papel"]],
     )
 
 
-def _limite(request: Request) -> LimiteTentativas:
+def limite_login(request: Request) -> LimiteTentativas:
     return request.app.state.limite_login
+
+
+def chave_limite(email: str, request: Request) -> str:
+    """Chave do limite da P4: e-mail + IP."""
+    ip = request.client.host if request.client else "desconhecido"
+    return f"{email}|{ip}"
+
+
+def recusar_se_bloqueado(limite: LimiteTentativas, chave: str, agora: datetime) -> None:
+    espera = limite.segundos_de_espera(chave, agora)
+    if espera:
+        raise ErroApp(
+            429,
+            "muitas_tentativas",
+            "Muitas tentativas. Espere alguns minutos e tente de novo",
+            headers={"Retry-After": str(espera)},
+        )
+
+
+@router.get(
+    "/atual", response_model=EstadoSessao, summary="Há alguém logado? (público, sempre 200)"
+)
+def sessao_atual(request: Request, response: Response, conexao: ConexaoDep) -> Any:
+    """Para o front saber se há sessão sem gerar 401 no console das telas públicas."""
+    usuario = resolver_sessao(request, response, conexao)
+    if usuario is None:
+        return EstadoSessao(autenticado=False)
+    linha = repositorio_usuarios.buscar_por_id(conexao, usuario.id)
+    return EstadoSessao(autenticado=True, usuario=repositorio_usuarios.para_dict(linha))
 
 
 @router.post(
@@ -51,22 +89,15 @@ def _limite(request: Request) -> LimiteTentativas:
     },
 )
 def entrar(dados: Login, request: Request, response: Response, conexao: ConexaoDep) -> Any:
-    ip = request.client.host if request.client else "desconhecido"
-    chave = f"{dados.email}|{ip}"
-    limite = _limite(request)
+    chave = chave_limite(dados.email, request)
+    limite = limite_login(request)
     agora = agora_utc()
-
-    espera = limite.segundos_de_espera(chave, agora)
-    if espera:
-        raise ErroApp(
-            429,
-            "muitas_tentativas",
-            "Muitas tentativas. Espere alguns minutos e tente de novo",
-            headers={"Retry-After": str(espera)},
-        )
+    recusar_se_bloqueado(limite, chave, agora)
 
     usuario = conexao.execute(
-        "SELECT id, nome, papel, ativo, senha_hash FROM usuarios WHERE email = ?", (dados.email,)
+        "SELECT id, nome, papel, ativo, senha_hash, deve_trocar_senha FROM usuarios "
+        "WHERE email = ?",
+        (dados.email,),
     ).fetchone()
     # Sem conta, o scrypt roda do mesmo jeito: o tempo de resposta não revela se o e-mail existe.
     senha_confere = verificar_senha(dados.senha, usuario["senha_hash"] if usuario else HASH_FALSO)
@@ -84,7 +115,7 @@ def entrar(dados: Login, request: Request, response: Response, conexao: ConexaoD
     summary="Sair (logout)",
     response_class=Response,
 )
-def sair(usuario: UsuarioLogadoDep, conexao: ConexaoDep) -> Response:
+def sair(usuario: SessaoValidaDep, conexao: ConexaoDep) -> Response:
     with conexao:
         repositorio.apagar_sessao(conexao, usuario.sessao_id)
     resposta = Response(status_code=status.HTTP_204_NO_CONTENT)

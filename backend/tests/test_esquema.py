@@ -131,7 +131,7 @@ def test_banco_vazio_recebe_todas_as_migracoes_em_ordem(tmp_path: Path) -> None:
     finally:
         con.close()
 
-    assert aplicadas == [1, 2, 3, 4, 5]
+    assert aplicadas == [m.versao for m in MIGRACOES]
     assert [(linha["versao"], linha["nome"]) for linha in linhas] == [
         (m.versao, m.nome) for m in MIGRACOES
     ]
@@ -400,7 +400,7 @@ def test_migracoes_pelo_adaptador_do_turso(tmp_path: Path) -> None:
     conexao = ConexaoTurso(sqlite3.connect(arquivo, check_same_thread=False))
     try:
         conexao.execute("PRAGMA foreign_keys = ON")
-        assert executar_migracoes(conexao) == [1, 2, 3, 4, 5]
+        assert executar_migracoes(conexao) == [m.versao for m in MIGRACOES]
         assert executar_migracoes(conexao) == []
         assert versao_atual(conexao) == len(MIGRACOES)
         assert tabelas_faltando(conexao) == []

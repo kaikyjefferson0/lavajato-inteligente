@@ -47,7 +47,12 @@ def test_login_devolve_o_usuario_e_o_destino_do_papel(
     corpo = entrar(cliente, f"{papel}@exemplo.com")
 
     assert corpo == {
-        "usuario": {"id": usuario_id, "nome": "Ana Lima", "papel": papel},
+        "usuario": {
+            "id": usuario_id,
+            "nome": "Ana Lima",
+            "papel": papel,
+            "deve_trocar_senha": False,
+        },
         "destino": destino,
     }
     assert cliente.get(EU).json()["papel"] == papel

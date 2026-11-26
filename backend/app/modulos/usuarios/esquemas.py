@@ -50,6 +50,19 @@ class Usuario(BaseModel):
     whatsapp_consentimento: bool
     papel: Literal["cliente", "operador", "admin"]
     ativo: bool
+    deve_trocar_senha: bool
+
+
+class EstadoSessao(BaseModel):
+    """GET /sessoes/atual: sempre 200. `usuario` só vem com `autenticado: true`."""
+
+    autenticado: bool
+    usuario: Usuario | None = None
+
+
+class TrocaDeSenha(BaseModel):
+    senha_atual: Annotated[str, Field(min_length=1, max_length=128)]
+    senha_nova: Senha
 
 
 class ListaUsuarios(BaseModel):

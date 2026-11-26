@@ -1,7 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
-import { logadoComo, renderizarEm, respostaJson, usuarioFalso } from '@/test/renderizar'
+import { logadoComo, renderizarEm, respostaJson, sessaoDe, usuarioFalso } from '@/test/renderizar'
 
 function corpoDe(init: RequestInit | undefined): unknown {
   return JSON.parse(String(init?.body))
@@ -29,14 +29,11 @@ describe('Entrar', () => {
       'POST /sessoes': () => {
         logado = true
         return respostaJson(201, {
-          usuario: { id: 7, nome: 'Davi', papel: 'operador' },
+          usuario: { id: 7, nome: 'Davi', papel: 'operador', deve_trocar_senha: false },
           destino: '/operador',
         })
       },
-      'GET /usuarios/eu': () =>
-        logado
-          ? respostaJson(200, usuarioFalso('operador', { nome: 'Davi' }))
-          : respostaJson(401, { erro: { codigo: 'nao_autenticado', mensagem: 'x' } }),
+      'GET /sessoes/atual': () => sessaoDe(logado ? usuarioFalso('operador', { nome: 'Davi' }) : null),
     })
     const usuario = userEvent.setup()
     const { router } = renderizarEm('/login')
@@ -47,8 +44,7 @@ describe('Entrar', () => {
 
     expect(await screen.findByRole('heading', { name: 'Operação' })).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/operador')
-    expect(screen.getByText('Davi')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Sair' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Davi Operador' })).toBeInTheDocument()
     const login = fetchFalso.mock.calls.find((c) => String(c[0]).endsWith('/sessoes'))
     expect(corpoDe(login?.[1])).toEqual({ email: 'davi@lavajato.com', senha: 'senha123' })
     expect((login?.[1]?.headers as Record<string, string>)['Content-Type']).toBe('application/json')
@@ -142,14 +138,11 @@ describe('Criar conta', () => {
       'POST /usuarios': () => {
         logado = true
         return respostaJson(201, {
-          usuario: { id: 3, nome: 'Carla', papel: 'cliente' },
+          usuario: { id: 3, nome: 'Carla', papel: 'cliente', deve_trocar_senha: false },
           destino: '/cliente',
         })
       },
-      'GET /usuarios/eu': () =>
-        logado
-          ? respostaJson(200, usuarioFalso('cliente', { nome: 'Carla' }))
-          : respostaJson(401, { erro: { codigo: 'nao_autenticado', mensagem: 'x' } }),
+      'GET /sessoes/atual': () => sessaoDe(logado ? usuarioFalso('cliente', { nome: 'Carla' }) : null),
     })
     const { usuario, router } = await abrirAba()
 
@@ -220,10 +213,7 @@ describe('Sair', () => {
   it('apaga a sessão e volta para /login', async () => {
     let logado = true
     const fetchFalso = logadoComo(null, {
-      'GET /usuarios/eu': () =>
-        logado
-          ? respostaJson(200, usuarioFalso('cliente'))
-          : respostaJson(401, { erro: { codigo: 'nao_autenticado', mensagem: 'x' } }),
+      'GET /sessoes/atual': () => sessaoDe(logado ? usuarioFalso('cliente') : null),
       'DELETE /sessoes/atual': () => {
         logado = false
         return new Response(null, { status: 204 })
@@ -232,7 +222,8 @@ describe('Sair', () => {
     const usuario = userEvent.setup()
     const { router } = renderizarEm('/cliente')
 
-    await usuario.click(await screen.findByRole('button', { name: 'Sair' }))
+    await usuario.click(await screen.findByRole('button', { name: 'Ana Lima Cliente' }))
+    await usuario.click(await screen.findByRole('menuitem', { name: 'Sair' }))
 
     expect(await screen.findByRole('heading', { name: 'Acesse sua conta' })).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/login')

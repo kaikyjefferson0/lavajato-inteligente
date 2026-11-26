@@ -3,18 +3,27 @@ import type { ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { mensagemDeErro } from '@/lib/api'
-import { DESTINO_POR_PAPEL, podeAcessar, useUsuarioAtual, type Papel } from '@/lib/auth'
+import {
+  DESTINO_POR_PAPEL,
+  podeAcessar,
+  ROTA_TROCAR_SENHA,
+  useUsuarioAtual,
+  type Papel,
+} from '@/lib/auth'
 
 type Props = {
   papeis: readonly Papel[]
   children: ReactNode
+  /** Só a tela de troca de senha: abre mesmo com a troca pendente (as outras mandam para ela). */
+  telaDaTrocaDeSenha?: boolean
 }
 
 /**
  * Só UX: a barreira real é a API (401/403).
- * Sem sessão → /login. Papel errado → a tela do próprio papel. Admin entra nas de operador.
+ * Sem sessão → /login. Senha provisória → /trocar-senha. Papel errado → a tela do próprio
+ * papel. Admin entra nas de operador.
  */
-export function RotaProtegida({ papeis, children }: Props) {
+export function RotaProtegida({ papeis, children, telaDaTrocaDeSenha = false }: Props) {
   const usuario = useUsuarioAtual()
   const local = useLocation()
 
@@ -42,6 +51,10 @@ export function RotaProtegida({ papeis, children }: Props) {
 
   if (usuario.data === null) {
     return <Navigate to="/login" replace state={{ de: local.pathname }} />
+  }
+
+  if (usuario.data.deve_trocar_senha && !telaDaTrocaDeSenha) {
+    return <Navigate to={ROTA_TROCAR_SENHA} replace />
   }
 
   if (!podeAcessar(usuario.data.papel, papeis)) {

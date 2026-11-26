@@ -28,6 +28,11 @@ export const SEM_SESSAO = {
   erro: { codigo: 'nao_autenticado', mensagem: 'Entre na sua conta para continuar' },
 }
 
+/** Resposta de GET /sessoes/atual (sempre 200). */
+export function sessaoDe(usuario: Usuario | null): Response {
+  return respostaJson(200, { autenticado: usuario !== null, usuario })
+}
+
 export function usuarioFalso(papel: Usuario['papel'], extra: Partial<Usuario> = {}): Usuario {
   return {
     id: 1,
@@ -37,6 +42,7 @@ export function usuarioFalso(papel: Usuario['papel'], extra: Partial<Usuario> = 
     whatsapp_consentimento: true,
     papel,
     ativo: true,
+    deve_trocar_senha: false,
     ...extra,
   }
 }
@@ -44,8 +50,8 @@ export function usuarioFalso(papel: Usuario['papel'], extra: Partial<Usuario> = 
 type Rota = (init: RequestInit | undefined) => Response | Promise<Response>
 
 /**
- * fetch falso por "MÉTODO /caminho" (sem o /api/v1). O que não estiver mapeado: /health ok
- * e /usuarios/eu sem sessão (401).
+ * fetch falso por "MÉTODO /caminho" (sem o /api/v1). O que não estiver mapeado: /health ok,
+ * /sessoes/atual sem sessão (200, autenticado: false) e /usuarios/eu sem sessão (401).
  */
 export function simularApi(rotasFalsas: Record<string, Rota> = {}) {
   const fetchFalso = vi.fn(async (entrada: RequestInfo | URL, init?: RequestInit) => {
@@ -54,6 +60,7 @@ export function simularApi(rotasFalsas: Record<string, Rota> = {}) {
     const rota = rotasFalsas[chave]
     if (rota) return rota(init)
     if (chave === 'GET /health') return respostaJson(200, { status: 'ok' })
+    if (chave === 'GET /sessoes/atual') return sessaoDe(null)
     if (chave === 'GET /usuarios/eu') return respostaJson(401, SEM_SESSAO)
     return respostaJson(404, { erro: { codigo: 'nao_encontrado', mensagem: 'Recurso não encontrado' } })
   })
@@ -63,8 +70,7 @@ export function simularApi(rotasFalsas: Record<string, Rota> = {}) {
 
 export function logadoComo(usuario: Usuario | null, rotasFalsas: Record<string, Rota> = {}) {
   return simularApi({
-    'GET /usuarios/eu': () =>
-      usuario ? respostaJson(200, usuario) : respostaJson(401, SEM_SESSAO),
+    'GET /sessoes/atual': () => sessaoDe(usuario),
     ...rotasFalsas,
   })
 }

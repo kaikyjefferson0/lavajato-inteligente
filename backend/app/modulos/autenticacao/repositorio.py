@@ -25,7 +25,8 @@ def criar_sessao(conexao: Conexao, usuario_id: int, agora: datetime, duracao: ti
 def buscar_sessao(conexao: Conexao, token: str) -> Any:
     """Sessão + usuário dono, ou None. Não filtra validade: quem chama confere."""
     return conexao.execute(
-        "SELECT s.id AS sessao_id, s.expira_em, u.id, u.nome, u.email, u.papel, u.ativo "
+        "SELECT s.id AS sessao_id, s.expira_em, u.id, u.nome, u.email, u.papel, u.ativo, "
+        "u.deve_trocar_senha "
         "FROM sessoes s JOIN usuarios u ON u.id = s.usuario_id WHERE s.token_hash = ?",
         (hash_token(token),),
     ).fetchone()
@@ -49,3 +50,9 @@ def apagar_sessoes_do_usuario(conexao: Conexao, usuario_id: int) -> None:
 def limpar_sessoes_expiradas(conexao: Conexao, agora: datetime) -> None:
     # Texto ISO UTC com o mesmo formato: a comparação de texto é cronológica.
     conexao.execute("DELETE FROM sessoes WHERE expira_em <= ?", (iso(agora),))
+
+
+def apagar_outras_sessoes(conexao: Conexao, usuario_id: int, manter_sessao_id: int) -> None:
+    conexao.execute(
+        "DELETE FROM sessoes WHERE usuario_id = ? AND id <> ?", (usuario_id, manter_sessao_id)
+    )

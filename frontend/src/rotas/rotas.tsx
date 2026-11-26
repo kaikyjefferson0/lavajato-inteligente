@@ -3,6 +3,7 @@ import { LayoutBase } from '@/components/layout/LayoutBase'
 import { Inicio } from '@/paginas/Inicio'
 import { Login } from '@/paginas/Login'
 import { Admin, Cliente, NaoEncontrada, Operador } from '@/paginas/Telas'
+import { TrocarSenha } from '@/paginas/TrocarSenha'
 import { RotaProtegida } from '@/rotas/RotaProtegida'
 
 /**
@@ -36,6 +37,14 @@ export const rotas: RouteObject[] = [
         element: (
           <RotaProtegida papeis={['admin']}>
             <Admin />
+          </RotaProtegida>
+        ),
+      },
+      {
+        path: 'trocar-senha',
+        element: (
+          <RotaProtegida papeis={['cliente', 'operador', 'admin']} telaDaTrocaDeSenha>
+            <TrocarSenha />
           </RotaProtegida>
         ),
       },

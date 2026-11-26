@@ -14,6 +14,7 @@ class UsuarioResumo(BaseModel):
     id: int
     nome: str
     papel: Literal["cliente", "operador", "admin"]
+    deve_trocar_senha: bool
 
 
 class SessaoAberta(BaseModel):

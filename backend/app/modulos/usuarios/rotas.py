@@ -2,18 +2,25 @@
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Request, Response, status
 
 from app.core.erros import ErroApp
+from app.core.seguranca import verificar_senha
 from app.modulos.autenticacao import repositorio as sessoes
 from app.modulos.autenticacao.dependencias import (
     AdminDep,
     ConexaoDep,
+    SessaoValidaDep,
     UsuarioLogadoDep,
     agora_utc,
 )
 from app.modulos.autenticacao.esquemas import SessaoAberta
-from app.modulos.autenticacao.rotas import abrir_sessao
+from app.modulos.autenticacao.rotas import (
+    abrir_sessao,
+    chave_limite,
+    limite_login,
+    recusar_se_bloqueado,
+)
 from app.modulos.usuarios import repositorio
 from app.modulos.usuarios.esquemas import (
     AtualizacaoPeloAdmin,
@@ -21,6 +28,7 @@ from app.modulos.usuarios.esquemas import (
     CadastroCliente,
     ListaUsuarios,
     NovoOperador,
+    TrocaDeSenha,
     Usuario,
 )
 
@@ -53,7 +61,45 @@ def cadastrar_cliente(dados: CadastroCliente, response: Response, conexao: Conex
 
 
 @router.get("/eu", response_model=Usuario, summary="Meus dados")
-def meus_dados(usuario: UsuarioLogadoDep, conexao: ConexaoDep) -> Any:
+def meus_dados(usuario: SessaoValidaDep, conexao: ConexaoDep) -> Any:
+    """Liberada mesmo com a troca de senha pendente (o front lê `deve_trocar_senha` aqui)."""
+    return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario.id))
+
+
+@router.patch(
+    "/eu/senha",
+    response_model=Usuario,
+    summary="Trocar a minha senha",
+    responses={
+        422: {"description": "Senha atual incorreta, senha nova fraca ou igual à atual"},
+        429: {"description": "Muitas tentativas"},
+    },
+)
+def trocar_minha_senha(
+    dados: TrocaDeSenha,
+    usuario: SessaoValidaDep,
+    request: Request,
+    conexao: ConexaoDep,
+) -> Any:
+    """Confere a senha atual, grava a nova, zera `deve_trocar_senha` e encerra as OUTRAS sessões.
+
+    Senha atual errada conta como falha no limite da P4 (mesma chave e-mail + IP do login).
+    """
+    limite = limite_login(request)
+    chave = chave_limite(usuario.email, request)
+    agora = agora_utc()
+    recusar_se_bloqueado(limite, chave, agora)
+
+    if not verificar_senha(dados.senha_atual, repositorio.senha_hash(conexao, usuario.id)):
+        limite.registrar_falha(chave, agora)
+        raise ErroApp(422, "senha_atual_incorreta", "A senha atual não confere")
+    if dados.senha_nova == dados.senha_atual:
+        raise ErroApp(422, "senha_nova_igual", "A senha nova precisa ser diferente da atual")
+
+    limite.limpar(chave)
+    with conexao:
+        repositorio.gravar_nova_senha(conexao, usuario.id, dados.senha_nova, agora)
+        sessoes.apagar_outras_sessoes(conexao, usuario.id, usuario.sessao_id)
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario.id))
 
 
@@ -87,7 +133,10 @@ def listar_usuarios(
     responses={409: {"description": "E-mail já cadastrado"}},
 )
 def criar_operador(dados: NovoOperador, admin: AdminDep, conexao: ConexaoDep) -> Any:
-    """Cria um operador com a senha provisória informada pelo admin."""
+    """Cria um operador com a senha provisória informada pelo admin.
+
+    Ele nasce com `deve_trocar_senha = 1`: só usa a API depois de criar a própria senha.
+    """
     with conexao:
         usuario_id = repositorio.criar_usuario(
             conexao,
@@ -97,6 +146,7 @@ def criar_operador(dados: NovoOperador, admin: AdminDep, conexao: ConexaoDep) ->
             papel="operador",
             celular=dados.celular,
             criado_por_id=admin.id,
+            deve_trocar_senha=True,
             agora=agora_utc(),
         )
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario_id))

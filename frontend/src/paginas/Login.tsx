@@ -1,14 +1,14 @@
-import { CircleAlert, LoaderCircle } from 'lucide-react'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useNavigate } from 'react-router'
 import { Campo, CampoSenha } from '@/components/formulario/Campo'
-import { Button } from '@/components/ui/button'
+import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ErroApi, mensagemDeErro } from '@/lib/api'
+import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
 import {
-  DESTINO_POR_PAPEL,
+  destinoDoUsuario,
   errosDeCampo,
   useCriarConta,
   useEntrar,
@@ -22,51 +22,6 @@ import {
   validarNome,
   validarSenha,
 } from '@/lib/validacao'
-
-type Erros<C extends string> = Partial<Record<C, string | null>>
-
-/** Erro da API numa linha, perto do botão. role=alert: anunciado assim que aparece. */
-function ErroDoEnvio({ mensagem }: { mensagem: string | null }) {
-  if (!mensagem) return null
-  return (
-    <p
-      role="alert"
-      className="flex items-start gap-2 rounded-lg bg-destructive-soft px-3 py-2.5 text-sm font-medium text-destructive"
-    >
-      <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      {mensagem}
-    </p>
-  )
-}
-
-type PropsBotao = {
-  enviando: boolean
-  texto: string
-  textoEnviando: string
-  /** Avisa que o envio começou (antes do blur do campo), para o erro do blur não mover o botão. */
-  aoPressionar: () => void
-}
-
-function BotaoEnviar({ enviando, texto, textoEnviando, aoPressionar }: PropsBotao) {
-  return (
-    <Button
-      type="submit"
-      size="lg"
-      className="w-full"
-      disabled={enviando}
-      onPointerDown={aoPressionar}
-    >
-      {enviando && <LoaderCircle aria-hidden="true" className="size-5 motion-safe:animate-spin" />}
-      {enviando ? textoEnviando : texto}
-    </Button>
-  )
-}
-
-/** Foca o primeiro campo com erro, na ordem do formulário (ids `${prefixo}-${campo}`). */
-function focarPrimeiroErro<C extends string>(prefixo: string, ordem: readonly C[], erros: Erros<C>) {
-  const primeiro = ordem.find((campo) => erros[campo])
-  if (primeiro) document.getElementById(`${prefixo}-${primeiro}`)?.focus()
-}
 
 function FormEntrar() {
   const id = useId()
@@ -92,7 +47,7 @@ function FormEntrar() {
     }
     entrar.mutate(
       { email: email.trim(), senha },
-      { onSuccess: (sessao) => void navegar(sessao.destino, { replace: true }) },
+      { onSuccess: (sessao) => void navegar(destinoDoUsuario(sessao.usuario), { replace: true }) },
     )
   }
 
@@ -193,7 +148,7 @@ function FormCriarConta() {
         whatsapp_consentimento: consentimento,
       },
       {
-        onSuccess: (sessao) => void navegar(sessao.destino, { replace: true }),
+        onSuccess: (sessao) => void navegar(destinoDoUsuario(sessao.usuario), { replace: true }),
         onError: (erro) => {
           // Erro de um campo (422 ou e-mail em uso) aparece no próprio campo.
           const doServidor: Erros<CampoCadastro> = errosDeCampo(erro)
@@ -297,7 +252,7 @@ export function Login() {
   const usuario = useUsuarioAtual()
 
   if (usuario.data) {
-    return <Navigate to={DESTINO_POR_PAPEL[usuario.data.papel]} replace />
+    return <Navigate to={destinoDoUsuario(usuario.data)} replace />
   }
 
   return (

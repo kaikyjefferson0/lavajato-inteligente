@@ -9,7 +9,7 @@ from app.core.erros import ErroApp
 from app.core.seguranca import gerar_hash_senha
 from app.modulos.autenticacao.repositorio import iso
 
-_COLUNAS = "id, nome, email, celular, whatsapp_consentimento, papel, ativo"
+_COLUNAS = "id, nome, email, celular, whatsapp_consentimento, papel, ativo, deve_trocar_senha"
 
 
 def para_dict(linha: Any) -> dict[str, Any]:
@@ -21,6 +21,7 @@ def para_dict(linha: Any) -> dict[str, Any]:
         "whatsapp_consentimento": bool(linha["whatsapp_consentimento"]),
         "papel": linha["papel"],
         "ativo": bool(linha["ativo"]),
+        "deve_trocar_senha": bool(linha["deve_trocar_senha"]),
     }
 
 
@@ -47,6 +48,7 @@ def criar_usuario(
     celular: str | None = None,
     whatsapp_consentimento: bool = False,
     criado_por_id: int | None = None,
+    deve_trocar_senha: bool = False,
 ) -> int:
     """Insere o usuário (sem commit). E-mail repetido → 409 `email_em_uso`."""
     if email_em_uso(conexao, email):
@@ -55,8 +57,8 @@ def criar_usuario(
         cursor = conexao.execute(
             "INSERT INTO usuarios (nome, email, celular, whatsapp_consentimento, "
             "whatsapp_consentimento_em, senha_hash, papel, criado_por_id, "
-            "criado_em, atualizado_em) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "deve_trocar_senha, criado_em, atualizado_em) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 nome,
                 email,
@@ -66,6 +68,7 @@ def criar_usuario(
                 gerar_hash_senha(senha),
                 papel,
                 criado_por_id,
+                int(deve_trocar_senha),
                 iso(agora),
                 iso(agora),
             ),
@@ -140,3 +143,18 @@ def contar_admins_ativos(conexao: Conexao) -> int:
 def existe_admin(conexao: Conexao) -> bool:
     linha = conexao.execute("SELECT 1 FROM usuarios WHERE papel = 'admin' LIMIT 1").fetchone()
     return linha is not None
+
+
+def senha_hash(conexao: Conexao, usuario_id: int) -> str:
+    linha = conexao.execute(
+        "SELECT senha_hash FROM usuarios WHERE id = ?", (usuario_id,)
+    ).fetchone()
+    return str(linha["senha_hash"])
+
+
+def gravar_nova_senha(conexao: Conexao, usuario_id: int, senha: str, agora: datetime) -> None:
+    """Grava o hash da senha nova e libera o usuário (deve_trocar_senha = 0)."""
+    conexao.execute(
+        "UPDATE usuarios SET senha_hash = ?, deve_trocar_senha = 0, atualizado_em = ? WHERE id = ?",
+        (gerar_hash_senha(senha), iso(agora), usuario_id),
+    )
