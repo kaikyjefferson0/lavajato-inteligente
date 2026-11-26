@@ -1,0 +1,823 @@
+# Arquitetura do lavajato-inteligente
+
+> **Fonte da verdade do projeto.** Se o código e este documento discordarem, um dos dois está errado:
+> corrija no mesmo PR. Mudou uma decisão, rota, tabela, status ou variável? Atualize aqui.
+>
+> Base: `docs/PLANO-REFERENCIA.md` (projeto antigo, FastAPI + HTML puro). Os requisitos, as decisões
+> D1 a D24 e o modelo de dados de lá servem de ponto de partida; **o que está aqui substitui** o que
+> for diferente lá (ver a seção 3).
+
+Sumário
+
+1. [Visão geral](#1-visão-geral)
+2. [Stack](#2-stack)
+3. [Decisões](#3-decisões)
+4. [Estrutura do repositório](#4-estrutura-do-repositório)
+5. [Perfis, sessão e autorização](#5-perfis-sessão-e-autorização)
+6. [Fluxo do atendimento](#6-fluxo-do-atendimento)
+7. [Fila com prioridade](#7-fila-com-prioridade)
+8. [Tempo previsto](#8-tempo-previsto)
+9. [Modelo de dados](#9-modelo-de-dados)
+10. [API REST /api/v1](#10-api-rest-apiv1)
+11. [Tempo real (SSE)](#11-tempo-real-sse)
+12. [Notificações: chat, WhatsApp e console](#12-notificações-chat-whatsapp-e-console)
+13. [Mensagens do bot e de entrega](#13-mensagens-do-bot-e-de-entrega)
+14. [Telas](#14-telas)
+15. [Design da base do front](#15-design-da-base-do-front)
+16. [Datas, fuso e dinheiro](#16-datas-fuso-e-dinheiro)
+17. [Infraestrutura: Docker, CI e deploy](#17-infraestrutura-docker-ci-e-deploy)
+18. [Git Flow e ordem das funcionalidades](#18-git-flow-e-ordem-das-funcionalidades)
+19. [Pendências e riscos conhecidos](#19-pendências-e-riscos-conhecidos)
+
+---
+
+## 1. Visão geral
+
+Sistema de **agendamento e fila do dia** para um lava-jato, com três perfis:
+
+| Perfil | Quem é | O que faz |
+|---|---|---|
+| **cliente** | Quem tem conta (cadastro público) | Agenda data, horário e tipo de lavagem; remarca ou cancela enquanto "agendado"; acompanha a fila e conversa com o bot |
+| **operador** | Funcionário, criado pelo admin | Faz o check-in, cadastra o cliente de balcão, inicia, conclui e entrega |
+| **admin** | O dono, criado uma vez na subida | Tudo o que o operador faz, mais histórico, finanças, configurações e equipe |
+
+Um único serviço web: o **FastAPI** atende a API REST em `/api/v1` e entrega o **React** compilado.
+Atualizações em tempo real por **SSE** e avisos por **WhatsApp Cloud API**.
+
+```
+navegador ──HTTPS──▶ Render (1 contêiner, 1 processo)
+                       ├─ /api/v1/*      FastAPI (REST + SSE em /api/v1/eventos)
+                       ├─ /docs          Swagger
+                       └─ /*             React compilado (fallback para index.html)
+                              │
+                              ├──▶ Turso (SQLite na nuvem, HTTP)    ← produção
+                              └──▶ graph.facebook.com (WhatsApp)    ← avisos
+```
+
+---
+
+## 2. Stack
+
+| Camada | Escolha | Observação |
+|---|---|---|
+| Front | React 19 + TypeScript (strict) + Vite | `noUncheckedIndexedAccess` ligado |
+| Estilo | Tailwind CSS v4 + shadcn/ui (Radix) | Tokens em `frontend/src/index.css` (seção 15) |
+| Rotas do front | React Router | Rotas protegidas por papel (só UX) |
+| Dados no front | TanStack Query | Cliente HTTP em `src/lib/api.ts` |
+| Qualidade do front | ESLint (typescript-eslint) + Vitest + Testing Library | TypeScript fixado em 6.0: o typescript-eslint ainda não suporta o 7 |
+| Back | Python 3.14 + FastAPI + Uvicorn | Gerenciado com **uv** (`pyproject.toml` + `uv.lock`) |
+| Qualidade do back | pytest + ruff (lint e formatação) | |
+| Banco | SQLite local; **Turso** em produção | Migrações versionadas na tabela `schema_migracoes` |
+| Tempo real | SSE em `GET /api/v1/eventos` | Hub em memória: exige 1 processo |
+| Notificação | WhatsApp Cloud API (oficial da Meta) | Modelos aprovados pela Meta |
+| Entrega | Docker multi-stage, docker-compose (dev), GitHub Actions, Render | |
+
+---
+
+## 3. Decisões
+
+### 3.1 Decisões deste projeto (substituem o plano antigo)
+
+| # | Decisão |
+|---|---|
+| A1 | **Existe agendamento** com data e horário. O cliente só entra na fila quando o operador faz o **check-in** ("Chegou"). |
+| A2 | `chegada_em` = horário do check-in. A fila ordena por ela. |
+| A3 | Capacidade de cada horário = **vagas** configuradas. As vagas também limitam quantos carros ficam `em_lavagem` ao mesmo tempo. |
+| A4 | Fuso **America/Recife**. Tudo gravado em ISO 8601 UTC; convertido só para exibir e para definir "hoje". |
+| A5 | Dinheiro em **centavos** (`INTEGER`). |
+| A6 | API REST versionada em `/api/v1`, documentação em `/docs`. Uma URL responde de acordo com o papel. |
+| A7 | Sessão em cookie `HttpOnly` + `SameSite=Lax` (+ `Secure` em produção) com token opaco; o **hash** do token fica em `sessoes`. Senha com `hashlib.scrypt`. |
+| A8 | Cadastro público cria **sempre** cliente. Admin vem de `ADMIN_EMAIL`/`ADMIN_SENHA` na subida (só se ainda não houver admin). Operadores são criados pelo admin. |
+| A9 | Admin ⊇ operador: o botão "Abrir operação" leva à tela do operador. Toda ação registra quem fez. |
+| A10 | Cliente de balcão: celular opcional e consentimento marcado pelo operador. "Copiar mensagem" é só o plano B (sem celular ou sem consentimento). |
+| A11 | Front em React + TypeScript + Tailwind + shadcn/ui, compilado e servido pelo FastAPI. Fonte do sistema. |
+| A12 | Git Flow: `main` (produção), `develop`, `feature/*`, `release/*`, `hotfix/*`. Deploy no Render a partir da `main`. |
+| A13 | `nao_compareceu` automático após a **tolerância** (padrão 15 min) depois do horário agendado, sem check-in. |
+
+### 3.2 O que aconteceu com cada decisão D1–D24 do plano antigo
+
+| # | Tema | Situação | Como fica |
+|---|---|---|---|
+| D1 | Agendamento ou fila | **Substituída** | Os dois: agendamento com data/horário + fila do dia após o check-in (A1) |
+| D2 | O que é a chegada | **Substituída** | Momento do check-in (A2) |
+| D3 | Dados antigos | Não se aplica | Repositório e banco novos, sem migração de dados |
+| D4 | CRUD aberto `/api/agendamentos` | **Substituída** | Não existe rota aberta; tudo em `/api/v1` com papel (seção 10) |
+| D5 | Quando conta como atendido | Mantida | `concluido_em` preenchido. Conta: histórico da conta. Balcão: histórico da placa |
+| D6 | Escopo dos "últimos N" | Mantida | Só os iniciados **hoje** (fuso de Recife) |
+| D7 | Quem cancela | Ajustada | Cliente: só em `agendado`. Operador/admin: `agendado`, `aguardando` e `em_lavagem`. Em `concluido`, nunca |
+| D8 | Vagas limitam "Iniciar" | Mantida e ampliada | Também limitam a capacidade de cada horário (A3) |
+| D9 | Iniciar fora de ordem | Mantida | Só "Iniciar próximo" (`POST /fila/proximo`) |
+| D10 | Balcão sem conta | **Substituída** | Recebe por WhatsApp se tiver celular e consentimento; senão, "Copiar mensagem" (A10) |
+| D11 | Variáveis das mensagens fixas | Mantida | `{nome} {placa} {modelo} {tipo_lavagem} {previsao}` |
+| D12 | Histórico na tela do cliente | Mantida | Não na 1ª versão |
+| D13 | Aviso de "pronto" | Mantida + WhatsApp | Chat (SSE), vibração/título da aba e WhatsApp |
+| D14 | Quem gerencia tipos de lavagem | Mantida | Admin, na aba "Configurações e equipe" |
+| D15 | Fontes | **Substituída** | Fonte do sistema (sem download) |
+| D16 | Operador vê o preço | Mantida | Só o valor daquele atendimento, na entrega |
+| D17 | Admin opera a fila | Mantida | A9 |
+| D18 | React/Tailwind ou HTML puro | **Substituída** | React + TS + Tailwind + shadcn/ui (A11) |
+| D19 | Limpeza do repositório antigo | Não se aplica | Repositório novo |
+| D20 | Fuso | **Substituída** | America/Recife (A4) |
+| D21 | Branch de deploy | **Substituída** | `main` (A12) |
+| D22 | Hash de senha | Mantida | `hashlib.scrypt` (n=2^14, r=8, p=1, salt de 16 bytes) |
+| D23 | Campos do cadastro | Mantida e ampliada | Nome, e-mail, celular (E.164, obrigatório), senha e consentimento do WhatsApp |
+| D24 | 400 ou 422 | Mantida | 422 para dados inválidos |
+
+### 3.3 Propostas minhas que precisam do seu aceite
+
+Estas não estavam no pedido; adotei um padrão para o projeto andar. Troque se quiser.
+
+| # | Proposta | Padrão |
+|---|---|---|
+| P1 | Horário de funcionamento e grade de horários (sem isso não há `horarios-disponiveis`) | `abertura=08:00`, `fechamento=18:00`, `intervalo_min=30`, `dias_semana=1,2,3,4,5,6` (seg–sáb), configuráveis pelo admin |
+| P2 | Um pedido ativo por conta e um atendimento ativo por placa | Índices únicos parciais (seção 9) |
+| P3 | Antecedência mínima para agendar | Não permite horário que já passou; sem antecedência mínima |
+| P4 | Limite de tentativas de login | 5 falhas por e-mail+IP em 15 min → 429 (em memória) |
+| P5 | Operador pode marcar `nao_compareceu` à mão antes da tolerância | Sim, registrado em `atendimento_eventos` |
+
+---
+
+## 4. Estrutura do repositório
+
+```
+lavajato-inteligente/
+├── backend/                     FastAPI (uv)
+│   ├── pyproject.toml, uv.lock
+│   ├── app/
+│   │   ├── main.py              criar_app(), lifespan (migrações), router /api/v1, front estático
+│   │   ├── core/                infraestrutura comum
+│   │   │   ├── config.py        Settings (variáveis de ambiente)
+│   │   │   ├── erros.py         ErroApp e o formato {"erro": {...}}
+│   │   │   ├── banco.py         SQLite local ou Turso (ConexaoTurso), get_conexao
+│   │   │   ├── migracoes.py     executor + lista MIGRACOES
+│   │   │   ├── estaticos.py     React compilado com fallback para index.html (nunca em /api)
+│   │   │   └── saude.py         GET /health e /health/db
+│   │   └── modulos/             um pacote por assunto; cada um ganha código no seu PR
+│   │       ├── autenticacao/    sessões, scrypt, exigir_papel
+│   │       ├── usuarios/        cadastro, operadores, admin inicial
+│   │       ├── servicos/        tipos de lavagem
+│   │       ├── atendimentos/    agendamento, check-in, balcão, transições
+│   │       ├── fila/            calcular_ordem_da_fila, POST /fila/proximo
+│   │       ├── previsao/        calcular_previsao
+│   │       ├── tempo_real/      hub e SSE
+│   │       ├── mensagens/       chat do bot e textos de config/
+│   │       ├── notificacoes/    canais chat, WhatsApp e console
+│   │       ├── relatorios/      finanças e tempos
+│   │       └── configuracoes/   vagas, N, tolerância, previsão, avisos
+│   └── tests/
+├── frontend/                    Vite + React + TS
+│   ├── src/
+│   │   ├── index.css            tokens (seção 15)
+│   │   ├── main.tsx             QueryClient + Router
+│   │   ├── rotas/rotas.tsx      /, /login, /cliente, /operador, /admin
+│   │   ├── lib/api.ts           cliente HTTP (same-origin, cookie, erro padrão)
+│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Dialog, Toaster)
+│   │   ├── components/layout/   LayoutBase
+│   │   └── paginas/
+│   └── vite.config.ts           proxy de /api para o backend + Vitest
+├── config/                      (PR "tempo real e chatbot") mensagens-bot.json, mensagem-entrega.txt
+├── docs/                        ARQUITETURA.md (este), PLANO-REFERENCIA.md
+├── Dockerfile                   multi-stage: front → api-dev → produção
+├── docker-compose.yml           desenvolvimento
+├── .github/                     CI e modelo de PR
+└── .env.example
+```
+
+Cada módulo de negócio segue o mesmo desenho: `esquemas.py` (Pydantic), `repositorio.py` (SQL
+parametrizado), `regras.py` (regra pura, sem FastAPI) e `rotas.py` (HTTP fino). Funções puras
+(`calcular_ordem_da_fila`, `calcular_previsao`, montagem de mensagens) recebem o "agora" por parâmetro.
+
+---
+
+## 5. Perfis, sessão e autorização
+
+### 5.1 Contas
+
+- `POST /api/v1/usuarios` sem sessão cria **sempre** um cliente. Qualquer campo `papel` no corpo é ignorado.
+- O admin é criado na subida a partir de `ADMIN_EMAIL` e `ADMIN_SENHA`, **só se não houver nenhum admin**.
+  Trocar as variáveis depois não altera o admin existente.
+- Operadores são criados pelo admin (`POST /usuarios` com sessão de admin). Desativar um usuário apaga as sessões dele na hora.
+- O admin não pode desativar a si mesmo nem o último admin.
+- Senha: mínimo de 8 caracteres, com letra e número. E-mail guardado em minúsculas.
+
+### 5.2 Sessão
+
+| Item | Valor |
+|---|---|
+| Token | `secrets.token_urlsafe(32)`, só no cookie |
+| Banco | `sha256(token)` em `sessoes.token_hash` |
+| Cookie | nome `sessao`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` em produção (`COOKIE_SEGURO`) |
+| Validade | `SESSAO_HORAS` (padrão 12), renovada no uso |
+| Senha | `hashlib.scrypt`, formato `scrypt$n$r$p$salt_b64$hash_b64`, comparação com `hmac.compare_digest` |
+| CSRF | `SameSite=Lax` + escrita só com `Content-Type: application/json` + mesma origem (sem CORS) |
+
+### 5.3 Autorização
+
+- Dependências do FastAPI: `usuario_logado` (sem sessão → **401**) e `exigir_papel("admin")` ou
+  `exigir_papel("operador", "admin")` (papel errado → **403**).
+- Dados de cliente são **recortados pelo id da sessão**: o id de outro cliente dá **404** (não revela que existe).
+- **Teste obrigatório** (`tests/test_rotas_protegidas.py`, PR "autenticação e perfis"): percorre `app.routes`
+  e falha se alguma rota `/api/v1` não estiver na lista `ROTAS_PUBLICAS` e não depender de `usuario_logado`.
+- No front, `RotaProtegida` redireciona por papel: é **só UX**. A barreira real é a API.
+
+`ROTAS_PUBLICAS`: `GET /health`, `GET /health/db`, `POST /sessoes`, `POST /usuarios`.
+
+---
+
+## 6. Fluxo do atendimento
+
+### 6.1 Status
+
+| Status | Significado | Na fila? |
+|---|---|---|
+| `agendado` | Cliente marcou data e horário; ainda não chegou | Não |
+| `aguardando` | Check-in feito (ou balcão); esperando a vez | **Sim** |
+| `em_lavagem` | Em uma das vagas | Não (conta para as vagas) |
+| `concluido` | Lavagem pronta, carro esperando retirada | Não |
+| `entregue` | Carro entregue e pago | Final |
+| `cancelado` | Cancelado pelo cliente ou pela equipe | Final |
+| `nao_compareceu` | Não houve check-in até a tolerância | Final |
+
+### 6.2 Transições
+
+```
+             check-in (operador)          Iniciar próximo           Concluir            Entregar(pagamento)
+ agendado ───────────────────────▶ aguardando ───────────────▶ em_lavagem ─────────▶ concluido ──────────────────▶ entregue
+    │  │                               │                           │
+    │  └─▶ nao_compareceu              │                           │
+    │      (sistema após a tolerância, │                           │
+    │       ou operador)               │                           │
+    └──────────────┬───────────────────┴───────────────────────────┘
+                   ▼
+               cancelado   (cliente: só de agendado; operador/admin: de agendado, aguardando ou em_lavagem)
+```
+
+| De | Para | Quem | Como |
+|---|---|---|---|
+| — | `agendado` | cliente | `POST /atendimentos` (data, horário, tipo, placa, modelo) |
+| — | `aguardando` | operador, admin | `POST /atendimentos` balcão (entra direto na fila) |
+| `agendado` | `agendado` | cliente (próprio), operador, admin | Remarcar: `PATCH /atendimentos/{id}` |
+| `agendado` | `aguardando` | operador, admin | Check-in: `PATCH /atendimentos/{id}/status` |
+| `agendado` | `cancelado` | cliente (próprio), operador, admin | `PATCH .../status` |
+| `agendado` | `nao_compareceu` | sistema, operador, admin | Varredura automática ou `PATCH .../status` |
+| `aguardando` | `em_lavagem` | operador, admin | **Só** `POST /fila/proximo` |
+| `aguardando` | `cancelado` | operador, admin | `PATCH .../status` |
+| `em_lavagem` | `concluido` | operador, admin | `PATCH .../status` |
+| `em_lavagem` | `cancelado` | operador, admin | `PATCH .../status` |
+| `concluido` | `entregue` | operador, admin | `PATCH .../status` com `forma_pagamento` (`pix`, `dinheiro`, `debito`, `credito`) |
+
+A tabela de transições é **um dicionário puro** em `modulos/atendimentos/transicoes.py`; rotas e testes leem dela.
+
+### 6.3 Cada mudança de status, numa transação
+
+1. `UPDATE atendimentos SET status = :para, <coluna>_em = :agora, ... WHERE id = :id AND status = :de`.
+   `rowcount = 0` → **409** `status_mudou` ("Outro operador já mudou este atendimento"). Protege contra cliques simultâneos.
+2. `INSERT INTO atendimento_eventos (atendimento_id, tipo, status_de, status_para, em, usuario_id, detalhe)`.
+3. No check-in: grava `chegada_em` e a cópia `cliente_novo` (seção 7).
+4. Grava a mensagem do bot e cria as `notificacoes` pendentes.
+5. **Depois do commit**: publica no hub SSE e agenda os envios de WhatsApp em `BackgroundTasks`.
+
+### 6.4 Não compareceu
+
+`agendado` com `agendado_para + tolerancia_min < agora` e sem check-in vira `nao_compareceu` com
+`usuario_id = NULL` no evento (sistema). Roda numa tarefa `asyncio` a cada 60 s iniciada no `lifespan`
+**e** antes de montar a agenda e a fila (varredura preguiçosa), porque o Render free dorme.
+
+### 6.5 Agendamento e capacidade
+
+- `GET /horarios-disponiveis?data=AAAA-MM-DD` devolve a grade do dia (P1) com as vagas livres de cada horário.
+- Ocupam vaga do horário: `agendado`, `aguardando`, `em_lavagem`, `concluido`, `entregue`.
+  Liberam: `cancelado` e `nao_compareceu`.
+- A checagem "ocupados < vagas" e o `INSERT`/`UPDATE` ficam **na mesma transação** (`BEGIN IMMEDIATE`). Lotado → **409** `horario_lotado`.
+
+---
+
+## 7. Fila com prioridade
+
+**Função pura** em `modulos/fila/ordem.py`:
+
+```python
+@dataclass(frozen=True)
+class ItemFila:
+    id: int
+    chegada_em: datetime      # check-in
+    cliente_novo: bool        # cópia gravada no check-in
+
+def calcular_ordem_da_fila(
+    aguardando: Sequence[ItemFila],
+    ultimos_iniciados_hoje_novos: Sequence[bool],   # do mais recente para o mais antigo
+    n: int,                                         # 1 a 10, padrão 2
+) -> list[ItemFila]: ...
+```
+
+Regras:
+
+1. Ordem base: `chegada_em` crescente, desempate por `id`.
+2. **Cliente novo** = conta sem nenhum atendimento com `concluido_em` preenchido. No balcão (sem conta): **placa** sem atendimento concluído.
+   O valor é calculado **no check-in** e gravado em `atendimentos.cliente_novo` (cópia: o histórico não muda depois).
+3. Novos têm prioridade sobre antigos.
+4. Se os **últimos N iniciados hoje** foram todos de clientes novos, o próximo é o **antigo** com o check-in mais antigo.
+5. Sem antigos esperando, os novos continuam. Sem novos, os antigos seguem por chegada.
+
+A função **simula** as próximas escolhas para a fila inteira, então a posição mostrada a cada cliente
+é a mesma que o "Iniciar próximo" vai seguir. `POST /fila/proximo` inicia o primeiro da ordem, se houver
+vaga (`em_lavagem < vagas`); senão, **409** `vagas_cheias`. Fila vazia → **409** `fila_vazia`.
+
+Testes em tabela: só antigos, só novos, N=2 dá a vez ao antigo, N=1 alterna, sequência herdada do dia,
+sem antigos, empate de horário, lista vazia, virada do dia.
+
+---
+
+## 8. Tempo previsto
+
+Opcional, ligado pelo admin. O interruptor só liga se **todos os tipos ativos** tiverem minutos
+preenchidos e `vagas ≥ 1`; senão, `PATCH /configuracoes` responde **422** `previsao_incompleta` com a lista do que falta.
+
+**Função pura** `calcular_previsao(ordem, em_lavagem, agora, vagas)`:
+
+```
+restante_em_lavagem = Σ max(0, duracao_i − (agora − iniciado_em_i))
+para o item na posição k da ordem (0 = primeiro):
+    frente   = Σ duracao dos itens 0..k−1
+    espera   = (restante_em_lavagem + frente) ÷ vagas
+    previsto = agora + espera + duracao_do_proprio
+em_lavagem: previsto = iniciado_em + duracao
+```
+
+Mostrada como **horário** ("Pronto por volta de 14:35"), arredondada para cima em blocos de 5 min,
+no fuso de Recife. A fórmula é uma aproximação, como pedido: não "corrigir" sem combinar.
+
+---
+
+## 9. Modelo de dados
+
+Convenções: datas em `TEXT` ISO 8601 UTC com `+00:00` (comparação de texto funciona); dinheiro em
+`*_centavos INTEGER`; booleanos `INTEGER` 0/1 com `CHECK`; nada é apagado (status e `ativo`).
+
+### 9.0 Controle de migrações (já existe)
+
+```sql
+CREATE TABLE schema_migracoes (
+  versao      INTEGER PRIMARY KEY,
+  nome        TEXT NOT NULL,
+  aplicada_em TEXT NOT NULL
+);
+```
+
+Executor em `backend/app/core/migracoes.py`: versões 1, 2, 3… sem buraco; cada migração em uma
+transação (`BEGIN IMMEDIATE`); uma migração aplicada **nunca** é editada; banco à frente do código
+impede a subida. Um comando SQL por item (o Turso não executa scripts com vários `;`). Os testes montam
+o banco pelo **mesmo** executor.
+
+### 9.1 Tabelas de negócio (PR "banco e migrações de negócio")
+
+```sql
+-- v1: usuários e sessões
+CREATE TABLE usuarios (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nome TEXT NOT NULL,
+  email TEXT NOT NULL,                         -- minúsculas
+  celular TEXT,                                -- E.164: +5581999999999
+  whatsapp_consentimento INTEGER NOT NULL DEFAULT 0 CHECK (whatsapp_consentimento IN (0,1)),
+  whatsapp_consentimento_em TEXT,
+  senha_hash TEXT NOT NULL,
+  papel TEXT NOT NULL CHECK (papel IN ('cliente','operador','admin')),
+  ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0,1)),
+  criado_por_id INTEGER REFERENCES usuarios(id),
+  criado_em TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL,
+  CHECK (papel <> 'cliente' OR celular IS NOT NULL),
+  CHECK (celular IS NULL OR celular GLOB '+[1-9]*')
+);
+CREATE UNIQUE INDEX idx_usuarios_email ON usuarios(email);
+
+CREATE TABLE sessoes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
+  token_hash TEXT NOT NULL UNIQUE,             -- sha256 do token
+  criada_em TEXT NOT NULL,
+  expira_em TEXT NOT NULL,
+  ultimo_uso_em TEXT NOT NULL
+);
+CREATE INDEX idx_sessoes_usuario ON sessoes(usuario_id);
+
+-- v2: tipos de lavagem
+CREATE TABLE servicos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nome TEXT NOT NULL,
+  descricao TEXT NOT NULL DEFAULT '',
+  preco_centavos INTEGER NOT NULL CHECK (preco_centavos >= 0),
+  duracao_min INTEGER CHECK (duracao_min IS NULL OR duracao_min > 0),  -- exigido só com a previsão ligada
+  ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0,1)),
+  ordem INTEGER NOT NULL DEFAULT 0,
+  criado_em TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_servicos_nome ON servicos(nome);
+
+-- v3: atendimentos (agendamento + balcão) e histórico
+CREATE TABLE atendimentos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  origem TEXT NOT NULL CHECK (origem IN ('agendamento','balcao')),
+  usuario_id INTEGER REFERENCES usuarios(id),  -- NULL = balcão sem conta
+  criado_por_id INTEGER NOT NULL REFERENCES usuarios(id),
+  -- cópias do momento (o histórico não muda se a conta ou o tipo mudarem)
+  nome_cliente TEXT NOT NULL,
+  celular TEXT,                                -- E.164; opcional no balcão
+  whatsapp_consentimento INTEGER NOT NULL DEFAULT 0 CHECK (whatsapp_consentimento IN (0,1)),
+  placa TEXT NOT NULL,                         -- normalizada: ABC1D23 / ABC1234
+  modelo TEXT NOT NULL,
+  servico_id INTEGER NOT NULL REFERENCES servicos(id),
+  servico_nome TEXT NOT NULL,
+  preco_centavos INTEGER NOT NULL,
+  duracao_min INTEGER,
+  -- agenda
+  agendado_para TEXT,                          -- ISO UTC do horário marcado
+  data_local TEXT NOT NULL,                    -- AAAA-MM-DD em America/Recife (dia da fila)
+  horario_local TEXT,                          -- HH:MM em America/Recife; NULL no balcão
+  -- fluxo
+  status TEXT NOT NULL CHECK (status IN
+    ('agendado','aguardando','em_lavagem','concluido','entregue','cancelado','nao_compareceu')),
+  cliente_novo INTEGER CHECK (cliente_novo IN (0,1)),   -- cópia gravada no check-in
+  chegada_em TEXT,                             -- check-in
+  iniciado_em TEXT, concluido_em TEXT, entregue_em TEXT,
+  cancelado_em TEXT, nao_compareceu_em TEXT,
+  forma_pagamento TEXT CHECK (forma_pagamento IN ('pix','dinheiro','debito','credito')),
+  criado_em TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL,
+  CHECK (origem <> 'agendamento' OR (usuario_id IS NOT NULL AND agendado_para IS NOT NULL)),
+  CHECK (status IN ('agendado','cancelado','nao_compareceu')
+         OR (chegada_em IS NOT NULL AND cliente_novo IS NOT NULL)),
+  CHECK (status <> 'entregue' OR (entregue_em IS NOT NULL AND forma_pagamento IS NOT NULL))
+);
+CREATE INDEX idx_atend_dia_horario ON atendimentos(data_local, horario_local, status);
+CREATE INDEX idx_atend_status_chegada ON atendimentos(status, chegada_em);
+CREATE INDEX idx_atend_iniciado ON atendimentos(iniciado_em);
+CREATE INDEX idx_atend_entregue ON atendimentos(entregue_em);
+CREATE INDEX idx_atend_placa ON atendimentos(placa);
+CREATE INDEX idx_atend_usuario ON atendimentos(usuario_id);
+-- P2: um pedido ativo por conta e um atendimento ativo por placa
+CREATE UNIQUE INDEX idx_atend_usuario_ativo ON atendimentos(usuario_id)
+  WHERE usuario_id IS NOT NULL AND status IN ('agendado','aguardando','em_lavagem','concluido');
+CREATE UNIQUE INDEX idx_atend_placa_ativa ON atendimentos(placa)
+  WHERE status IN ('agendado','aguardando','em_lavagem','concluido');
+
+CREATE TABLE atendimento_eventos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
+  tipo TEXT NOT NULL CHECK (tipo IN ('criado','status','remarcado')),
+  status_de TEXT,
+  status_para TEXT,
+  em TEXT NOT NULL,
+  usuario_id INTEGER REFERENCES usuarios(id),  -- NULL = sistema (ex.: nao_compareceu automático)
+  detalhe TEXT                                 -- JSON: {"de": "...", "para": "..."} na remarcação, forma de pagamento
+);
+CREATE INDEX idx_eventos_atend ON atendimento_eventos(atendimento_id, em);
+CREATE INDEX idx_eventos_em ON atendimento_eventos(em);
+CREATE INDEX idx_eventos_usuario ON atendimento_eventos(usuario_id, em);
+
+-- v4: configurações (chave/valor, validadas no Python)
+CREATE TABLE configuracoes (
+  chave TEXT PRIMARY KEY,
+  valor TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL,
+  atualizado_por_id INTEGER REFERENCES usuarios(id)
+);
+
+-- v5: chat do bot e notificações
+CREATE TABLE mensagens_bot (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
+  usuario_id INTEGER REFERENCES usuarios(id),  -- NULL no balcão
+  tipo TEXT NOT NULL CHECK (tipo IN ('agendado','check_in','iniciou','concluiu','entrega')),
+  texto TEXT NOT NULL,                         -- já montado
+  criado_em TEXT NOT NULL
+);
+CREATE INDEX idx_msg_usuario ON mensagens_bot(usuario_id, criado_em);
+CREATE INDEX idx_msg_atend ON mensagens_bot(atendimento_id);
+
+CREATE TABLE notificacoes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  atendimento_id INTEGER REFERENCES atendimentos(id),
+  usuario_id INTEGER REFERENCES usuarios(id),
+  canal TEXT NOT NULL CHECK (canal IN ('chat','whatsapp','console')),
+  destino TEXT NOT NULL,                       -- E.164 no WhatsApp; id do usuário no chat
+  modelo TEXT NOT NULL,                        -- tipo do aviso ou nome do modelo aprovado na Meta
+  parametros TEXT NOT NULL DEFAULT '{}',       -- JSON
+  status TEXT NOT NULL CHECK (status IN ('pendente','enviada','falhou')),
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  erro TEXT,
+  id_externo TEXT,                             -- wamid da Meta
+  criado_em TEXT NOT NULL,
+  enviado_em TEXT,
+  atualizado_em TEXT NOT NULL
+);
+CREATE INDEX idx_notif_status ON notificacoes(status, criado_em);
+CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id);
+```
+
+### 9.2 Configurações (linhas iniciais)
+
+| Chave | Padrão | Faixa | Quem lê |
+|---|---|---|---|
+| `vagas` | `1` | 1–20 | todos |
+| `prioridade_n` | `2` | 1–10 | operador, admin |
+| `tolerancia_min` | `15` | 0–120 | todos |
+| `previsao_ativa` | `false` | só liga com tudo preenchido | todos |
+| `abertura` / `fechamento` | `08:00` / `18:00` | HH:MM (P1) | todos |
+| `intervalo_min` | `30` | 10–120 (P1) | todos |
+| `dias_semana` | `1,2,3,4,5,6` | ISO, 1 = segunda (P1) | todos |
+| `whatsapp_avisos` | `["agendado","check_in","concluiu","entrega"]` | subconjunto dos 5 tipos | admin |
+
+---
+
+## 10. API REST /api/v1
+
+### 10.1 Convenções
+
+- JSON em tudo (exceto SSE). Datas em ISO UTC na API; o front formata para Recife.
+- Listas: `GET` com filtros na query; respostas `{"itens": [...]}` (permite paginação depois).
+- Escrita exige `Content-Type: application/json`.
+- **Erro padrão**:
+
+  ```json
+  {"erro": {"codigo": "horario_lotado", "mensagem": "Esse horário não tem mais vagas"}}
+  ```
+
+  `codigo` é estável (o front decide por ele); `mensagem` vai para a tela. Só o **422** acrescenta
+  `"detalhes": [{"campo": "body.placa", "mensagem": "..."}]`.
+
+| Status | Uso | Códigos típicos |
+|---|---|---|
+| 200 | Leitura ou alteração com corpo | |
+| 201 | Criado (`POST`) | |
+| 204 | Sem corpo (logout) | |
+| 401 | Sem sessão ou sessão expirada | `nao_autenticado`, `credenciais_invalidas` |
+| 403 | Logado com papel errado | `sem_permissao` |
+| 404 | Não existe **ou não é seu** | `nao_encontrado` |
+| 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso` |
+| 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio` |
+| 429 | Muitas tentativas de login (P4) | `muitas_tentativas` |
+| 500 / 503 | Erro interno / banco fora | `erro_interno`, `erro_banco`, `banco_indisponivel` |
+
+### 10.2 Rotas × papéis
+
+Legenda: ✅ permitido · 🔸 permitido com recorte (descrito na coluna) · ❌ 403 · — sem sessão = 401.
+Admin ⊇ operador em todas as rotas de operação.
+
+| Método | Rota | Público | Cliente | Operador | Admin | Observação |
+|---|---|---|---|---|---|---|
+| GET | `/health` | ✅ | ✅ | ✅ | ✅ | `{"status":"ok"}` |
+| GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair; health check do Render |
+| POST | `/sessoes` | ✅ | ✅ | ✅ | ✅ | Login. 201, grava o cookie, devolve `{usuario, destino}` |
+| GET | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Quem sou eu |
+| DELETE | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Logout, 204 |
+| POST | `/usuarios` | ✅ cria cliente | ✅ cria cliente¹ | ❌ | ✅ cria operador | `papel` no corpo só vale para admin |
+| GET | `/usuarios` | — | ❌ | ❌ | ✅ | `?papel=operador&ativo=` |
+| GET | `/usuarios/{id}` | — | 🔸 só o próprio | 🔸 só o próprio | ✅ | Outro id → 404 |
+| PATCH | `/usuarios/{id}` | — | 🔸 próprio: nome, celular, consentimento, senha | 🔸 próprio: nome, senha | ✅ inclui `ativo` | Desativar apaga as sessões |
+| GET | `/servicos` | — | 🔸 ativos | 🔸 ativos | ✅ `?incluir_inativos=true` | |
+| POST | `/servicos` | — | ❌ | ❌ | ✅ | |
+| PATCH | `/servicos/{id}` | — | ❌ | ❌ | ✅ | Nome, preço, minutos, ativo, ordem |
+| GET | `/horarios-disponiveis` | — | ✅ | ✅ | ✅ | `?data=AAAA-MM-DD` → horários e vagas livres |
+| GET | `/atendimentos` | — | 🔸 só os próprios | ✅ | ✅ | `?data=&status=&placa=`; `?ativo=true` no cliente |
+| POST | `/atendimentos` | — | 🔸 agendamento próprio → `agendado` | 🔸 balcão → `aguardando` | ✅ os dois | 409 `pedido_ativo`, `placa_ativa`, `horario_lotado` |
+| GET | `/atendimentos/{id}` | — | 🔸 só o próprio | ✅ | ✅ | Outro cliente → 404 |
+| PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ✅ remarcar em `agendado` | ✅ | Data, horário, tipo |
+| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, forma_pagamento?}`; `→ em_lavagem` dá 409 (use `/fila/proximo`) |
+| GET | `/fila` | — | 🔸 só a própria posição e previsão | ✅ fila, em lavagem, prontos, previsões | ✅ | Ordem de `calcular_ordem_da_fila` |
+| POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | Inicia o 1º da ordem; 409 `fila_vazia` / `vagas_cheias` |
+| GET | `/mensagens` | — | 🔸 só as próprias (chat) | ✅ `?atendimento_id=` | ✅ | Inclui o texto de entrega para "Copiar mensagem" |
+| GET | `/eventos` | — | 🔸 visão do cliente | ✅ visão da operação | ✅ | SSE (seção 11) |
+| GET | `/eventos-atendimento` | — | ❌ | ❌ | ✅ | Histórico: `?dia=&operador_id=&placa=`, inclui envios de WhatsApp |
+| GET | `/notificacoes` | — | ❌ | ❌ | ✅ | `?status=&canal=&dia=` |
+| POST | `/notificacoes/{id}/reenvio` | — | ❌ | ❌ | ✅ | Reenvia uma notificação que `falhou` |
+| GET | `/relatorios` | — | ❌ | ❌ | ✅ | `?de=&ate=` (padrão hoje): faturamento, quantidade, ticket médio, por tipo, por forma, tempos médios, por operador |
+| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas | Tabela 9.2, coluna "Quem lê" |
+| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | 422 `previsao_incompleta` |
+
+¹ Um cliente logado que chama `POST /usuarios` cria outra conta de cliente, como um visitante.
+O front não oferece isso; a regra só garante que o papel nunca vem do corpo.
+
+### 10.3 Relatórios (admin)
+
+Considera `status = 'entregue'` com `entregue_em` no intervalo `[de 00:00, ate+1 00:00)` de Recife,
+convertido para UTC em Python. Ticket médio = faturamento ÷ quantidade (0 sem atendimentos).
+Espera = `iniciado_em − chegada_em`; lavagem = `concluido_em − iniciado_em`. "Por operador" usa o
+`usuario_id` dos eventos de cada transição. Os números financeiros **só** saem nesta rota.
+
+---
+
+## 11. Tempo real (SSE)
+
+- `GET /api/v1/eventos` (`text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`, sem GZip).
+- Rota `async`: lê o estado inicial em thread (`anyio.to_thread`), envia `event: estado` e depois espera o hub.
+  Nunca segura conexão de banco aberta enquanto espera.
+- **Hub em memória** (`modulos/tempo_real`): uma `asyncio.Queue` por conexão. `publicar()` é chamado
+  depois do commit, inclusive de rotas síncronas, via `loop.call_soon_threadsafe`.
+- Cada mudança gera **um** aviso; o estado é recalculado uma vez e cada conexão recebe a sua visão:
+  cliente só a própria posição, previsão e mensagens; operador e admin a fila inteira.
+
+| Evento | Para quem | Dados |
+|---|---|---|
+| `estado` | todos, na conexão | visão completa do papel |
+| `fila` | todos (recortado) | a fila mudou: nova visão |
+| `atendimento` | dono e operação | um atendimento mudou de status |
+| `mensagem` | só o dono | nova mensagem do bot |
+| `: ping` | todos | comentário a cada 20 s |
+
+`retry: 3000`. Ao reconectar, o front recebe o `estado` de novo (não precisa de `Last-Event-ID`).
+Em `visibilitychange` (aba voltou), o front força a reconexão. **Exige 1 processo** (`--workers 1`).
+
+---
+
+## 12. Notificações: chat, WhatsApp e console
+
+`Notificador` com canais em `modulos/notificacoes`:
+
+| Canal | Quando | Como |
+|---|---|---|
+| `chat` | Sempre que há conta | Grava em `mensagens_bot` e publica `event: mensagem` no SSE |
+| `whatsapp` | `WHATSAPP_ATIVO=true` **e** celular **e** consentimento **e** o tipo marcado em `whatsapp_avisos` | Cloud API: `POST https://graph.facebook.com/{versão}/{WHATSAPP_PHONE_NUMBER_ID}/messages` com `type: template` |
+| `console` | Desenvolvimento (`WHATSAPP_ATIVO=false`) | Escreve no log o que seria enviado |
+
+- Toda tentativa vira uma linha em `notificacoes` (`pendente` → `enviada` ou `falhou`, com `tentativas` e `erro`).
+- Envio em `BackgroundTasks`, **depois** do commit, com até 3 tentativas (2 s, 10 s, 30 s) para erro de rede e 5xx.
+  Erro 4xx da Meta (número inválido, modelo recusado) falha na hora, sem nova tentativa.
+- Na subida, notificações `pendente` com menos de 3 tentativas e criadas há menos de 1 h são reprocessadas.
+- **Modelos aprovados pela Meta**: mensagens iniciadas pela empresa só podem usar modelos aprovados, com
+  as variáveis como parâmetros. Nomes previstos: `lavajato_agendado`, `lavajato_check_in`,
+  `lavajato_iniciou`, `lavajato_concluiu`, `lavajato_entrega`. O texto do modelo na Meta deve ser o mesmo
+  dos arquivos de `config/` (seção 13); se divergir, vale o que a Meta aprovou.
+- O admin escolhe quais avisos vão para o WhatsApp (`whatsapp_avisos`). O histórico do admin mostra os envios.
+- **Plano B**: sem celular ou sem consentimento, a tela do operador mostra "Copiar mensagem" com o texto pronto.
+
+Celular: o front aceita `(81) 99999-9999`; o back normaliza para **E.164** (`+5581999999999`,
+DDI 55 quando não informado) e recusa o que não for válido (422).
+
+---
+
+## 13. Mensagens do bot e de entrega
+
+| Arquivo | Conteúdo | Variáveis permitidas |
+|---|---|---|
+| `config/mensagens-bot.json` | `{"agendado": "...", "check_in": "...", "iniciou": "...", "concluiu": "..."}` | `{nome} {placa} {modelo} {tipo_lavagem} {previsao}` |
+| `config/mensagem-entrega.txt` | Texto livre | **Somente** `{nome} {modelo} {placa} {tipo_lavagem} {data_entrada} {data_saida}` |
+
+- `data_entrada` = check-in (`chegada_em`), `data_saida` = entrega (`entregue_em`), formato `DD/MM/AAAA - HH:MM` em Recife.
+- `{previsao}` = horário previsto, vazio com a previsão desligada.
+- Substituição por **regex** (`\{(nome|placa|...)\}`), só nas chaves permitidas. Nada de `str.format`
+  (quebra com `{` solto). Chave desconhecida no arquivo → a aplicação **não sobe** (validação no `lifespan`).
+- A entrega **nunca** mostra permanência, número do atendimento, CNPJ, valores nem forma de pagamento:
+  o dicionário passado ao montador **só tem as 6 chaves**. Um teste garante isso.
+- Arquivos lidos em UTF-8. O texto entra no front com `textContent` e `white-space: pre-line` (sem HTML).
+
+Modelo inicial de `config/mensagem-entrega.txt`:
+
+```
+Olá, {nome}! 🚗✨
+Seu {modelo} ({placa}) está pronto e já foi entregue.
+
+Lavagem realizada: {tipo_lavagem}
+Chegada: {data_entrada}
+Entrega: {data_saida}
+
+Obrigado pela preferência e volte sempre!
+```
+
+---
+
+## 14. Telas
+
+Quatro telas, **uma ação principal por tela**. Todas dentro do `LayoutBase` (faixa navy da marca,
+link "Pular para o conteúdo", `<main id="conteudo">`).
+
+| Rota | Quem | Ação principal | Conteúdo |
+|---|---|---|---|
+| `/login` | público | **Entrar** | Abas Entrar / Criar conta. Cadastro: nome, e-mail, celular, senha, "Quero receber avisos pelo WhatsApp" (marcado) |
+| `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
+| `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
+| `/operador` | operador, admin | **Iniciar próximo** | Abas Agenda do dia (com "Chegou"), Fila (com selo Novo/Retorno), Em lavagem ("Concluir"), Prontos ("Entregar" com PIX/Dinheiro/Débito/Crédito e o valor). "+ Cliente no balcão" abre um Dialog |
+| `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, avisos de WhatsApp, operadores) |
+
+`/` é a página inicial (status da API e atalho para entrar). Depois do login, cada papel cai na sua tela.
+
+Estados obrigatórios em toda lista e cartão: carregando (esqueleto), vazio (texto + ação), erro
+(texto + "Tentar de novo"), e botão desabilitado com "Salvando…" durante o envio. Indicador "ao vivo /
+reconectando" nas telas com SSE.
+
+---
+
+## 15. Design da base do front
+
+Definido com o UI/UX Pro Max (paleta de serviço profissional "navy + azul de ação"; escala de tipo
+apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido no Chrome DevTools
+(Lighthouse acessibilidade 100 em mobile).
+
+| Regra | Como está no código |
+|---|---|
+| Mobile-first, base em 360 px | Margem lateral `px-gutter` (16 px); `max-w-conteudo` (640 px) para leitura, `max-w-painel` (1152 px) para operador/admin |
+| Toque mínimo 44×44 | Token `--spacing-toque`; Button (todas as variantes), Input e Tabs com `h-11`/`min-h-11` |
+| Contraste WCAG AA | Medido: texto 16,7:1, texto secundário 6,7:1, botão 5,7:1, link 7,7:1, borda de campo 3,0:1, estados ≥ 5,7:1 |
+| Fonte do sistema | `system-ui, -apple-system, "Segoe UI", Roboto, ...` (nenhum download) |
+| Uma paleta | Primitivos `azul-*` (marca) e `navy-*`; verde/âmbar/vermelho só para feedback |
+| Tokens no Tailwind | `@theme` em `src/index.css`; componentes usam só semânticos (`bg-primary`, `text-muted-foreground`) |
+| Foco visível | `:focus-visible` com contorno de 2 px na cor `--ring` e folga de 2 px; branco sobre o navy |
+| Movimento reduzido | `prefers-reduced-motion: reduce` zera animações e transições; spinners usam `motion-safe:` |
+| Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
+
+Componentes base (shadcn/ui, estilo `radix-nova`, ajustados aos tokens): Button, Card, Input, Label,
+Tabs, Dialog e Toaster (sonner; o "Toast" antigo do shadcn foi substituído por ele). O Magic (21st.dev)
+serve só de referência visual: o código pago dele não entra no projeto.
+
+---
+
+## 16. Datas, fuso e dinheiro
+
+- Gravação: `datetime.now(UTC).isoformat(timespec="seconds")` → `2026-11-26T18:30:00+00:00`.
+- "Hoje", grade de horários e relatórios: o dia local de **America/Recife** convertido em intervalo UTC em Python.
+- Exibição: no front com `Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Recife' })`; no back só
+  para textos do bot e de entrega (`DD/MM/AAAA - HH:MM`).
+- Dinheiro: centavos no banco e na API; o front formata com `Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })`.
+
+---
+
+## 17. Infraestrutura: Docker, CI e deploy
+
+### 17.1 Dockerfile (multi-stage, na raiz)
+
+| Estágio | Base | Faz |
+|---|---|---|
+| `front` | `node:24-slim` | `npm ci` + `npm run build` → `dist/` |
+| `api-dev` | `python:3.14-slim` + uv | Dependências de dev; usado pelo docker-compose com `--reload` |
+| `producao` (padrão) | `python:3.14-slim` + uv | `uv sync --locked --no-dev`, código da API, `dist/` em `/app/static`, usuário não-root (uid 10001) |
+
+Comando de produção: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --timeout-graceful-shutdown 5 --proxy-headers`.
+O FastAPI entrega os arquivos do React; qualquer rota que não seja arquivo cai no `index.html`,
+**exceto** `/api` e `/api/*`, que respondem 404 no erro padrão.
+
+### 17.2 docker-compose (desenvolvimento)
+
+- `api`: estágio `api-dev`, código montado em `/app/backend`, `--reload` (com polling), porta 8000, `.env` opcional.
+- `web`: `node:24-slim` com o Vite dev server na porta 5173 e proxy de `/api` para `http://api:8000`.
+
+### 17.3 Variáveis de ambiente
+
+Lista completa e comentada em `.env.example`: `AMBIENTE`, `TIMEZONE`, `PORT`, `SQLITE_PATH`,
+`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `ADMIN_EMAIL`, `ADMIN_SENHA`, `SESSAO_HORAS`,
+`COOKIE_SEGURO`, `WHATSAPP_ATIVO`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `FRONTEND_DIST`, `VITE_API_PROXY`.
+
+### 17.4 CI (`.github/workflows/ci.yml`)
+
+Em `pull_request` e `push` para `main` e `develop`, três jobs em paralelo:
+
+| Job | Passos |
+|---|---|
+| backend | `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest` |
+| frontend | `npm ci`, `lint`, `typecheck`, `test` (Vitest), `build` |
+| docker | `docker build` da imagem de produção, sem push |
+
+### 17.5 Deploy (Render)
+
+Web service **Docker** a partir da `main`, health check `/api/v1/health/db`, 1 instância.
+Segredos (`TURSO_*`, `ADMIN_*`, `WHATSAPP_*`) só no painel do Render. O plano free dorme após 15 min:
+o SSE reconecta sozinho e a varredura de "não compareceu" também roda nas leituras.
+Antes de uma migração em produção: `turso db shell <banco> .dump > backup.sql`.
+
+---
+
+## 18. Git Flow e ordem das funcionalidades
+
+Branches: `main` (produção), `develop` (integração), `feature/<nome>` (sai de e volta para `develop`),
+`release/<versão>` (de `develop` para `main`), `hotfix/<nome>` (de `main`, volta para `main` e `develop`).
+Commits `tipo: descrição` (`feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`). Detalhes em `CONTRIBUTING.md`.
+
+Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
+
+| # | Branch | Entrega |
+|---|---|---|
+| 1 | `feature/estrutura-inicial` | Monorepo, health, executor de migrações, Turso, front base, Docker, CI, docs **(este PR)** |
+| 2 | `feature/banco-migracoes` | Migrações v1–v5 da seção 9 e as configurações iniciais |
+| 3 | `feature/autenticacao-perfis` | Usuários, sessões, scrypt, `exigir_papel`, admin inicial, teste "toda rota protegida", `/login` e `RotaProtegida` |
+| 4 | `feature/agendamento-checkin` | Serviços, horários disponíveis, agendar/remarcar/cancelar, check-in, balcão, transições, eventos, não compareceu |
+| 5 | `feature/fila-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo` |
+| 6 | `feature/tempo-previsto` | `calcular_previsao` e o interruptor validado |
+| 7 | `feature/tempo-real-chatbot` | Hub, SSE, `mensagens-bot.json`, chat na tela do cliente |
+| 8 | `feature/whatsapp` | Notificador, Cloud API, `notificacoes`, novas tentativas, avisos escolhidos pelo admin |
+| 9 | `feature/mensagem-entrega` | `mensagem-entrega.txt`, entrega com forma de pagamento, "Copiar mensagem" |
+| 10 | `feature/painel-admin` | Ao vivo, histórico, finanças, configurações e equipe |
+| 11 | `release/1.0.0` | Deploy no Render, variáveis, backup e teste do fluxo completo em produção |
+
+---
+
+## 19. Pendências e riscos conhecidos
+
+| Item | Situação |
+|---|---|
+| Propostas P1–P5 (seção 3.3) | Aguardam seu aceite |
+| Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
+| Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |
+| Render free dorme | Conexões SSE caem; tarefas periódicas param (mitigado pela varredura nas leituras) |
+| Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |
+| TypeScript 6.0 | Fixado até o typescript-eslint suportar o 7 |
+| `cliente_novo` no balcão por placa | Um cliente que troca de carro conta como novo; aceito pela regra |

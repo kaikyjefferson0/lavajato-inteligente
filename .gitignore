@@ -1,0 +1,37 @@
+# Segredos
+.env
+.env.*
+!.env.example
+
+# Bancos locais
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+backend/data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+
+# Editores e sistema
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Ferramentas locais
+.impeccable/

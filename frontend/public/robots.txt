@@ -1,0 +1,6 @@
+
+User-agent: *
+Disallow: /cliente
+Disallow: /operador
+Disallow: /admin
+Disallow: /api/
