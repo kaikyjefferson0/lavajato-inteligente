@@ -152,6 +152,16 @@ def senha_hash(conexao: Conexao, usuario_id: int) -> str:
     return str(linha["senha_hash"])
 
 
+def definir_senha_provisoria(
+    conexao: Conexao, usuario_id: int, senha: str, agora: datetime
+) -> None:
+    """Senha escolhida pelo admin: grava o hash e obriga a troca no próximo acesso."""
+    conexao.execute(
+        "UPDATE usuarios SET senha_hash = ?, deve_trocar_senha = 1, atualizado_em = ? WHERE id = ?",
+        (gerar_hash_senha(senha), iso(agora), usuario_id),
+    )
+
+
 def gravar_nova_senha(conexao: Conexao, usuario_id: int, senha: str, agora: datetime) -> None:
     """Grava o hash da senha nova e libera o usuário (deve_trocar_senha = 0)."""
     conexao.execute(

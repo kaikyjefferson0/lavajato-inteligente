@@ -38,7 +38,13 @@ function MenuDoUsuario({ usuario }: { usuario: Usuario }) {
         </span>
         <ChevronDown aria-hidden="true" className="size-5 shrink-0" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)]">
+      <DropdownMenuContent
+        align="end"
+        className="max-w-[calc(100vw-2rem)]"
+        // Os itens navegam para outra tela: o foco vai para o título dela (useFocoNoTituloAoNavegar),
+        // e não de volta para este botão, senão o leitor de tela não anuncia a chegada.
+        onCloseAutoFocus={(evento) => evento.preventDefault()}
+      >
         {/* O nome já está no botão; aqui vai o e-mail inteiro, quebrando a linha se precisar. */}
         <DropdownMenuLabel className="break-all text-muted-foreground">{email}</DropdownMenuLabel>
         <DropdownMenuSeparator />
@@ -127,7 +133,8 @@ export function LayoutBase() {
               lavajato inteligente
             </span>
           </Link>
-          {usuario && <MenuDoUsuario usuario={usuario} />}
+          {/* Na troca obrigatória o próprio formulário tem a saída ("Sair e entrar com outra conta"). */}
+          {usuario && !usuario.deve_trocar_senha && <MenuDoUsuario usuario={usuario} />}
         </div>
       </header>
 

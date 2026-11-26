@@ -18,16 +18,27 @@ import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
 import { useTituloDaPagina } from '@/lib/titulo'
 import { validarSenha } from '@/lib/validacao'
 
-const CAMPOS = ['atual', 'nova', 'confirmacao'] as const
-type CampoTroca = (typeof CAMPOS)[number]
+const CAMPOS_VOLUNTARIA = ['atual', 'nova', 'confirmacao'] as const
+// Na troca obrigatória a sessão acabou de ser aberta com a senha provisória: a API não a
+// pede de novo, então a tela também não.
+const CAMPOS_OBRIGATORIA = ['nova', 'confirmacao'] as const
+type CampoTroca = (typeof CAMPOS_VOLUNTARIA)[number]
 
-/** Para onde o operador vai depois da troca obrigatória, dito na própria tela. */
-const TELA_DO_PAPEL = { cliente: 'sua lavagem', operador: 'a operação', admin: 'o painel' } as const
+/** Por que a troca é pedida, conforme o papel: o operador recebeu a senha do admin ao ser
+ * cadastrado; o cliente (ou outro operador) teve a senha redefinida pelo admin. */
+const MOTIVO_DA_TROCA = {
+  operador:
+    'Por segurança, a senha que você recebeu do lava-jato é provisória. Crie a sua e siga para a operação.',
+  cliente:
+    'Sua senha foi redefinida pelo lava-jato e é provisória. Crie uma nova para continuar na sua conta.',
+  admin: 'Sua senha é provisória. Crie uma nova para continuar.',
+} as const
 
 /**
  * /trocar-senha. Duas situações, o mesmo formulário:
- * - obrigatória (senha provisória do operador): "Crie sua nova senha", sem como pular, com
- *   "Sair e entrar com outra conta" como saída;
+ * - obrigatória (senha provisória do operador): "Crie sua nova senha", só senha nova e
+ *   confirmação (sem repetir a provisória), sem como pular, com "Sair e entrar com outra
+ *   conta" como saída;
  * - voluntária ("Trocar senha" no menu do usuário): pode cancelar e voltar.
  * Depois de trocar, aviso "Senha alterada" e a tela do papel.
  */
@@ -53,7 +64,8 @@ export function TrocarSenha() {
   const eu = usuario.data
   if (!eu) return null
   const destino = DESTINO_POR_PAPEL[eu.papel]
-  // Na troca obrigatória a "senha atual" é a provisória: o texto usa a palavra que está na tela.
+  const campos: readonly CampoTroca[] = obrigatoria ? CAMPOS_OBRIGATORIA : CAMPOS_VOLUNTARIA
+  // Na troca obrigatória a senha guardada é a provisória: o texto usa a palavra certa.
   const nomeDaAtual = obrigatoria ? 'provisória' : 'atual'
 
   function validar(campo: CampoTroca, v: Record<CampoTroca, string>): string | null {
@@ -74,9 +86,7 @@ export function TrocarSenha() {
   /** Erros da API que pertencem a um campo (o resto vai para a linha perto do botão). */
   function erroDoCampo(erro: unknown): Erros<CampoTroca> {
     if (!(erro instanceof ErroApi)) return {}
-    if (erro.codigo === 'senha_atual_incorreta') {
-      return { atual: obrigatoria ? 'A senha provisória não confere' : erro.message }
-    }
+    if (erro.codigo === 'senha_atual_incorreta') return { atual: erro.message }
     if (erro.codigo === 'senha_nova_igual') {
       return { nova: `A senha nova precisa ser diferente da ${nomeDaAtual}` }
     }
@@ -104,15 +114,17 @@ export function TrocarSenha() {
     pressionouEnviar.current = false
     if (trocar.isPending) return
     const novos = Object.fromEntries(
-      CAMPOS.map((campo) => [campo, validar(campo, valores)]),
+      campos.map((campo) => [campo, validar(campo, valores)]),
     ) as Erros<CampoTroca>
     setErros(novos)
-    if (CAMPOS.some((campo) => novos[campo])) {
-      focarPrimeiroErro(id, CAMPOS, novos)
+    if (campos.some((campo) => novos[campo])) {
+      focarPrimeiroErro(id, campos, novos)
       return
     }
     trocar.mutate(
-      { senha_atual: valores.atual, senha_nova: valores.nova },
+      obrigatoria
+        ? { senha_nova: valores.nova }
+        : { senha_atual: valores.atual, senha_nova: valores.nova },
       {
         onSuccess: () => {
           toast.success('Senha alterada', {
@@ -124,7 +136,7 @@ export function TrocarSenha() {
           const doCampo = erroDoCampo(erro)
           if (Object.keys(doCampo).length > 0) {
             setErros((x) => ({ ...x, ...doCampo }))
-            focarPrimeiroErro(id, CAMPOS, doCampo)
+            focarPrimeiroErro(id, campos, doCampo)
           }
         },
       },
@@ -143,7 +155,7 @@ export function TrocarSenha() {
       </h1>
       <p className="mt-1 text-muted-foreground">
         {obrigatoria
-          ? `Por segurança, a senha que você recebeu é provisória. Crie a sua e siga para ${TELA_DO_PAPEL[eu.papel]}.`
+          ? MOTIVO_DA_TROCA[eu.papel]
           : 'Depois de salvar, as outras sessões abertas com a sua conta são encerradas.'}
       </p>
       <p className="mt-3 text-sm text-muted-foreground">
@@ -157,16 +169,18 @@ export function TrocarSenha() {
       >
         {/* Para o gerenciador de senhas saber de qual conta é a senha nova. */}
         <input type="email" name="email" autoComplete="username" value={eu.email} readOnly hidden />
-        <CampoSenha
-          id={`${id}-atual`}
-          rotulo={`Senha ${nomeDaAtual}`}
-          autoComplete="current-password"
-          enterKeyHint="next"
-          value={valores.atual}
-          onChange={(e) => mudar('atual', e.target.value)}
-          onBlur={() => aoSair('atual')}
-          erro={erros.atual}
-        />
+        {!obrigatoria && (
+          <CampoSenha
+            id={`${id}-atual`}
+            rotulo="Senha atual"
+            autoComplete="current-password"
+            enterKeyHint="next"
+            value={valores.atual}
+            onChange={(e) => mudar('atual', e.target.value)}
+            onBlur={() => aoSair('atual')}
+            erro={erros.atual}
+          />
+        )}
         <CampoSenha
           id={`${id}-nova`}
           rotulo="Senha nova"
@@ -206,7 +220,10 @@ export function TrocarSenha() {
               disabled={sair.isPending}
               onClick={() =>
                 sair.mutate(undefined, {
-                  onSettled: () => void navegar('/login', { replace: true }),
+                  onSettled: () => {
+                    toast('Você saiu da conta')
+                    void navegar('/login', { replace: true })
+                  },
                 })
               }
             >

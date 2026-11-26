@@ -104,6 +104,10 @@ function FormEntrar({ emailInicial }: { emailInicial: string }) {
           textoEnviando="Entrando…"
           aoPressionar={() => (pressionouEnviar.current = true)}
         />
+        <p className="text-sm text-muted-foreground">
+          Esqueceu a senha? Peça ao lava-jato para redefinir: você recebe uma senha provisória
+          e cria a sua no próximo acesso.
+        </p>
       </div>
     </form>
   )

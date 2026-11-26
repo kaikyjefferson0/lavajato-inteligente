@@ -28,7 +28,8 @@ export type SessaoAberta = {
 
 export type EstadoSessao = { autenticado: boolean; usuario: Usuario | null }
 
-export type DadosTrocaDeSenha = { senha_atual: string; senha_nova: string }
+/** Na troca obrigatória (senha provisória) a API não pede `senha_atual`. */
+export type DadosTrocaDeSenha = { senha_atual?: string; senha_nova: string }
 
 export const ROTA_TROCAR_SENHA = '/trocar-senha'
 

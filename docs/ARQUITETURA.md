@@ -215,14 +215,25 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
   **403** `troca_de_senha_obrigatoria` até ele criar a própria senha. Cliente e admin nascem com 0.
 - Ativar e desativar: `PATCH /usuarios/{id}` com `{"ativo": true|false}`.
   Desativar apaga as sessões dele na hora (a próxima requisição dá 401) e impede novo login.
+- **Redefinição de senha pelo admin**: `PATCH /usuarios/{id}/senha` com `{senha_provisoria}` (mesma regra de
+  senha forte; fraca → **422** `dados_invalidos` no campo `body.senha_provisoria`). Vale para operador e
+  cliente que esqueceram a senha: grava o hash, marca `deve_trocar_senha = 1` e apaga **todas** as sessões do
+  usuário (ele cai na hora e, no próximo login, cai na troca obrigatória). O admin não usa esta rota na
+  própria conta (**422** `use_troca_propria`: para isso existe `PATCH /usuarios/eu/senha`). Usuário
+  inexistente → **404**. Ainda sem tela: a interface entra no painel do admin, aba **Configurações e
+  equipe** (PR 10); até lá, o admin usa o `/docs`.
 - O admin não pode desativar a si mesmo (**409** `desativar_a_si_mesmo`) nem o último admin ativo (**409** `ultimo_admin`).
 - `PATCH /usuarios/eu`: o próprio usuário muda nome, celular e consentimento (só os campos enviados).
   Papel, `ativo` e e-mail não mudam por aqui. Dar o consentimento grava `whatsapp_consentimento_em`; retirar apaga.
-- `PATCH /usuarios/eu/senha` com `{senha_atual, senha_nova}` (qualquer papel, inclusive com a troca pendente):
-  confere a senha atual (errada → **422** `senha_atual_incorreta`, que **conta como falha no limite da P4**,
-  na mesma chave e-mail+IP do login), aplica a regra de senha (fraca → **422** `dados_invalidos` no campo
-  `body.senha_nova`), recusa a nova igual à atual (**422** `senha_nova_igual`), grava o hash, zera
-  `deve_trocar_senha` e **apaga as outras sessões** do usuário (a atual continua valendo). Devolve o usuário.
+- `PATCH /usuarios/eu/senha` com `{senha_atual?, senha_nova}` (qualquer papel, inclusive com a troca pendente):
+  - **troca voluntária** (`deve_trocar_senha = 0`): `senha_atual` é obrigatória (vazia → **422**
+    `dados_invalidos` no campo `body.senha_atual`) e conferida (errada → **422** `senha_atual_incorreta`, que
+    **conta como falha no limite da P4**, na mesma chave e-mail+IP do login);
+  - **troca obrigatória** (`deve_trocar_senha = 1`): `senha_atual` é **opcional e não é conferida** (nem conta
+    no limite). A sessão acabou de ser aberta com a senha provisória; pedir de novo só atrapalha;
+  - nos dois casos: aplica a regra de senha (fraca → **422** `dados_invalidos` no campo `body.senha_nova`),
+    recusa a nova igual à senha guardada, a atual ou a provisória (**422** `senha_nova_igual`), grava o hash,
+    zera `deve_trocar_senha` e **apaga as outras sessões** do usuário (a atual continua valendo). Devolve o usuário.
 - Validação (`modulos/usuarios/regras.py`, a mesma no front em `src/lib/validacao.ts`):
   - e-mail sem espaços nas pontas e em minúsculas;
   - senha com 8 a 128 caracteres, pelo menos uma letra e um número;
@@ -649,7 +660,7 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | 404 | Não existe **ou não é seu** | `nao_encontrado` |
 | 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso`, `desativar_a_si_mesmo`, `ultimo_admin` |
 | 415 | Escrita sem `Content-Type: application/json` | `tipo_nao_suportado` |
-| 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio`, `fora_da_janela`, `fora_do_funcionamento`, `senha_atual_incorreta`, `senha_nova_igual` |
+| 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio`, `fora_da_janela`, `fora_do_funcionamento`, `senha_atual_incorreta`, `senha_nova_igual`, `use_troca_propria` |
 | 429 | Muitas tentativas de login (P4); header `Retry-After` em segundos | `muitas_tentativas` |
 | 500 / 503 | Erro interno / banco fora | `erro_interno`, `erro_banco`, `banco_indisponivel`, `banco_incompleto` |
 
@@ -668,9 +679,10 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | POST | `/usuarios` | ✅ cria cliente | ✅ cria cliente¹ | ✅ cria cliente¹ | ✅ cria cliente¹ | Cadastro público: sempre `cliente`, `papel` no corpo é ignorado; 201 já logado; 409 `email_em_uso` |
 | GET | `/usuarios/eu` | — | ✅ | ✅ | ✅ | Quem sou eu (dados do próprio usuário) |
 | PATCH | `/usuarios/eu` | — | ✅ | ✅ | ✅ | Nome, celular e consentimento do próprio usuário |
-| PATCH | `/usuarios/eu/senha` | — | ✅ | ✅ | ✅ | `{senha_atual, senha_nova}`; 422 `senha_atual_incorreta` / `senha_nova_igual`; encerra as outras sessões (liberada com a troca pendente) |
+| PATCH | `/usuarios/eu/senha` | — | ✅ | ✅ | ✅ | `{senha_atual?, senha_nova}`; `senha_atual` obrigatória só na troca voluntária; 422 `senha_atual_incorreta` / `senha_nova_igual`; encerra as outras sessões (liberada com a troca pendente) |
 | GET | `/usuarios` | — | ❌ | ❌ | ✅ | `?papel=operador&ativo=` |
 | POST | `/usuarios/equipe` | — | ❌ | ❌ | ✅ | Cria operador com senha provisória; 409 `email_em_uso` |
+| PATCH | `/usuarios/{id}/senha` | — | ❌ | ❌ | ✅ | `{senha_provisoria}`: redefine a senha de operador ou cliente, marca a troca obrigatória e apaga todas as sessões dele; 422 `use_troca_propria` na própria conta; 404 se não existe |
 | PATCH | `/usuarios/{id}` | — | ❌ | ❌ | ✅ | `{ativo}`: ativar/desativar; desativar apaga as sessões; 409 `desativar_a_si_mesmo` / `ultimo_admin` |
 | GET | `/servicos` | — | 🔸 ativos | 🔸 ativos | ✅ `?incluir_inativos=true` | |
 | POST | `/servicos` | — | ❌ | ❌ | ✅ | |
@@ -705,6 +717,7 @@ nunca vem do corpo.
 | `GET`/`PATCH /usuarios/{id}` para o próprio usuário | `GET`/`PATCH /usuarios/eu`; `/usuarios/{id}` só para o admin | O próprio usuário não precisa saber o seu id; o admin usa o id da lista da equipe |
 | Troca de senha em `PATCH /usuarios/{id}` | `PATCH /usuarios/eu/senha` | Rota própria: confere a senha atual, conta no limite da P4 e encerra as outras sessões |
 | — | **403** `troca_de_senha_obrigatoria`; **422** `senha_atual_incorreta`, `senha_nova_igual` | Senha provisória do operador e regras da troca (seção 5.1) |
+| — | `PATCH /usuarios/{id}/senha` e **422** `use_troca_propria` | Recuperação de acesso pelo admin, enquanto não há "Esqueci minha senha" (seção 5.1) |
 | — | **415** `tipo_nao_suportado` | Escrita sem `Content-Type: application/json` (CSRF, seção 5.2) |
 | — | **409** `desativar_a_si_mesmo`, `ultimo_admin` | Regras de 5.1 com código estável para o front |
 
@@ -803,12 +816,12 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 
 | Rota | Quem | Ação principal | Conteúdo |
 |---|---|---|---|
-| `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (marcado). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
-| `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória): "Crie sua nova senha", diz por quê ("a senha que você recebeu é provisória") e para onde vai depois, mostra a conta (e-mail), campos Senha provisória, Senha nova (checklist ao vivo) e Confirme a senha nova; as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu não oferece "Trocar senha". Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
+| `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (marcado). Abaixo do botão Entrar: "Esqueceu a senha? Peça ao lava-jato para redefinir" (a redefinição pelo admin já existe). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
+| `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória do operador novo ou redefinida pelo admin): "Crie sua nova senha", diz por quê conforme o papel (operador: "a senha que você recebeu do lava-jato é provisória"; cliente: "sua senha foi redefinida pelo lava-jato") e para onde vai depois, mostra a conta (e-mail), **só Senha nova (checklist ao vivo) e Confirme a senha nova** (não pede a provisória de novo); as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu do usuário fica escondido (a saída é a do formulário). Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
 | `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
 | `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
 | `/operador` | operador, admin | **Iniciar próximo** | Abas Agenda do dia (com "Chegou"), Fila (com selo Novo/Retorno), Em lavagem ("Concluir"), Prontos ("Entregar" com PIX/Dinheiro/Débito/Crédito e o valor). "+ Cliente no balcão" abre um Dialog |
-| `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores) |
+| `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores: criar, ativar/desativar e **redefinir a senha**, com `PATCH /usuarios/{id}/senha`) |
 
 `/` é a página inicial pública (status da API e atalho para entrar); quem está logado vai direto para a sua tela. Depois do login, cada papel cai na sua tela
 (o `destino` devolvido pela API), a não ser que precise trocar a senha provisória: aí vai antes para
@@ -838,12 +851,12 @@ apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido n
 | Tokens no Tailwind | `@theme` em `src/index.css`; componentes usam só semânticos (`bg-primary`, `text-muted-foreground`) |
 | Foco visível | `:focus-visible` com contorno de 2 px na cor `--ring` e folga de 2 px; branco sobre o navy |
 | Movimento reduzido | `prefers-reduced-motion: reduce` zera animações e transições; spinners usam `motion-safe:` |
-| Foco ao trocar de tela | A cada navegação (não na primeira carga) o foco vai para o `h1` da tela nova (`tabindex=-1`, sem contorno): o leitor de tela anuncia onde a pessoa chegou |
+| Foco ao trocar de tela | A cada navegação (não na primeira carga) o foco vai para o `h1` da tela nova (`tabindex=-1`, sem contorno): o leitor de tela anuncia onde a pessoa chegou. Vale também ao navegar pelo menu do usuário: o menu não devolve o foco ao botão (`onCloseAutoFocus`) |
 | Título da aba do navegador | `useTituloDaPagina` (`src/lib/titulo.ts`): "<tela> · lavajato inteligente" em todas as telas |
 | Botão durante o envio | `aria-disabled` + `aria-busy` (não `disabled`): o botão continua focável e o foco não cai no `<body>` quando a resposta chega; o formulário ignora o segundo envio. Tom mais escuro (`primary-hover`) mantém o contraste do texto "Entrando…" |
 | Envio sem salto | `pointerdown` no botão de enviar suspende a validação do blur: o erro não empurra o botão e o toque não se perde |
 | Dica e erro juntos | A dica (regra, exemplo) continua visível quando o erro aparece, e os dois entram no `aria-describedby` |
-| Menu e abas | Itens do menu com 44 px e anel de foco no teclado (o fundo `accent` sozinho tem pouco contraste); `TabsList` sem `overflow` para o anel de foco não ser cortado |
+| Menu e abas | Itens do menu com 44 px e anel de foco sólido de 2 px no teclado (o fundo `accent` sozinho tem ~1,1:1 de contraste; `outline-hidden` do shadcn anulava o anel, por isso `focus-visible:outline-solid`); `TabsList` sem `overflow` para o anel de foco não ser cortado |
 | Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
 
 Componentes base (shadcn/ui, estilo `radix-nova`, ajustados aos tokens): Button, Card, Input, Label,
@@ -935,8 +948,11 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Item | Situação |
 |---|---|
 | Leitura de `configuracoes_historico` | A tabela existe desde o PR 2; a rota que a lê para o "Histórico de mudanças" entra no PR 10 (`feature/painel-admin`) |
-| Recuperação de senha | Não existe "Esqueci minha senha" (precisa de e-mail ou WhatsApp para enviar o link) nem reset de senha pelo admin. Apontado pela auditoria de UX (Impeccable, P1). Entra junto com o PR do WhatsApp ou do painel do admin |
+| Esqueci minha senha | Esqueci minha senha por código no WhatsApp: entra no PR da notificação por WhatsApp. A redefinição pelo admin já existe. |
 | Coluna das telas de acesso no desktop | Login e troca de senha usam 448 px centralizados, e o cabeçalho segue a largura do painel (1152 px); apontado pela auditoria como desalinhamento visual em 1280 px. Revisar no PR das telas do cliente |
+| Consentimento do WhatsApp marcado por padrão no cadastro | Decisão do dono do produto. A auditoria de UX (Impeccable, 2ª rodada, P1) aponta que caixa pré-marcada não vale como consentimento pela LGPD nem pela política de opt-in da Meta (risco de bloqueio do número). A revisar antes do PR do WhatsApp: desmarcar por padrão, ou separar o aviso transacional (execução do contrato) do opcional |
+| Identidade visual genérica | A auditoria (Impeccable, P3) aponta que as telas de acesso seguem o modelo shadcn e nada nelas lembra um lava-jato além do texto; no celular logado a marca vira só a gota. Revisar com as telas do cliente |
+| Ajustes menores da auditoria | Termo único para o papel ("Administrador" / "Admin" / "Painel do dono"); subtítulo do login fala só com o cliente; foco inicial no e-mail no desktop; erro de senha repete o checklist; o 409 do cadastro confirma que o e-mail existe (troca consciente pela recuperação "Entrar com este e-mail") |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
 | Limite de login em memória (P4) | Zera quando a API reinicia e vale por processo; aceitável com 1 processo |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |

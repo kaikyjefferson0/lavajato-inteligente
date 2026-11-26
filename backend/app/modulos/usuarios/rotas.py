@@ -3,6 +3,7 @@
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 
 from app.core.erros import ErroApp
 from app.core.seguranca import verificar_senha
@@ -28,6 +29,7 @@ from app.modulos.usuarios.esquemas import (
     CadastroCliente,
     ListaUsuarios,
     NovoOperador,
+    RedefinicaoPeloAdmin,
     TrocaDeSenha,
     Usuario,
 )
@@ -81,22 +83,39 @@ def trocar_minha_senha(
     request: Request,
     conexao: ConexaoDep,
 ) -> Any:
-    """Confere a senha atual, grava a nova, zera `deve_trocar_senha` e encerra as OUTRAS sessões.
+    """Grava a senha nova, zera `deve_trocar_senha` e encerra as OUTRAS sessões.
 
-    Senha atual errada conta como falha no limite da P4 (mesma chave e-mail + IP do login).
+    - Troca voluntária: `senha_atual` é obrigatória e conferida; errada conta como falha no
+      limite da P4 (mesma chave e-mail + IP do login).
+    - Troca obrigatória (senha provisória): `senha_atual` é opcional e não é conferida. A sessão
+      já foi aberta com a provisória segundos antes; pedir de novo só atrapalha.
+    Nos dois casos, a nova não pode ser igual à senha guardada (a atual ou a provisória).
     """
-    limite = limite_login(request)
-    chave = chave_limite(usuario.email, request)
     agora = agora_utc()
-    recusar_se_bloqueado(limite, chave, agora)
+    hash_atual = repositorio.senha_hash(conexao, usuario.id)
 
-    if not verificar_senha(dados.senha_atual, repositorio.senha_hash(conexao, usuario.id)):
-        limite.registrar_falha(chave, agora)
-        raise ErroApp(422, "senha_atual_incorreta", "A senha atual não confere")
-    if dados.senha_nova == dados.senha_atual:
+    if not usuario.deve_trocar_senha:
+        if not dados.senha_atual:
+            raise RequestValidationError(
+                [
+                    {
+                        "loc": ("body", "senha_atual"),
+                        "msg": "Informe a senha atual",
+                        "type": "value_error",
+                    }
+                ]
+            )
+        limite = limite_login(request)
+        chave = chave_limite(usuario.email, request)
+        recusar_se_bloqueado(limite, chave, agora)
+        if not verificar_senha(dados.senha_atual, hash_atual):
+            limite.registrar_falha(chave, agora)
+            raise ErroApp(422, "senha_atual_incorreta", "A senha atual não confere")
+        limite.limpar(chave)
+
+    if verificar_senha(dados.senha_nova, hash_atual):
         raise ErroApp(422, "senha_nova_igual", "A senha nova precisa ser diferente da atual")
 
-    limite.limpar(chave)
     with conexao:
         repositorio.gravar_nova_senha(conexao, usuario.id, dados.senha_nova, agora)
         sessoes.apagar_outras_sessoes(conexao, usuario.id, usuario.sessao_id)
@@ -149,6 +168,39 @@ def criar_operador(dados: NovoOperador, admin: AdminDep, conexao: ConexaoDep) ->
             deve_trocar_senha=True,
             agora=agora_utc(),
         )
+    return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario_id))
+
+
+@router.patch(
+    "/{usuario_id}/senha",
+    response_model=Usuario,
+    summary="Redefinir a senha de um usuário (admin)",
+    responses={
+        404: {"description": "Usuário não existe"},
+        422: {"description": "Senha fraca ou a própria conta (use PATCH /usuarios/eu/senha)"},
+    },
+)
+def redefinir_senha(
+    usuario_id: int, dados: RedefinicaoPeloAdmin, admin: AdminDep, conexao: ConexaoDep
+) -> Any:
+    """O admin define uma senha provisória (operador ou cliente que esqueceu a senha).
+
+    Grava o hash, marca `deve_trocar_senha = 1` e apaga TODAS as sessões do usuário: ele cai na
+    hora e, no próximo login, só usa o app depois de criar a própria senha.
+    """
+    if usuario_id == admin.id:
+        raise ErroApp(
+            422,
+            "use_troca_propria",
+            "Para a sua própria senha, use Trocar senha no menu da sua conta",
+        )
+    if repositorio.buscar_por_id(conexao, usuario_id) is None:
+        raise _NAO_ENCONTRADO
+    with conexao:
+        repositorio.definir_senha_provisoria(
+            conexao, usuario_id, dados.senha_provisoria, agora_utc()
+        )
+        sessoes.apagar_sessoes_do_usuario(conexao, usuario_id)
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario_id))
 
 

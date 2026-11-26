@@ -78,6 +78,13 @@ describe('Entrar', () => {
     expect(screen.getByRole('button', { name: 'Entrar' })).toBeEnabled()
   })
 
+  it('diz como recuperar o acesso (redefinição pelo lava-jato)', async () => {
+    logadoComo(null)
+    renderizarEm('/login')
+
+    expect(await screen.findByText(/Esqueceu a senha\? Peça ao lava-jato para redefinir/)).toBeInTheDocument()
+  })
+
   it('mostra e oculta a senha', async () => {
     logadoComo(null)
     const usuario = userEvent.setup()

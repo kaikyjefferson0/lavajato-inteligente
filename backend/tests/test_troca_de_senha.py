@@ -265,3 +265,59 @@ def test_sessoes_atual_com_sessao_invalida_e_200_e_apaga_o_cookie(
     assert resposta.status_code == 200
     assert resposta.json() == {"autenticado": False, "usuario": None}
     assert "max-age=0" in resposta.headers["set-cookie"].lower()
+
+
+# --- senha_atual opcional na troca obrigatória ------------------------------------------------
+
+
+def test_troca_obrigatoria_sem_senha_atual(operador_novo: TestClient) -> None:
+    with TestClient(criar_app()) as operador:
+        entrar(operador, "davi@lavajato.com", "provisoria1")
+
+        resposta = operador.patch(SENHA, json={"senha_nova": "minhasenha9"})
+
+        assert resposta.status_code == 200
+        assert resposta.json()["deve_trocar_senha"] is False
+    with TestClient(criar_app()) as outro:
+        entrar(outro, "davi@lavajato.com", "minhasenha9")
+
+
+def test_troca_obrigatoria_ignora_senha_atual_e_nao_conta_no_limite(
+    operador_novo: TestClient,
+) -> None:
+    with TestClient(criar_app()) as operador:
+        entrar(operador, "davi@lavajato.com", "provisoria1")
+
+        resposta = operador.patch(
+            SENHA, json={"senha_atual": "qualquercoisa1", "senha_nova": "minhasenha9"}
+        )
+
+        assert resposta.status_code == 200
+
+
+def test_troca_obrigatoria_recusa_repetir_a_provisoria(operador_novo: TestClient) -> None:
+    with TestClient(criar_app()) as operador:
+        entrar(operador, "davi@lavajato.com", "provisoria1")
+
+        resposta = operador.patch(SENHA, json={"senha_nova": "provisoria1"})
+
+        assert resposta.status_code == 422
+        assert resposta.json()["erro"]["codigo"] == "senha_nova_igual"
+        assert operador.get(EU).json()["deve_trocar_senha"] is True
+
+
+@pytest.mark.parametrize(
+    "corpo", [{"senha_nova": "novasenha7"}, {"senha_atual": "", "senha_nova": "novasenha7"}]
+)
+def test_troca_voluntaria_continua_exigindo_a_senha_atual(
+    cliente: TestClient, novo_usuario: Callable[..., int], corpo: dict[str, str]
+) -> None:
+    novo_usuario()
+    entrar(cliente, "cliente@exemplo.com")
+
+    resposta = cliente.patch(SENHA, json=corpo)
+
+    assert resposta.status_code == 422
+    erro = resposta.json()["erro"]
+    assert erro["codigo"] == "dados_invalidos"
+    assert erro["detalhes"] == [{"campo": "body.senha_atual", "mensagem": "Informe a senha atual"}]

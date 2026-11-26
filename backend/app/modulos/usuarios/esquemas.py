@@ -61,8 +61,14 @@ class EstadoSessao(BaseModel):
 
 
 class TrocaDeSenha(BaseModel):
-    senha_atual: Annotated[str, Field(min_length=1, max_length=128)]
+    # Obrigatória e conferida na troca voluntária; ignorada na troca obrigatória
+    # (deve_trocar_senha = 1), em que a sessão já foi aberta com a senha provisória.
+    senha_atual: Annotated[str, Field(max_length=128)] | None = None
     senha_nova: Senha
+
+
+class RedefinicaoPeloAdmin(BaseModel):
+    senha_provisoria: Senha
 
 
 class ListaUsuarios(BaseModel):
