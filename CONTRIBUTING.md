@@ -21,6 +21,17 @@ Regras:
 - O CI precisa estar verde para fazer merge. Proteja `main` e `develop` no GitHub (exigir PR e CI).
 - A ordem das funcionalidades está na seção 18 do `docs/ARQUITETURA.md`.
 
+## Quando precisa de PR
+
+| Tipo de mudança | Caminho |
+|---|---|
+| Funcionalidade ou código (tabelas, rotas, regras, telas) | `feature/*` → PR → `develop` |
+| CI, Docker e deploy | `ci/*` ou `chore/*` → PR → `develop` |
+| Release | PR `develop` → `main` |
+| Documentação e ajustes pequenos sem lógica (`docs/`, README, textos em `config/*.json` e `config/*.txt`, erros de digitação) | Commit direto na `develop` |
+
+**Nunca faça commit direto na `main`.**
+
 ## Commits
 
 Formato `tipo: descrição`, em português, no imperativo e sem ponto final:
