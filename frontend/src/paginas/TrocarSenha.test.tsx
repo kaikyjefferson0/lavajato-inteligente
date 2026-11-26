@@ -241,7 +241,7 @@ describe('troca voluntária (menu do usuário)', () => {
     const usuario = userEvent.setup()
     renderizarEm('/admin')
 
-    const gatilho = await screen.findByRole('button', { name: 'Dono Admin' })
+    const gatilho = await screen.findByRole('button', { name: 'Dono Administrador' })
     expect(gatilho).toHaveAttribute('aria-haspopup', 'menu')
     await usuario.click(gatilho)
 

@@ -203,7 +203,7 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
 ### 5.1 Contas
 
 - `POST /api/v1/usuarios` (público) cria **sempre** um cliente: nome, e-mail, celular, senha e
-  `whatsapp_consentimento` (padrão `false` na API; a tela manda marcado). Qualquer campo `papel` no corpo
+  `whatsapp_consentimento` (padrão `false` na API e caixa **desmarcada** na tela). Qualquer campo `papel` no corpo
   é ignorado. Devolve **201** já com a sessão aberta (cookie + `{usuario, destino}`). E-mail repetido → **409** `email_em_uso`.
 - O admin é criado na subida a partir de `ADMIN_EMAIL` e `ADMIN_SENHA`, **só se não houver nenhum admin**.
   Trocar as variáveis depois não altera o admin existente (nem e-mail, nem senha). Sem as variáveis, a API
@@ -234,6 +234,14 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
   - nos dois casos: aplica a regra de senha (fraca → **422** `dados_invalidos` no campo `body.senha_nova`),
     recusa a nova igual à senha guardada, a atual ou a provisória (**422** `senha_nova_igual`), grava o hash,
     zera `deve_trocar_senha` e **apaga as outras sessões** do usuário (a atual continua valendo). Devolve o usuário.
+- **Consentimento do WhatsApp é sempre uma ação explícita do cliente** (LGPD: manifestação livre e
+  inequívoca; política de opt-in da Meta para mensagens iniciadas pela empresa). No cadastro, a caixa
+  "Quero receber avisos da minha lavagem pelo WhatsApp" vem **desmarcada**, com a dica "Você pode mudar
+  isso quando quiser no seu perfil." (`PATCH /usuarios/eu`). Haverá uma segunda oportunidade, contextual,
+  no agendamento ("Quer o aviso de pronto pelo WhatsApp?"), que entra no PR de agendamento. Nunca marcar
+  por padrão nem tratar o celular informado como consentimento.
+- Rótulo do papel na interface: **Cliente**, **Operador** e **Administrador** (menu do usuário, títulos e
+  textos; a tela é o "Painel do administrador"). O valor técnico na API continua `admin`.
 - Validação (`modulos/usuarios/regras.py`, a mesma no front em `src/lib/validacao.ts`):
   - e-mail sem espaços nas pontas e em minúsculas;
   - senha com 8 a 128 caracteres, pelo menos uma letra e um número;
@@ -816,7 +824,7 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 
 | Rota | Quem | Ação principal | Conteúdo |
 |---|---|---|---|
-| `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (marcado). Abaixo do botão Entrar: "Esqueceu a senha? Peça ao lava-jato para redefinir" (a redefinição pelo admin já existe). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
+| `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar); em tela larga (≥ 768 px) o e-mail recebe o foco ao abrir a tela, no celular não (o teclado não abre sozinho cobrindo a tela). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (**desmarcado**: consentimento explícito, seção 5.1), com a dica "Você pode mudar isso quando quiser no seu perfil.". Abaixo do botão Entrar: "Esqueceu a senha? Peça ao lava-jato para redefinir" (a redefinição pelo admin já existe). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
 | `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória do operador novo ou redefinida pelo admin): "Crie sua nova senha", diz por quê conforme o papel (operador: "a senha que você recebeu do lava-jato é provisória"; cliente: "sua senha foi redefinida pelo lava-jato") e para onde vai depois, mostra a conta (e-mail), **só Senha nova (checklist ao vivo) e Confirme a senha nova** (não pede a provisória de novo); as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu do usuário fica escondido (a saída é a do formulário). Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
 | `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
 | `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
@@ -950,9 +958,8 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Leitura de `configuracoes_historico` | A tabela existe desde o PR 2; a rota que a lê para o "Histórico de mudanças" entra no PR 10 (`feature/painel-admin`) |
 | Esqueci minha senha | Esqueci minha senha por código no WhatsApp: entra no PR da notificação por WhatsApp. A redefinição pelo admin já existe. |
 | Coluna das telas de acesso no desktop | Login e troca de senha usam 448 px centralizados, e o cabeçalho segue a largura do painel (1152 px); apontado pela auditoria como desalinhamento visual em 1280 px. Revisar no PR das telas do cliente |
-| Consentimento do WhatsApp marcado por padrão no cadastro | Decisão do dono do produto. A auditoria de UX (Impeccable, 2ª rodada, P1) aponta que caixa pré-marcada não vale como consentimento pela LGPD nem pela política de opt-in da Meta (risco de bloqueio do número). A revisar antes do PR do WhatsApp: desmarcar por padrão, ou separar o aviso transacional (execução do contrato) do opcional |
 | Identidade visual genérica | A auditoria (Impeccable, P3) aponta que as telas de acesso seguem o modelo shadcn e nada nelas lembra um lava-jato além do texto; no celular logado a marca vira só a gota. Revisar com as telas do cliente |
-| Ajustes menores da auditoria | Termo único para o papel ("Administrador" / "Admin" / "Painel do dono"); subtítulo do login fala só com o cliente; foco inicial no e-mail no desktop; erro de senha repete o checklist; o 409 do cadastro confirma que o e-mail existe (troca consciente pela recuperação "Entrar com este e-mail") |
+| Ajustes menores da auditoria | Subtítulo do login fala só com o cliente; erro de senha repete o checklist; o 409 do cadastro confirma que o e-mail existe (troca consciente pela recuperação "Entrar com este e-mail") |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
 | Limite de login em memória (P4) | Zera quando a API reinicia e vale por processo; aceitável com 1 processo |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |

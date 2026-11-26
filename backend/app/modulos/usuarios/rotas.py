@@ -225,7 +225,7 @@ def ativar_ou_desativar(
             and alvo["ativo"]
             and repositorio.contar_admins_ativos(conexao) <= 1
         ):
-            raise ErroApp(409, "ultimo_admin", "Não é possível desativar o último admin")
+            raise ErroApp(409, "ultimo_admin", "Não é possível desativar o último administrador")
     with conexao:
         repositorio.definir_ativo(conexao, usuario_id, dados.ativo, agora_utc())
         if not dados.ativo:

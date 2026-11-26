@@ -12,7 +12,7 @@ export function Operador() {
 }
 
 export function Admin() {
-  return <PaginaEmConstrucao titulo="Painel do dono" />
+  return <PaginaEmConstrucao titulo="Painel do administrador" />
 }
 
 export function NaoEncontrada() {

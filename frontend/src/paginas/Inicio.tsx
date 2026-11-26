@@ -10,7 +10,7 @@ import { useTituloDaPagina } from '@/lib/titulo'
 const TELAS = [
   { para: '/cliente', nome: 'Cliente', descricao: 'Agendar e acompanhar a lavagem' },
   { para: '/operador', nome: 'Operador', descricao: 'Agenda do dia, fila e entregas' },
-  { para: '/admin', nome: 'Admin', descricao: 'Ao vivo, histórico, finanças e equipe' },
+  { para: '/admin', nome: 'Administrador', descricao: 'Ao vivo, histórico, finanças e equipe' },
 ] as const
 
 function StatusApi() {
@@ -70,7 +70,7 @@ export function Inicio() {
           Agende a lavagem e acompanhe a fila
         </h1>
         <p className="text-muted-foreground">
-          Agendamento, check-in e fila do dia para cliente, operador e dono.
+          Agendamento, check-in e fila do dia para cliente, operador e administrador.
         </p>
       </div>
 

@@ -21,7 +21,7 @@ type Props = {
 /**
  * Só UX: a barreira real é a API (401/403).
  * Sem sessão → /login. Senha provisória → /trocar-senha. Papel errado → a tela do próprio
- * papel. Admin entra nas de operador.
+ * papel. O administrador entra nas de operador.
  */
 export function RotaProtegida({ papeis, children, telaDaTrocaDeSenha = false }: Props) {
   const usuario = useUsuarioAtual()

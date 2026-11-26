@@ -19,7 +19,8 @@ import {
   type Usuario,
 } from '@/lib/auth'
 
-const NOME_DO_PAPEL = { cliente: 'Cliente', operador: 'Operador', admin: 'Admin' } as const
+// Rótulos da interface. O valor técnico na API continua "admin".
+const NOME_DO_PAPEL = { cliente: 'Cliente', operador: 'Operador', admin: 'Administrador' } as const
 
 /** Menu de quem está logado: nome e papel no botão; e-mail, "Trocar senha" e "Sair" dentro. */
 function MenuDoUsuario({ usuario }: { usuario: Usuario }) {

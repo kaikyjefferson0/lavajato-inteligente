@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { logadoComo, renderizarEm, respostaJson, sessaoDe, usuarioFalso } from '@/test/renderizar'
 
 function corpoDe(init: RequestInit | undefined): unknown {
@@ -85,6 +85,29 @@ describe('Entrar', () => {
     expect(await screen.findByText(/Esqueceu a senha\? Peça ao lava-jato para redefinir/)).toBeInTheDocument()
   })
 
+  it('em tela larga, o e-mail já recebe o foco', async () => {
+    logadoComo(null)
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((consulta: string) => ({ matches: consulta === '(min-width: 768px)', media: consulta })),
+    )
+    renderizarEm('/login')
+
+    const email = await screen.findByLabelText('E-mail')
+    await waitFor(() => expect(email).toHaveFocus())
+  })
+
+  it('no celular, nenhum campo recebe o foco sozinho (o teclado não abre)', async () => {
+    logadoComo(null)
+    vi.stubGlobal('matchMedia', vi.fn((consulta: string) => ({ matches: false, media: consulta })))
+    renderizarEm('/login')
+
+    const email = await screen.findByLabelText('E-mail')
+    await new Promise((r) => setTimeout(r, 50))
+    expect(email).not.toHaveFocus()
+    expect(document.activeElement?.tagName).not.toBe('INPUT')
+  })
+
   it('mostra e oculta a senha', async () => {
     logadoComo(null)
     const usuario = userEvent.setup()
@@ -112,7 +135,7 @@ describe('Criar conta', () => {
     return { usuario, ...resultado }
   }
 
-  it('aplica a máscara no celular e deixa o WhatsApp marcado', async () => {
+  it('aplica a máscara no celular e deixa o WhatsApp DESMARCADO (consentimento explícito)', async () => {
     logadoComo(null)
     const { usuario } = await abrirAba()
 
@@ -120,9 +143,11 @@ describe('Criar conta', () => {
     await usuario.type(celular, '81999998888')
 
     expect(celular).toHaveValue('(81) 99999-8888')
-    expect(
-      screen.getByRole('checkbox', { name: 'Quero receber avisos da minha lavagem pelo WhatsApp' }),
-    ).toBeChecked()
+    const whatsapp = screen.getByRole('checkbox', {
+      name: 'Quero receber avisos da minha lavagem pelo WhatsApp',
+    })
+    expect(whatsapp).not.toBeChecked()
+    expect(whatsapp).toHaveAccessibleDescription('Você pode mudar isso quando quiser no seu perfil.')
   })
 
   it('valida ao sair do campo e mostra a regra de senha', async () => {
@@ -172,7 +197,7 @@ describe('Criar conta', () => {
       email: 'carla@exemplo.com',
       celular: '81988887777',
       senha: 'lavagem2026',
-      whatsapp_consentimento: false,
+      whatsapp_consentimento: true, // marcado pelo clique
     })
   })
 

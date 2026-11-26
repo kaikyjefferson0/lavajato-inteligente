@@ -1,5 +1,5 @@
 import { LogIn } from 'lucide-react'
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { Campo, CampoSenha } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
@@ -29,6 +29,13 @@ import {
 
 type Aba = 'entrar' | 'criar'
 
+/** Foco automático só em tela larga: no celular, o teclado abriria sozinho e cobriria a tela. */
+const TELA_LARGA = '(min-width: 768px)'
+
+function telaLarga(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia(TELA_LARGA).matches
+}
+
 const TEXTOS: Record<Aba, { titulo: string; subtitulo: string }> = {
   entrar: {
     titulo: 'Acesse sua conta',
@@ -48,6 +55,22 @@ function FormEntrar({ emailInicial }: { emailInicial: string }) {
   const [senha, setSenha] = useState('')
   const [erros, setErros] = useState<Erros<'email' | 'senha'>>({})
   const pressionouEnviar = useRef(false)
+
+  // Ao abrir a tela em tela larga, o e-mail já recebe o foco (com e-mail vindo de
+  // "Entrar com este e-mail", o foco vai para a senha, pelo autoFocus do campo).
+  // Dois quadros de espera: o LayoutBase também move o foco (para o título) ao trocar de tela,
+  // e aqui o campo precisa ganhar depois dele.
+  useEffect(() => {
+    if (emailInicial || !telaLarga()) return
+    let segundo = 0
+    const primeiro = requestAnimationFrame(() => {
+      segundo = requestAnimationFrame(() => document.getElementById(`${id}-email`)?.focus())
+    })
+    return () => {
+      cancelAnimationFrame(primeiro)
+      cancelAnimationFrame(segundo)
+    }
+  }, [emailInicial, id])
 
   function enviar(evento: FormEvent) {
     evento.preventDefault()
@@ -133,7 +156,8 @@ function FormCriarConta({ aoEntrarComEmail }: { aoEntrarComEmail: (email: string
     celular: '',
     senha: '',
   })
-  const [consentimento, setConsentimento] = useState(true)
+  // Consentimento é sempre uma ação explícita do cliente (LGPD e opt-in da Meta): começa desmarcado.
+  const [consentimento, setConsentimento] = useState(false)
   const [erros, setErros] = useState<Erros<CampoCadastro>>({})
   // E-mail que a API disse já ter conta: oferece entrar com ele em vez de um beco sem saída.
   const [emailJaCadastrado, setEmailJaCadastrado] = useState<string | null>(null)
@@ -269,14 +293,20 @@ function FormCriarConta({ aoEntrarComEmail }: { aoEntrarComEmail: (email: string
             id={`${id}-whatsapp`}
             checked={consentimento}
             onCheckedChange={(marcado) => setConsentimento(marcado === true)}
+            aria-describedby={`${id}-whatsapp-dica`}
           />
         </div>
-        <Label
-          htmlFor={`${id}-whatsapp`}
-          className="min-h-toque flex-1 py-3 text-base leading-snug font-normal"
-        >
-          Quero receber avisos da minha lavagem pelo WhatsApp
-        </Label>
+        <div className="flex-1">
+          <Label
+            htmlFor={`${id}-whatsapp`}
+            className="min-h-toque pt-3 pb-1 text-base leading-snug font-normal"
+          >
+            Quero receber avisos da minha lavagem pelo WhatsApp
+          </Label>
+          <p id={`${id}-whatsapp-dica`} className="text-sm text-muted-foreground">
+            Você pode mudar isso quando quiser no seu perfil.
+          </p>
+        </div>
       </div>
       <div className="space-y-3 pt-1">
         <ErroDoEnvio mensagem={erroGeral} />

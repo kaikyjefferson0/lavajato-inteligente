@@ -31,7 +31,7 @@ describe('rota protegida por papel', () => {
   it.each([
     ['cliente', '/cliente', 'Minha lavagem'],
     ['operador', '/operador', 'Operação'],
-    ['admin', '/admin', 'Painel do dono'],
+    ['admin', '/admin', 'Painel do administrador'],
   ] as const)('%s entra em %s', async (papel, url, titulo) => {
     logadoComo(usuarioFalso(papel))
 
@@ -47,7 +47,7 @@ describe('rota protegida por papel', () => {
     ['cliente', '/operador', '/cliente', 'Minha lavagem'],
     ['operador', '/admin', '/operador', 'Operação'],
     ['operador', '/cliente', '/operador', 'Operação'],
-    ['admin', '/cliente', '/admin', 'Painel do dono'],
+    ['admin', '/cliente', '/admin', 'Painel do administrador'],
   ] as const)('%s em %s volta para %s', async (papel, url, destino, titulo) => {
     logadoComo(usuarioFalso(papel))
 
