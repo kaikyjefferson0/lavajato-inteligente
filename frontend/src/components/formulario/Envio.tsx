@@ -26,14 +26,18 @@ type PropsBotao = {
   aoPressionar: () => void
 }
 
-/** Botão principal do formulário: largura toda, 48px, desabilitado e com spinner durante o envio. */
+/**
+ * Botão principal do formulário: largura toda, 48px, spinner e texto de progresso no envio.
+ * Durante o envio usa aria-disabled (e não disabled): o botão continua focável, então o foco
+ * do teclado não cai no <body> quando a resposta chega. O formulário ignora um segundo envio.
+ */
 export function BotaoEnviar({ enviando, texto, textoEnviando, aoPressionar }: PropsBotao) {
   return (
     <Button
       type="submit"
       size="lg"
-      className="w-full"
-      disabled={enviando}
+      className="w-full aria-disabled:cursor-wait aria-disabled:bg-primary-hover"
+      aria-disabled={enviando || undefined}
       aria-busy={enviando || undefined}
       onPointerDown={aoPressionar}
     >

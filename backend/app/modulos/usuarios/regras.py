@@ -53,8 +53,10 @@ def normalizar_celular(valor: str) -> str:
 
 def normalizar_nome(valor: str) -> str:
     nome = " ".join(valor.split())
-    if len(nome) < 2:
+    if not nome:
         raise ValueError("Informe o nome")
+    if len(nome) < 2:
+        raise ValueError("O nome precisa ter pelo menos 2 letras")
     if len(nome) > 80:
         raise ValueError("O nome pode ter no máximo 80 caracteres")
     return nome

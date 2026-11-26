@@ -1,41 +1,42 @@
-import { KeyRound } from 'lucide-react'
+import { LogOut } from 'lucide-react'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { CampoSenha } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
+import { RegrasDaSenha } from '@/components/formulario/RegrasDaSenha'
 import { Button } from '@/components/ui/button'
 import { ErroApi, mensagemDeErro } from '@/lib/api'
+import {
+  DESTINO_POR_PAPEL,
+  errosDeCampo,
+  useSair,
+  useTrocarSenha,
+  useUsuarioAtual,
+} from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
-import { DESTINO_POR_PAPEL, errosDeCampo, useTrocarSenha, useUsuarioAtual } from '@/lib/auth'
+import { useTituloDaPagina } from '@/lib/titulo'
 import { validarSenha } from '@/lib/validacao'
 
 const CAMPOS = ['atual', 'nova', 'confirmacao'] as const
 type CampoTroca = (typeof CAMPOS)[number]
 
-/** Erros da API que pertencem a um campo (o resto vai para a linha perto do botão). */
-function erroDoCampo(erro: unknown): Erros<CampoTroca> {
-  if (!(erro instanceof ErroApi)) return {}
-  if (erro.codigo === 'senha_atual_incorreta') return { atual: erro.message }
-  if (erro.codigo === 'senha_nova_igual') return { nova: erro.message }
-  const doServidor = errosDeCampo(erro)
-  return {
-    ...(doServidor.senha_atual ? { atual: doServidor.senha_atual } : {}),
-    ...(doServidor.senha_nova ? { nova: doServidor.senha_nova } : {}),
-  }
-}
+/** Para onde o operador vai depois da troca obrigatória, dito na própria tela. */
+const TELA_DO_PAPEL = { cliente: 'sua lavagem', operador: 'a operação', admin: 'o painel' } as const
 
 /**
  * /trocar-senha. Duas situações, o mesmo formulário:
- * - obrigatória (senha provisória do operador): "Crie sua nova senha", sem como pular;
+ * - obrigatória (senha provisória do operador): "Crie sua nova senha", sem como pular, com
+ *   "Sair e entrar com outra conta" como saída;
  * - voluntária ("Trocar senha" no menu do usuário): pode cancelar e voltar.
- * Depois de trocar, vai para a tela do papel.
+ * Depois de trocar, aviso "Senha alterada" e a tela do papel.
  */
 export function TrocarSenha() {
   const id = useId()
   const navegar = useNavigate()
   const usuario = useUsuarioAtual()
   const trocar = useTrocarSenha()
+  const sair = useSair()
   const [valores, setValores] = useState<Record<CampoTroca, string>>({
     atual: '',
     nova: '',
@@ -43,25 +44,47 @@ export function TrocarSenha() {
   })
   const [erros, setErros] = useState<Erros<CampoTroca>>({})
   const pressionouEnviar = useRef(false)
+  // Fixado na montagem: depois do sucesso o cache já diz deve_trocar_senha=false, e o título
+  // e o botão não podem piscar para a versão voluntária antes de navegar.
+  const [obrigatoria] = useState(() => usuario.data?.deve_trocar_senha ?? false)
+  useTituloDaPagina(obrigatoria ? 'Crie sua nova senha' : 'Trocar senha')
 
   // A rota protegida só renderiza esta tela com usuário carregado.
   const eu = usuario.data
   if (!eu) return null
-  const obrigatoria = eu.deve_trocar_senha
   const destino = DESTINO_POR_PAPEL[eu.papel]
+  // Na troca obrigatória a "senha atual" é a provisória: o texto usa a palavra que está na tela.
+  const nomeDaAtual = obrigatoria ? 'provisória' : 'atual'
 
   function validar(campo: CampoTroca, v: Record<CampoTroca, string>): string | null {
-    if (campo === 'atual') {
-      return v.atual ? null : obrigatoria ? 'Informe a senha provisória' : 'Informe a senha atual'
-    }
+    if (campo === 'atual') return v.atual ? null : `Informe a senha ${nomeDaAtual}`
     if (campo === 'nova') {
+      if (!v.nova) return 'Crie a senha nova'
       const fraca = validarSenha(v.nova)
-      if (fraca) return fraca === 'Informe a senha' ? 'Informe a senha nova' : fraca
-      if (v.atual && v.nova === v.atual) return 'A senha nova precisa ser diferente da atual'
+      if (fraca) return fraca
+      if (v.atual && v.nova === v.atual) {
+        return `A senha nova precisa ser diferente da ${nomeDaAtual}`
+      }
       return null
     }
     if (!v.confirmacao) return 'Repita a senha nova'
     return v.confirmacao === v.nova ? null : 'As senhas não são iguais'
+  }
+
+  /** Erros da API que pertencem a um campo (o resto vai para a linha perto do botão). */
+  function erroDoCampo(erro: unknown): Erros<CampoTroca> {
+    if (!(erro instanceof ErroApi)) return {}
+    if (erro.codigo === 'senha_atual_incorreta') {
+      return { atual: obrigatoria ? 'A senha provisória não confere' : erro.message }
+    }
+    if (erro.codigo === 'senha_nova_igual') {
+      return { nova: `A senha nova precisa ser diferente da ${nomeDaAtual}` }
+    }
+    const doServidor = errosDeCampo(erro)
+    return {
+      ...(doServidor.senha_atual ? { atual: doServidor.senha_atual } : {}),
+      ...(doServidor.senha_nova ? { nova: doServidor.senha_nova } : {}),
+    }
   }
 
   function mudar(campo: CampoTroca, valor: string) {
@@ -79,6 +102,7 @@ export function TrocarSenha() {
   function enviar(evento: FormEvent) {
     evento.preventDefault()
     pressionouEnviar.current = false
+    if (trocar.isPending) return
     const novos = Object.fromEntries(
       CAMPOS.map((campo) => [campo, validar(campo, valores)]),
     ) as Erros<CampoTroca>
@@ -91,7 +115,9 @@ export function TrocarSenha() {
       { senha_atual: valores.atual, senha_nova: valores.nova },
       {
         onSuccess: () => {
-          toast.success('Senha alterada')
+          toast.success('Senha alterada', {
+            description: 'Use a senha nova da próxima vez que entrar.',
+          })
           void navegar(destino, { replace: true })
         },
         onError: (erro) => {
@@ -112,19 +138,16 @@ export function TrocarSenha() {
 
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-md">
-      <span
-        aria-hidden="true"
-        className="grid size-12 place-items-center rounded-xl bg-accent text-accent-foreground"
-      >
-        <KeyRound className="size-6" />
-      </span>
-      <h1 id="titulo-pagina" className="mt-4 text-2xl font-bold tracking-tight">
+      <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
         {obrigatoria ? 'Crie sua nova senha' : 'Trocar senha'}
       </h1>
       <p className="mt-1 text-muted-foreground">
         {obrigatoria
-          ? 'Você entrou com uma senha provisória. Crie a sua para continuar.'
-          : 'As outras sessões abertas com a sua conta serão encerradas.'}
+          ? `Por segurança, a senha que você recebeu é provisória. Crie a sua e siga para ${TELA_DO_PAPEL[eu.papel]}.`
+          : 'Depois de salvar, as outras sessões abertas com a sua conta são encerradas.'}
+      </p>
+      <p className="mt-3 text-sm text-muted-foreground">
+        Conta: <span className="font-semibold break-all text-foreground">{eu.email}</span>
       </p>
 
       <form
@@ -136,8 +159,9 @@ export function TrocarSenha() {
         <input type="email" name="email" autoComplete="username" value={eu.email} readOnly hidden />
         <CampoSenha
           id={`${id}-atual`}
-          rotulo={obrigatoria ? 'Senha provisória' : 'Senha atual'}
+          rotulo={`Senha ${nomeDaAtual}`}
           autoComplete="current-password"
+          enterKeyHint="next"
           value={valores.atual}
           onChange={(e) => mudar('atual', e.target.value)}
           onBlur={() => aoSair('atual')}
@@ -147,7 +171,8 @@ export function TrocarSenha() {
           id={`${id}-nova`}
           rotulo="Senha nova"
           autoComplete="new-password"
-          dica="Mínimo de 8 caracteres, com letra e número."
+          enterKeyHint="next"
+          dica={<RegrasDaSenha senha={valores.nova} />}
           value={valores.nova}
           onChange={(e) => mudar('nova', e.target.value)}
           onBlur={() => aoSair('nova')}
@@ -156,7 +181,9 @@ export function TrocarSenha() {
         <CampoSenha
           id={`${id}-confirmacao`}
           rotulo="Confirme a senha nova"
+          rotuloMostrar="Mostrar confirmação da senha"
           autoComplete="new-password"
+          enterKeyHint="done"
           value={valores.confirmacao}
           onChange={(e) => mudar('confirmacao', e.target.value)}
           onBlur={() => aoSair('confirmacao')}
@@ -170,7 +197,23 @@ export function TrocarSenha() {
             textoEnviando="Salvando…"
             aoPressionar={() => (pressionouEnviar.current = true)}
           />
-          {!obrigatoria && (
+          {obrigatoria ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="lg"
+              className="w-full"
+              disabled={sair.isPending}
+              onClick={() =>
+                sair.mutate(undefined, {
+                  onSettled: () => void navegar('/login', { replace: true }),
+                })
+              }
+            >
+              <LogOut aria-hidden="true" className="size-5" />
+              Sair e entrar com outra conta
+            </Button>
+          ) : (
             <Button asChild variant="ghost" size="lg" className="w-full">
               <Link to={destino}>Cancelar</Link>
             </Button>

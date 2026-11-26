@@ -6,7 +6,8 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
 /**
  * DropdownMenu do shadcn/ui (radix-nova), só com as partes que o projeto usa.
- * Ajustes aos tokens: itens com 44px de altura (toque) e texto de 16px.
+ * Ajustes aos tokens: itens com 44px de altura (toque) e texto de 16px. No teclado, o item
+ * em foco ganha o anel padrão (o fundo azul-50 sozinho quase não contrasta com o branco).
  * Teclado, foco, role="menu"/"menuitem" e Esc vêm do Radix, sem mudança.
  */
 function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
@@ -64,7 +65,7 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-variant={variant}
       className={cn(
-        "relative flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-3 text-base outline-hidden select-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive-soft data-[variant=destructive]:focus:text-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!",
+        "relative flex min-h-11 cursor-pointer items-center gap-3 rounded-md px-3 text-base outline-hidden select-none focus:bg-accent focus:text-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive-soft data-[variant=destructive]:focus:text-destructive [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 [&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!",
         className
       )}
       {...props}

@@ -23,9 +23,19 @@ export function validarSenha(senha: string): string | null {
   return null
 }
 
+/** A regra de senha item a item, para o checklist ao vivo do campo de senha nova. */
+export function regrasDaSenha(senha: string): { texto: string; ok: boolean }[] {
+  return [
+    { texto: '8 caracteres ou mais', ok: senha.length >= 8 },
+    { texto: 'Uma letra', ok: /\p{L}/u.test(senha) },
+    { texto: 'Um número', ok: /\d/.test(senha) },
+  ]
+}
+
 export function validarNome(nome: string): string | null {
   const valor = nome.trim()
-  if (valor.length < 2) return 'Informe o nome'
+  if (!valor) return 'Informe o nome'
+  if (valor.length < 2) return 'O nome precisa ter pelo menos 2 letras'
   if (valor.length > 80) return 'O nome pode ter no máximo 80 caracteres'
   return null
 }

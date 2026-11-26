@@ -1,6 +1,7 @@
 import { Link } from 'react-router'
 import { PaginaEmConstrucao } from '@/components/layout/PaginaEmConstrucao'
 import { Button } from '@/components/ui/button'
+import { useTituloDaPagina } from '@/lib/titulo'
 
 export function Cliente() {
   return <PaginaEmConstrucao titulo="Minha lavagem" />
@@ -15,6 +16,7 @@ export function Admin() {
 }
 
 export function NaoEncontrada() {
+  useTituloDaPagina('Página não encontrada')
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-conteudo space-y-4">
       <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">

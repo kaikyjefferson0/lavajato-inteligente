@@ -65,7 +65,10 @@ describe('Entrar', () => {
     await usuario.type(screen.getByLabelText('Senha'), 'errada123')
     await usuario.click(screen.getByRole('button', { name: 'Entrar' }))
 
-    expect(await screen.findByRole('button', { name: 'Entrando…' })).toBeDisabled()
+    // aria-disabled (não disabled): o botão continua focável e o foco não cai no <body>.
+    const enviando = await screen.findByRole('button', { name: 'Entrando…' })
+    expect(enviando).toHaveAttribute('aria-disabled', 'true')
+    expect(enviando).toHaveAttribute('aria-busy', 'true')
     responder(
       respostaJson(401, {
         erro: { codigo: 'credenciais_invalidas', mensagem: 'E-mail ou senha incorretos' },
@@ -106,7 +109,7 @@ describe('Criar conta', () => {
     logadoComo(null)
     const { usuario } = await abrirAba()
 
-    const celular = screen.getByLabelText('Celular com DDD')
+    const celular = screen.getByLabelText('Celular')
     await usuario.type(celular, '81999998888')
 
     expect(celular).toHaveValue('(81) 99999-8888')
@@ -119,17 +122,18 @@ describe('Criar conta', () => {
     logadoComo(null)
     const { usuario } = await abrirAba()
 
-    await usuario.type(screen.getByLabelText('Celular com DDD'), '8133334444')
+    await usuario.type(screen.getByLabelText('Celular'), '8133334444')
     await usuario.type(screen.getByLabelText('Senha'), 'abcdefgh')
     await usuario.tab()
 
-    expect(screen.getByLabelText('Celular com DDD')).toHaveAccessibleDescription(
-      'Informe um celular válido com DDD',
+    expect(screen.getByLabelText('Celular')).toHaveAccessibleDescription(
+      /Informe um celular válido com DDD/,
     )
-    expect(screen.getByLabelText('Senha')).toHaveAccessibleDescription(
-      'A senha precisa ter pelo menos uma letra e um número',
-    )
-    expect(screen.queryByText('Mínimo de 8 caracteres, com letra e número.')).not.toBeInTheDocument()
+    // A regra continua visível junto com o erro (checklist ao vivo: 8 caracteres ok, número pendente).
+    const senha = screen.getByLabelText('Senha')
+    expect(senha).toHaveAccessibleDescription(/A senha precisa ter pelo menos uma letra e um número/)
+    expect(senha).toHaveAccessibleDescription(/A senha precisa ter: 8 caracteres ou mais, atendido;/)
+    expect(senha).toHaveAccessibleDescription(/Um número, pendente;/)
   })
 
   it('cria a conta com o celular só em dígitos e vai para /cliente', async () => {
@@ -148,7 +152,7 @@ describe('Criar conta', () => {
 
     await usuario.type(screen.getByLabelText('Nome'), 'Carla')
     await usuario.type(screen.getByLabelText('E-mail'), 'carla@exemplo.com')
-    await usuario.type(screen.getByLabelText('Celular com DDD'), '81988887777')
+    await usuario.type(screen.getByLabelText('Celular'), '81988887777')
     await usuario.type(screen.getByLabelText('Senha'), 'lavagem2026')
     await usuario.click(screen.getByRole('checkbox'))
     await usuario.click(screen.getByRole('button', { name: 'Criar conta' }))
@@ -176,7 +180,7 @@ describe('Criar conta', () => {
 
     await usuario.type(screen.getByLabelText('Nome'), 'Carla')
     await usuario.type(screen.getByLabelText('E-mail'), 'carla@exemplo.com')
-    await usuario.type(screen.getByLabelText('Celular com DDD'), '81988887777')
+    await usuario.type(screen.getByLabelText('Celular'), '81988887777')
     await usuario.type(screen.getByLabelText('Senha'), 'lavagem2026')
     await usuario.click(screen.getByRole('button', { name: 'Criar conta' }))
 
@@ -186,6 +190,13 @@ describe('Criar conta', () => {
     )
     expect(email).toHaveFocus()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // Saída do beco: entrar com o e-mail que já tem conta, já preenchido, foco na senha.
+    await usuario.click(screen.getByRole('button', { name: 'Entrar com este e-mail' }))
+    expect(await screen.findByRole('heading', { name: 'Acesse sua conta' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Entrar' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByLabelText('E-mail')).toHaveValue('carla@exemplo.com')
+    expect(screen.getByLabelText('Senha')).toHaveFocus()
   })
 })
 
@@ -203,9 +214,33 @@ describe('blur seguido de envio', () => {
     expect(screen.getByLabelText('Nome')).toHaveFocus()
     expect(screen.getByLabelText('Nome')).toHaveAccessibleDescription('Informe o nome')
     expect(screen.getByLabelText('E-mail')).toHaveAccessibleDescription('Informe o e-mail')
-    expect(screen.getByLabelText('Celular com DDD')).toHaveAccessibleDescription(
-      'Informe o celular',
-    )
+    expect(screen.getByLabelText('Celular')).toHaveAccessibleDescription(/Informe o celular/)
+  })
+})
+
+describe('abas com URL e título', () => {
+  it('?aba=criar abre o cadastro, com título e aba da janela próprios', async () => {
+    logadoComo(null)
+    const usuario = userEvent.setup()
+    const { router } = renderizarEm('/login?aba=criar')
+
+    expect(await screen.findByRole('heading', { name: 'Crie sua conta' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Criar conta' })).toHaveAttribute('aria-selected', 'true')
+    expect(document.title).toBe('Criar conta · lavajato inteligente')
+
+    await usuario.click(screen.getByRole('tab', { name: 'Entrar' }))
+    expect(router.state.location.search).toBe('')
+    expect(screen.getByRole('heading', { name: 'Acesse sua conta' })).toBeInTheDocument()
+  })
+
+  it('campos são obrigatórios para o leitor de tela e o e-mail serve de usuário', async () => {
+    logadoComo(null)
+    renderizarEm('/login?aba=criar')
+
+    expect(await screen.findByLabelText('Nome')).toHaveAttribute('aria-required', 'true')
+    expect(screen.getByLabelText('E-mail')).toHaveAttribute('autocomplete', 'username')
+    expect(screen.getByLabelText('Celular')).toHaveAttribute('inputmode', 'tel')
+    expect(screen.getByLabelText('Celular')).not.toHaveAttribute('placeholder')
   })
 })
 
@@ -228,5 +263,6 @@ describe('Sair', () => {
     expect(await screen.findByRole('heading', { name: 'Acesse sua conta' })).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/login')
     expect(fetchFalso.mock.calls.some((c) => c[1]?.method === 'DELETE')).toBe(true)
+    expect(await screen.findByText('Você saiu da conta')).toBeInTheDocument()
   })
 })

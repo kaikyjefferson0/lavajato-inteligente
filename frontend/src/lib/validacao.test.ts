@@ -80,7 +80,8 @@ describe('e-mail e nome', () => {
   })
 
   it('nome precisa de 2 letras', () => {
-    expect(validarNome(' A ')).toBe('Informe o nome')
+    expect(validarNome('   ')).toBe('Informe o nome')
+    expect(validarNome(' A ')).toBe('O nome precisa ter pelo menos 2 letras')
     expect(validarNome('Ana')).toBeNull()
   })
 })

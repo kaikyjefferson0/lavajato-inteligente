@@ -1,9 +1,11 @@
 import { CircleAlert, CircleCheck, LoaderCircle } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, Navigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { mensagemDeErro } from '@/lib/api'
+import { destinoDoUsuario, useUsuarioAtual } from '@/lib/auth'
 import { useSaudeApi } from '@/lib/saude'
+import { useTituloDaPagina } from '@/lib/titulo'
 
 const TELAS = [
   { para: '/cliente', nome: 'Cliente', descricao: 'Agendar e acompanhar a lavagem' },
@@ -54,7 +56,13 @@ function StatusApi() {
   )
 }
 
+/** Página inicial pública. Quem já está logado vai direto para a sua tela. */
 export function Inicio() {
+  const usuario = useUsuarioAtual()
+  useTituloDaPagina('Início')
+
+  if (usuario.data) return <Navigate to={destinoDoUsuario(usuario.data)} replace />
+
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-conteudo space-y-6">
       <div className="space-y-2">

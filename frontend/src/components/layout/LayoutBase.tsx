@@ -1,5 +1,7 @@
 import { ChevronDown, Droplets, KeyRound, LogOut } from 'lucide-react'
-import { Link, Outlet, useNavigate } from 'react-router'
+import { useEffect, useRef } from 'react'
+import { Link, Outlet, useLocation, useNavigate } from 'react-router'
+import { toast } from 'sonner'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,46 +11,52 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Toaster } from '@/components/ui/sonner'
-import { ROTA_TROCAR_SENHA, useSair, useUsuarioAtual } from '@/lib/auth'
+import {
+  destinoDoUsuario,
+  ROTA_TROCAR_SENHA,
+  useSair,
+  useUsuarioAtual,
+  type Usuario,
+} from '@/lib/auth'
 
 const NOME_DO_PAPEL = { cliente: 'Cliente', operador: 'Operador', admin: 'Admin' } as const
 
-/** Menu de quem está logado: nome e papel no botão; "Trocar senha" e "Sair" dentro. */
-function MenuDoUsuario() {
-  const usuario = useUsuarioAtual()
+/** Menu de quem está logado: nome e papel no botão; e-mail, "Trocar senha" e "Sair" dentro. */
+function MenuDoUsuario({ usuario }: { usuario: Usuario }) {
   const sair = useSair()
   const navegar = useNavigate()
-
-  if (!usuario.data) return null
-  const { nome, email, papel } = usuario.data
+  const { pathname } = useLocation()
+  const { nome, email, papel } = usuario
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        className="-mr-2 inline-flex min-h-toque min-w-0 items-center gap-2 rounded-lg px-2 text-left hover:bg-white/10 focus-visible:outline-white data-[state=open]:bg-white/10"
-      >
+      <DropdownMenuTrigger className="-mr-2 inline-flex min-h-toque min-w-0 items-center gap-2 rounded-lg px-2 text-left hover:bg-white/10 focus-visible:outline-white data-[state=open]:bg-white/10">
         <span className="min-w-0 text-sm leading-tight">
-          <span className="block max-w-[9.5rem] truncate font-semibold sm:max-w-60">{nome}</span>{' '}
+          <span className="block max-w-[14rem] truncate font-semibold sm:max-w-60">{nome}</span>{' '}
           {/* O espaço acima separa nome e papel no nome acessível ("Ana Lima Cliente"). */}
           <span className="block text-marca-foreground/80">{NOME_DO_PAPEL[papel]}</span>
         </span>
         <ChevronDown aria-hidden="true" className="size-5 shrink-0" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuLabel>
-          <span className="block truncate font-semibold text-foreground">{nome}</span>
-          <span className="block truncate text-muted-foreground">{email}</span>
-        </DropdownMenuLabel>
+      <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)]">
+        {/* O nome já está no botão; aqui vai o e-mail inteiro, quebrando a linha se precisar. */}
+        <DropdownMenuLabel className="break-all text-muted-foreground">{email}</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => void navegar(ROTA_TROCAR_SENHA)}>
-          <KeyRound aria-hidden="true" />
-          Trocar senha
-        </DropdownMenuItem>
+        {pathname !== ROTA_TROCAR_SENHA && (
+          <DropdownMenuItem onSelect={() => void navegar(ROTA_TROCAR_SENHA)}>
+            <KeyRound aria-hidden="true" />
+            Trocar senha
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
-          variant="destructive"
           disabled={sair.isPending}
           onSelect={() =>
-            sair.mutate(undefined, { onSettled: () => void navegar('/login', { replace: true }) })
+            sair.mutate(undefined, {
+              onSettled: () => {
+                toast('Você saiu da conta')
+                void navegar('/login', { replace: true })
+              },
+            })
           }
         >
           <LogOut aria-hidden="true" />
@@ -60,11 +68,38 @@ function MenuDoUsuario() {
 }
 
 /**
+ * A cada troca de tela (não na primeira carga), leva o foco para o título da tela nova: o leitor
+ * de tela anuncia onde a pessoa chegou e o próximo Tab começa no conteúdo, não no fim da página.
+ */
+function useFocoNoTituloAoNavegar() {
+  const { pathname } = useLocation()
+  const primeira = useRef(true)
+
+  useEffect(() => {
+    if (primeira.current) {
+      primeira.current = false
+      return
+    }
+    const quadro = requestAnimationFrame(() => {
+      const alvo =
+        document.querySelector<HTMLElement>('main h1') ?? document.getElementById('conteudo')
+      if (!alvo) return
+      if (alvo.tagName === 'H1') alvo.tabIndex = -1
+      alvo.focus()
+    })
+    return () => cancelAnimationFrame(quadro)
+  }, [pathname])
+}
+
+/**
  * Esqueleto comum das telas: link "pular para o conteúdo", faixa da marca (com o menu do
  * usuário logado: "Trocar senha" e "Sair") e área principal. Mobile-first: margem de 16px
  * em 360px; o conteúdo cresce até `max-w-painel`.
  */
 export function LayoutBase() {
+  const usuario = useUsuarioAtual().data ?? null
+  useFocoNoTituloAoNavegar()
+
   return (
     <div className="flex min-h-dvh flex-col">
       <a
@@ -77,7 +112,8 @@ export function LayoutBase() {
       <header className="bg-marca text-marca-foreground">
         <div className="mx-auto flex min-h-14 w-full max-w-painel items-center justify-between gap-3 px-gutter">
           <Link
-            to="/"
+            // Logado, a marca leva à tela do papel (e não à página inicial pública).
+            to={usuario ? destinoDoUsuario(usuario) : '/'}
             className="-ml-2 inline-flex min-h-toque shrink-0 items-center gap-2 rounded-lg px-2 font-semibold tracking-tight focus-visible:outline-white"
           >
             <span
@@ -86,9 +122,12 @@ export function LayoutBase() {
             >
               <Droplets className="size-5" />
             </span>
-            <span className="text-lg max-[359px]:sr-only">lavajato inteligente</span>
+            {/* No celular logado, o nome da pessoa vale mais que o do app: a marca vira só o ícone. */}
+            <span className={usuario ? 'text-lg max-sm:sr-only' : 'text-lg max-[359px]:sr-only'}>
+              lavajato inteligente
+            </span>
           </Link>
-          <MenuDoUsuario />
+          {usuario && <MenuDoUsuario usuario={usuario} />}
         </div>
       </header>
 

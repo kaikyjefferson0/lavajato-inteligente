@@ -1,12 +1,14 @@
+import { LogIn } from 'lucide-react'
 import { useId, useRef, useState, type FormEvent } from 'react'
-import { Navigate, useNavigate } from 'react-router'
+import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { Campo, CampoSenha } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
+import { RegrasDaSenha } from '@/components/formulario/RegrasDaSenha'
+import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ErroApi, mensagemDeErro } from '@/lib/api'
-import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
 import {
   destinoDoUsuario,
   errosDeCampo,
@@ -14,6 +16,8 @@ import {
   useEntrar,
   useUsuarioAtual,
 } from '@/lib/auth'
+import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
+import { useTituloDaPagina } from '@/lib/titulo'
 import {
   digitosDoCelular,
   mascararCelular,
@@ -23,23 +27,33 @@ import {
   validarSenha,
 } from '@/lib/validacao'
 
-function FormEntrar() {
+type Aba = 'entrar' | 'criar'
+
+const TEXTOS: Record<Aba, { titulo: string; subtitulo: string }> = {
+  entrar: {
+    titulo: 'Acesse sua conta',
+    subtitulo: 'Agende a lavagem e acompanhe a fila pelo celular.',
+  },
+  criar: {
+    titulo: 'Crie sua conta',
+    subtitulo: 'Leva um minuto. Depois é só escolher o dia e o horário da lavagem.',
+  },
+}
+
+function FormEntrar({ emailInicial }: { emailInicial: string }) {
   const id = useId()
   const navegar = useNavigate()
   const entrar = useEntrar()
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(emailInicial)
   const [senha, setSenha] = useState('')
   const [erros, setErros] = useState<Erros<'email' | 'senha'>>({})
   const pressionouEnviar = useRef(false)
 
-  function validar() {
-    return { email: validarEmail(email), senha: senha ? null : 'Informe a senha' }
-  }
-
   function enviar(evento: FormEvent) {
     evento.preventDefault()
     pressionouEnviar.current = false
-    const novos = validar()
+    if (entrar.isPending) return
+    const novos = { email: validarEmail(email), senha: senha ? null : 'Informe a senha' }
     setErros(novos)
     if (novos.email || novos.senha) {
       focarPrimeiroErro(id, ['email', 'senha'] as const, novos)
@@ -58,9 +72,10 @@ function FormEntrar() {
         rotulo="E-mail"
         type="email"
         inputMode="email"
-        autoComplete="email"
+        autoComplete="username"
         autoCapitalize="none"
         spellCheck={false}
+        enterKeyHint="next"
         value={email}
         onChange={(e) => setEmail(e.target.value)}
         onBlur={() => {
@@ -74,6 +89,9 @@ function FormEntrar() {
         id={`${id}-senha`}
         rotulo="Senha"
         autoComplete="current-password"
+        enterKeyHint="go"
+        // Veio de "Entrar com este e-mail": o e-mail já está certo, falta só a senha.
+        autoFocus={Boolean(emailInicial)}
         value={senha}
         onChange={(e) => setSenha(e.target.value)}
         erro={erros.senha}
@@ -101,7 +119,7 @@ const VALIDADORES: Record<CampoCadastro, (valor: string) => string | null> = {
   senha: validarSenha,
 }
 
-function FormCriarConta() {
+function FormCriarConta({ aoEntrarComEmail }: { aoEntrarComEmail: (email: string) => void }) {
   const id = useId()
   const navegar = useNavigate()
   const criar = useCriarConta()
@@ -113,12 +131,15 @@ function FormCriarConta() {
   })
   const [consentimento, setConsentimento] = useState(true)
   const [erros, setErros] = useState<Erros<CampoCadastro>>({})
+  // E-mail que a API disse já ter conta: oferece entrar com ele em vez de um beco sem saída.
+  const [emailJaCadastrado, setEmailJaCadastrado] = useState<string | null>(null)
   // Tocar em "Criar conta" tira o foco do campo antes do clique. Se o erro do blur
   // aparecesse aí, o botão desceria e o toque cairia no vazio: o envio valida tudo.
   const pressionouEnviar = useRef(false)
 
   function mudar(campo: CampoCadastro, valor: string) {
     setValores((v) => ({ ...v, [campo]: valor }))
+    if (campo === 'email') setEmailJaCadastrado(null)
     // Depois de mostrar um erro, ele some assim que o valor fica certo.
     if (erros[campo]) setErros((x) => ({ ...x, [campo]: VALIDADORES[campo](valor) }))
   }
@@ -131,6 +152,7 @@ function FormCriarConta() {
   function enviar(evento: FormEvent) {
     evento.preventDefault()
     pressionouEnviar.current = false
+    if (criar.isPending) return
     const novos = Object.fromEntries(
       CAMPOS_CADASTRO.map((campo) => [campo, VALIDADORES[campo](valores[campo])]),
     ) as Erros<CampoCadastro>
@@ -154,6 +176,7 @@ function FormCriarConta() {
           const doServidor: Erros<CampoCadastro> = errosDeCampo(erro)
           if (erro instanceof ErroApi && erro.codigo === 'email_em_uso') {
             doServidor.email = erro.message
+            setEmailJaCadastrado(valores.email.trim())
           }
           if (Object.keys(doServidor).length > 0) {
             setErros((x) => ({ ...x, ...doServidor }))
@@ -178,31 +201,47 @@ function FormCriarConta() {
         rotulo="Nome"
         autoComplete="name"
         autoCapitalize="words"
+        enterKeyHint="next"
         value={valores.nome}
         onChange={(e) => mudar('nome', e.target.value)}
         onBlur={() => aoSair('nome')}
         erro={erros.nome}
       />
-      <Campo
-        id={`${id}-email`}
-        rotulo="E-mail"
-        type="email"
-        inputMode="email"
-        autoComplete="email"
-        autoCapitalize="none"
-        spellCheck={false}
-        value={valores.email}
-        onChange={(e) => mudar('email', e.target.value)}
-        onBlur={() => aoSair('email')}
-        erro={erros.email}
-      />
+      <div className="space-y-2">
+        <Campo
+          id={`${id}-email`}
+          rotulo="E-mail"
+          type="email"
+          inputMode="email"
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
+          enterKeyHint="next"
+          value={valores.email}
+          onChange={(e) => mudar('email', e.target.value)}
+          onBlur={() => aoSair('email')}
+          erro={erros.email}
+        />
+        {emailJaCadastrado && (
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            onClick={() => aoEntrarComEmail(emailJaCadastrado)}
+          >
+            <LogIn aria-hidden="true" className="size-5" />
+            Entrar com este e-mail
+          </Button>
+        )}
+      </div>
       <Campo
         id={`${id}-celular`}
-        rotulo="Celular com DDD"
+        rotulo="Celular"
         type="tel"
-        inputMode="numeric"
+        inputMode="tel"
         autoComplete="tel-national"
-        placeholder="(81) 99999-9999"
+        enterKeyHint="next"
+        dica="Com DDD. Exemplo: (81) 99999-9999"
         value={valores.celular}
         onChange={(e) => mudar('celular', mascararCelular(e.target.value))}
         onBlur={() => aoSair('celular')}
@@ -212,7 +251,8 @@ function FormCriarConta() {
         id={`${id}-senha`}
         rotulo="Senha"
         autoComplete="new-password"
-        dica="Mínimo de 8 caracteres, com letra e número."
+        enterKeyHint="done"
+        dica={<RegrasDaSenha senha={valores.senha} />}
         value={valores.senha}
         onChange={(e) => mudar('senha', e.target.value)}
         onBlur={() => aoSair('senha')}
@@ -247,31 +287,48 @@ function FormCriarConta() {
   )
 }
 
-/** /login: abas Entrar e Criar conta. Quem já está logado vai direto para a sua tela. */
+/**
+ * /login: abas Entrar e Criar conta, com URL própria (`?aba=criar`) para dar para mandar o link
+ * do cadastro. Quem já está logado vai direto para a sua tela.
+ */
 export function Login() {
   const usuario = useUsuarioAtual()
+  const [parametros, setParametros] = useSearchParams()
+  const aba: Aba = parametros.get('aba') === 'criar' ? 'criar' : 'entrar'
+  const [emailParaEntrar, setEmailParaEntrar] = useState('')
+  useTituloDaPagina(aba === 'criar' ? 'Criar conta' : 'Entrar')
 
   if (usuario.data) {
     return <Navigate to={destinoDoUsuario(usuario.data)} replace />
   }
 
+  function trocarAba(nova: string) {
+    setParametros(nova === 'criar' ? { aba: 'criar' } : {}, { replace: true })
+  }
+
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-md">
       <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
-        Acesse sua conta
+        {TEXTOS[aba].titulo}
       </h1>
-      <p className="mt-1 text-muted-foreground">Agende a lavagem e acompanhe a fila pelo celular.</p>
-      <Tabs defaultValue="entrar" className="mt-6">
+      <p className="mt-1 text-muted-foreground">{TEXTOS[aba].subtitulo}</p>
+      <Tabs value={aba} onValueChange={trocarAba} className="mt-6">
         <TabsList className="w-full">
           <TabsTrigger value="entrar">Entrar</TabsTrigger>
           <TabsTrigger value="criar">Criar conta</TabsTrigger>
         </TabsList>
         <div className="mt-2 rounded-xl border bg-card p-4 shadow-sm sm:p-6">
           <TabsContent value="entrar">
-            <FormEntrar />
+            {/* key: com "Entrar com este e-mail", o formulário recomeça com o e-mail preenchido. */}
+            <FormEntrar key={emailParaEntrar} emailInicial={emailParaEntrar} />
           </TabsContent>
           <TabsContent value="criar">
-            <FormCriarConta />
+            <FormCriarConta
+              aoEntrarComEmail={(email) => {
+                setEmailParaEntrar(email)
+                trocarAba('entrar')
+              }}
+            />
           </TabsContent>
         </div>
       </Tabs>

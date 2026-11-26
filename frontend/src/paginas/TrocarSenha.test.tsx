@@ -96,7 +96,8 @@ describe('troca obrigatória (senha provisória)', () => {
     await usuario.click(screen.getByRole('button', { name: 'Criar senha e continuar' }))
 
     const atual = screen.getByLabelText('Senha provisória')
-    await waitFor(() => expect(atual).toHaveAccessibleDescription('A senha atual não confere'))
+    // Na troca obrigatória o texto usa a palavra da tela: "provisória", não "atual".
+    await waitFor(() => expect(atual).toHaveAccessibleDescription('A senha provisória não confere'))
     expect(atual).toHaveFocus()
   })
 
@@ -111,7 +112,7 @@ describe('troca obrigatória (senha provisória)', () => {
     await usuario.click(screen.getByRole('button', { name: 'Criar senha e continuar' }))
 
     expect(screen.getByLabelText('Senha nova')).toHaveAccessibleDescription(
-      'A senha nova precisa ser diferente da atual',
+      /A senha nova precisa ser diferente da provisória/,
     )
     expect(screen.getByLabelText('Confirme a senha nova')).toHaveAccessibleDescription(
       'As senhas não são iguais',
@@ -121,9 +122,48 @@ describe('troca obrigatória (senha provisória)', () => {
     await usuario.clear(screen.getByLabelText('Senha nova'))
     await usuario.type(screen.getByLabelText('Senha nova'), 'fraca')
     expect(screen.getByLabelText('Senha nova')).toHaveAccessibleDescription(
-      'A senha precisa ter pelo menos 8 caracteres',
+      /A senha precisa ter pelo menos 8 caracteres/,
     )
     expect(fetchFalso.mock.calls.some((c) => c[1]?.method === 'PATCH')).toBe(false)
+  })
+})
+
+describe('saídas e identificação na troca obrigatória', () => {
+  it('mostra a conta, não oferece "Trocar senha" no menu e deixa sair', async () => {
+    logadoComo(OPERADOR_PROVISORIO, {
+      'DELETE /sessoes/atual': () => new Response(null, { status: 204 }),
+    })
+    const usuario = userEvent.setup()
+    const { router } = renderizarEm('/trocar-senha')
+
+    expect(await screen.findByText('ana@exemplo.com')).toBeInTheDocument()
+    expect(screen.getByText(/siga para a operação/)).toBeInTheDocument()
+    expect(document.title).toBe('Crie sua nova senha · lavajato inteligente')
+
+    await usuario.click(screen.getByRole('button', { name: 'Davi Operador' }))
+    expect(screen.queryByRole('menuitem', { name: 'Trocar senha' })).not.toBeInTheDocument()
+    await usuario.keyboard('{Escape}')
+
+    await usuario.click(screen.getByRole('button', { name: 'Sair e entrar com outra conta' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+  })
+
+  it('cada botão de mostrar senha diz qual campo revela', async () => {
+    logadoComo(OPERADOR_PROVISORIO)
+    renderizarEm('/trocar-senha')
+
+    await screen.findByLabelText('Senha provisória')
+    expect(
+      screen.getAllByRole('button', { name: /^Mostrar / }).map((b) => b.getAttribute('aria-label')),
+    ).toEqual(['Mostrar senha provisória', 'Mostrar senha nova', 'Mostrar confirmação da senha'])
+  })
+
+  it('a marca leva o logado para a tela do papel, não para a página inicial', async () => {
+    logadoComo(usuarioFalso('cliente'))
+    renderizarEm('/cliente')
+
+    const marca = await screen.findByRole('link', { name: 'lavajato inteligente' })
+    await waitFor(() => expect(marca).toHaveAttribute('href', '/cliente'))
   })
 })
 

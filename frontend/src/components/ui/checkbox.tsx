@@ -6,7 +6,7 @@ import { Checkbox as CheckboxPrimitive } from "radix-ui"
 /**
  * Checkbox do shadcn/ui (radix-nova), ajustado aos tokens: caixa de 20px com borda de
  * contraste 3:1 e foco no anel padrão. O alvo de toque de 44px vem do rótulo em volta
- * (ver CampoConsentimento): a linha inteira é clicável.
+ * (ver o consentimento do WhatsApp em paginas/Login.tsx): a linha inteira é clicável.
  */
 function Checkbox({
   className,

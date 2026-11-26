@@ -173,9 +173,10 @@ lavajato-inteligente/
 │   │   ├── main.tsx             QueryClient + Router
 │   │   ├── rotas/               rotas.tsx (/, /login, /cliente, /operador, /admin) e RotaProtegida
 │   │   ├── lib/                 api.ts (HTTP same-origin, cookie, erro padrão), auth.ts (sessão),
-│   │   │                        validacao.ts e formulario.ts (erros por campo, foco no primeiro erro)
+│   │   │                        validacao.ts, formulario.ts (erros por campo, foco no primeiro erro)
+│   │   │                        e titulo.ts (título da aba do navegador)
 │   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Checkbox, DropdownMenu, Dialog, Toaster)
-│   │   ├── components/formulario/ Campo, CampoSenha, ErroDoEnvio e BotaoEnviar
+│   │   ├── components/formulario/ Campo, CampoSenha, RegrasDaSenha, ErroDoEnvio e BotaoEnviar
 │   │   ├── components/layout/   LayoutBase (menu do usuário: Trocar senha e Sair) e PaginaEmConstrucao
 │   │   └── paginas/
 │   └── vite.config.ts           proxy de /api para o backend + Vitest
@@ -802,17 +803,17 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 
 | Rota | Quem | Ação principal | Conteúdo |
 |---|---|---|---|
-| `/login` | público | **Entrar** | Abas Entrar / Criar conta. Entrar: e-mail e senha (mostrar/ocultar). Cadastro: nome, e-mail, celular com máscara `(81) 99999-9999`, senha, "Quero receber avisos da minha lavagem pelo WhatsApp" (marcado). Erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
-| `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória): "Crie sua nova senha", campos Senha provisória, Senha nova e Confirme a senha nova, sem como pular; o resto do app redireciona para cá. Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", com Cancelar. Mesmas regras de UX do login (erro no campo, foco no primeiro inválido, "Salvando…"). Depois de trocar, aviso "Senha alterada" e a tela do papel |
+| `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (marcado). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
+| `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória): "Crie sua nova senha", diz por quê ("a senha que você recebeu é provisória") e para onde vai depois, mostra a conta (e-mail), campos Senha provisória, Senha nova (checklist ao vivo) e Confirme a senha nova; as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu não oferece "Trocar senha". Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
 | `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
 | `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
 | `/operador` | operador, admin | **Iniciar próximo** | Abas Agenda do dia (com "Chegou"), Fila (com selo Novo/Retorno), Em lavagem ("Concluir"), Prontos ("Entregar" com PIX/Dinheiro/Débito/Crédito e o valor). "+ Cliente no balcão" abre um Dialog |
 | `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores) |
 
-`/` é a página inicial (status da API e atalho para entrar). Depois do login, cada papel cai na sua tela
+`/` é a página inicial pública (status da API e atalho para entrar); quem está logado vai direto para a sua tela. Depois do login, cada papel cai na sua tela
 (o `destino` devolvido pela API), a não ser que precise trocar a senha provisória: aí vai antes para
 `/trocar-senha`. O cabeçalho tem o **menu do usuário** (nome e papel no botão; dentro, o e-mail,
-**Trocar senha** e **Sair**). A sessão no front é a query `GET /sessoes/atual` do TanStack Query
+**Trocar senha** e **Sair**, sem cor de perigo: sair não é destrutivo; ao sair aparece o aviso "Você saiu da conta"). Logado, a marca leva à tela do papel; no celular, a marca vira só o ícone para o nome da pessoa caber. A sessão no front é a query `GET /sessoes/atual` do TanStack Query
 (`src/lib/auth.ts`): `autenticado: false` = ninguém logado, sem 401 no console.
 
 Estados obrigatórios em toda lista e cartão: carregando (esqueleto), vazio (texto + ação), erro
@@ -837,6 +838,12 @@ apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido n
 | Tokens no Tailwind | `@theme` em `src/index.css`; componentes usam só semânticos (`bg-primary`, `text-muted-foreground`) |
 | Foco visível | `:focus-visible` com contorno de 2 px na cor `--ring` e folga de 2 px; branco sobre o navy |
 | Movimento reduzido | `prefers-reduced-motion: reduce` zera animações e transições; spinners usam `motion-safe:` |
+| Foco ao trocar de tela | A cada navegação (não na primeira carga) o foco vai para o `h1` da tela nova (`tabindex=-1`, sem contorno): o leitor de tela anuncia onde a pessoa chegou |
+| Título da aba do navegador | `useTituloDaPagina` (`src/lib/titulo.ts`): "<tela> · lavajato inteligente" em todas as telas |
+| Botão durante o envio | `aria-disabled` + `aria-busy` (não `disabled`): o botão continua focável e o foco não cai no `<body>` quando a resposta chega; o formulário ignora o segundo envio. Tom mais escuro (`primary-hover`) mantém o contraste do texto "Entrando…" |
+| Envio sem salto | `pointerdown` no botão de enviar suspende a validação do blur: o erro não empurra o botão e o toque não se perde |
+| Dica e erro juntos | A dica (regra, exemplo) continua visível quando o erro aparece, e os dois entram no `aria-describedby` |
+| Menu e abas | Itens do menu com 44 px e anel de foco no teclado (o fundo `accent` sozinho tem pouco contraste); `TabsList` sem `overflow` para o anel de foco não ser cortado |
 | Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
 
 Componentes base (shadcn/ui, estilo `radix-nova`, ajustados aos tokens): Button, Card, Input, Label,
@@ -928,6 +935,8 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Item | Situação |
 |---|---|
 | Leitura de `configuracoes_historico` | A tabela existe desde o PR 2; a rota que a lê para o "Histórico de mudanças" entra no PR 10 (`feature/painel-admin`) |
+| Recuperação de senha | Não existe "Esqueci minha senha" (precisa de e-mail ou WhatsApp para enviar o link) nem reset de senha pelo admin. Apontado pela auditoria de UX (Impeccable, P1). Entra junto com o PR do WhatsApp ou do painel do admin |
+| Coluna das telas de acesso no desktop | Login e troca de senha usam 448 px centralizados, e o cabeçalho segue a largura do painel (1152 px); apontado pela auditoria como desalinhamento visual em 1280 px. Revisar no PR das telas do cliente |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
 | Limite de login em memória (P4) | Zera quando a API reinicia e vale por processo; aceitável com 1 processo |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |
