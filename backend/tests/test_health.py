@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.core.migracoes import MIGRACOES
 
 
 def test_health_responde_ok(cliente: TestClient) -> None:
@@ -18,7 +19,30 @@ def test_health_db_responde_ok_depois_das_migracoes(cliente: TestClient) -> None
     resposta = cliente.get("/api/v1/health/db")
 
     assert resposta.status_code == 200
-    assert resposta.json() == {"status": "ok", "banco": "ok", "modo": "sqlite", "versao_schema": 0}
+    assert resposta.json() == {
+        "status": "ok",
+        "banco": "ok",
+        "modo": "sqlite",
+        "versao_schema": len(MIGRACOES),
+    }
+
+
+def test_health_db_da_503_se_faltar_tabela_de_negocio(
+    cliente: TestClient, banco_temporario: Path
+) -> None:
+    con = sqlite3.connect(banco_temporario)
+    try:
+        con.execute("DROP TABLE notificacoes")
+        con.commit()
+    finally:
+        con.close()
+
+    resposta = cliente.get("/api/v1/health/db")
+
+    assert resposta.status_code == 503
+    assert resposta.json() == {
+        "erro": {"codigo": "banco_incompleto", "mensagem": "O banco de dados está incompleto"}
+    }
 
 
 def test_health_db_da_503_sem_o_arquivo(

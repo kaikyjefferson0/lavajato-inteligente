@@ -1,5 +1,6 @@
 """Rotas públicas de saúde, usadas pelo health check do Render e pela página inicial."""
 
+import logging
 import sqlite3
 
 from fastapi import APIRouter
@@ -9,7 +10,9 @@ from pydantic import BaseModel
 from app.core.banco import abrir_conexao
 from app.core.config import settings
 from app.core.erros import resposta_erro
-from app.core.migracoes import versao_atual
+from app.core.migracoes import tabelas_faltando, versao_atual
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/health", tags=["saúde"])
 
@@ -33,18 +36,22 @@ def health() -> Saude:
 @router.get(
     "/db",
     response_model=SaudeBanco,
-    summary="O banco responde e as migrações rodaram",
-    responses={503: {"description": "Banco indisponível ou sem migrações"}},
+    summary="O banco responde, as migrações rodaram e as tabelas de negócio existem",
+    responses={503: {"description": "Banco indisponível, sem migrações ou incompleto"}},
 )
 def health_db() -> SaudeBanco | JSONResponse:
     try:
         conexao = abrir_conexao()
         try:
             versao = versao_atual(conexao)
+            faltando = tabelas_faltando(conexao)
         finally:
             conexao.close()
     except sqlite3.Error:
         return resposta_erro(503, "banco_indisponivel", "O banco de dados não está disponível")
+    if faltando:
+        logger.error("Banco sem as tabelas: %s", ", ".join(faltando))
+        return resposta_erro(503, "banco_incompleto", "O banco de dados está incompleto")
     return SaudeBanco(
         status="ok",
         banco="ok",

@@ -7,16 +7,16 @@ aplicadas em ordem, cada uma na sua transação: ou a migração inteira entra, 
 Regras:
 - Uma migração aplicada NUNCA é editada. Para mudar o banco, crie a próxima versão.
 - Um comando por item da lista (o adaptador do Turso não executa scripts com vários `;`).
-- As tabelas de negócio entram no PR "banco e migrações de negócio" (ver docs/ARQUITETURA.md).
+- A lista oficial (`MIGRACOES`) e as tabelas de negócio ficam em `app/core/esquema.py`.
 """
 
 import logging
 import sqlite3
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.core.banco import Conexao
+from app.core.esquema import MIGRACOES, TABELAS_DE_NEGOCIO, Migracao
 
 logger = logging.getLogger(__name__)
 
@@ -27,17 +27,6 @@ CREATE TABLE IF NOT EXISTS schema_migracoes (
     aplicada_em TEXT NOT NULL
 )
 """
-
-
-@dataclass(frozen=True)
-class Migracao:
-    versao: int
-    nome: str
-    comandos: tuple[str, ...]
-
-
-# Lista oficial, em ordem. Vazia na estrutura inicial: nenhuma tabela de negócio ainda.
-MIGRACOES: tuple[Migracao, ...] = ()
 
 
 class ErroMigracao(RuntimeError):
@@ -67,6 +56,13 @@ def versoes_aplicadas(conexao: Conexao) -> set[int]:
 def versao_atual(conexao: Conexao) -> int:
     linha = conexao.execute("SELECT COALESCE(MAX(versao), 0) AS v FROM schema_migracoes").fetchone()
     return int(linha["v"]) if linha is not None else 0
+
+
+def tabelas_faltando(conexao: Conexao) -> list[str]:
+    """Tabelas de negócio que deveriam existir e não existem (vazio = esquema completo)."""
+    linhas = conexao.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    existentes = {linha["name"] for linha in linhas}
+    return sorted(TABELAS_DE_NEGOCIO - existentes)
 
 
 def executar_migracoes(conexao: Conexao, migracoes: Sequence[Migracao] = MIGRACOES) -> list[int]:
