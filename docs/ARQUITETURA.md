@@ -637,7 +637,7 @@ Admin ⊇ operador em todas as rotas de operação.
 | POST | `/notificacoes/{id}/reenvio` | — | ❌ | ❌ | ✅ | Reenvia uma notificação que `falhou` |
 | GET | `/relatorios` | — | ❌ | ❌ | ✅ | `?de=&ate=` (padrão hoje): faturamento, quantidade, ticket médio, por tipo, por forma, tempos médios, por operador |
 | GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas | Tabela 9.2, coluna "Quem lê" |
-| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | 422 `previsao_incompleta` |
+| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | 422 `previsao_incompleta`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação |
 
 ¹ Um cliente logado que chama `POST /usuarios` cria outra conta de cliente, como um visitante.
 O front não oferece isso; a regra só garante que o papel nunca vem do corpo.
@@ -741,7 +741,7 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 | `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
 | `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
 | `/operador` | operador, admin | **Iniciar próximo** | Abas Agenda do dia (com "Chegou"), Fila (com selo Novo/Retorno), Em lavagem ("Concluir"), Prontos ("Entregar" com PIX/Dinheiro/Débito/Crédito e o valor). "+ Cliente no balcão" abre um Dialog |
-| `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, avisos de WhatsApp, operadores) |
+| `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores) |
 
 `/` é a página inicial (status da API e atalho para entrar). Depois do login, cada papel cai na sua tela.
 
@@ -857,6 +857,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 
 | Item | Situação |
 |---|---|
+| Leitura de `configuracoes_historico` | A tabela existe desde o PR 2; a rota que a lê para o "Histórico de mudanças" entra no PR 10 (`feature/painel-admin`) |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |
 | Render free dorme | Conexões SSE caem; tarefas periódicas param (mitigado pela varredura nas leituras) |
