@@ -1,0 +1,51 @@
+# Desenvolvimento: API com --reload e o Vite dev server, cada um com o código montado.
+#   docker compose up        -> front em http://localhost:5173 (proxy de /api para a API)
+#                               API e /docs em http://localhost:8000
+# Produção NÃO usa este arquivo: o Render constrói o Dockerfile (último estágio).
+
+services:
+  api:
+    build:
+      context: .
+      target: api-dev
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      AMBIENTE: desenvolvimento
+      SQLITE_PATH: data/lavajato.db
+      # Bind mount no Windows/macOS não propaga eventos de arquivo: o reload usa polling.
+      WATCHFILES_FORCE_POLLING: "true"
+    volumes:
+      - ./backend:/app/backend
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  web:
+    image: node:24-slim
+    working_dir: /app
+    command: sh -c "npm ci --no-audit --no-fund && npm run dev"
+    environment:
+      VITE_API_PROXY: http://api:8000
+      VITE_USE_POLLING: "true"
+    volumes:
+      - ./frontend:/app
+      # node_modules do container (Linux), separado do node_modules do Windows.
+      - web_node_modules:/app/node_modules
+    ports:
+      - "5173:5173"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  web_node_modules:

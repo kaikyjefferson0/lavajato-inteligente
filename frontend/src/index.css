@@ -1,0 +1,199 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/*
+ * Tokens do lavajato-inteligente (fonte: docs/ARQUITETURA.md, seção "Design da base").
+ *
+ * Camada 1, primitivos: uma paleta só, azul da marca + navy. As cores de estado
+ * (sucesso, alerta, erro) existem só para feedback, nunca como decoração.
+ * Camada 2, semânticos: as variáveis do shadcn (--primary, --muted...) apontam para os primitivos.
+ * Componentes usam SÓ os semânticos (bg-primary, text-muted-foreground), nunca hex.
+ *
+ * Contrastes medidos (WCAG 2.2):
+ *   texto navy-900 / branco 16,7:1 · muted navy-600 / branco 6,7:1 · navy-600 / navy-100 5,7:1
+ *   botão branco / azul-600 5,7:1 · link azul-700 / branco 7,7:1 · anel de foco azul-600 5,7:1
+ *   borda do campo navy-400 / branco 3,0:1 · sucesso 5,9:1 · alerta 6,2:1 · erro 5,8:1
+ */
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  /* Azul da marca */
+  --color-azul-50: #eef5ff;
+  --color-azul-100: #d9e8ff;
+  --color-azul-200: #b5d2ff;
+  --color-azul-500: #2f7fe6;
+  --color-azul-600: #0b63ce;
+  --color-azul-700: #0a50a8;
+
+  /* Navy (texto, superfícies escuras e neutros azulados) */
+  --color-navy-50: #f4f7fb;
+  --color-navy-100: #e6ecf4;
+  --color-navy-200: #d3dce8;
+  --color-navy-400: #8496ae;
+  --color-navy-600: #4a5d78;
+  --color-navy-700: #334560;
+  --color-navy-800: #1c2d47;
+  --color-navy-900: #0f1e36;
+
+  /* Feedback */
+  --color-verde-50: #e9f6ee;
+  --color-verde-700: #1b6b3a;
+  --color-ambar-50: #fff4e0;
+  --color-ambar-800: #8a4b00;
+  --color-vermelho-50: #fdecea;
+  --color-vermelho-700: #b42318;
+
+  /* Tipografia: fonte do sistema, sem download. Escala 1,2 a partir de 16px. */
+  --font-sans:
+    system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans",
+    sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-heading: var(--font-sans);
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --text-sm: 0.875rem; /* 14px: rótulos e apoio. Nada menor que isso em texto corrido */
+  --text-sm--line-height: 1.43;
+  --text-base: 1rem; /* 16px: corpo e campos (evita o zoom do iOS) */
+  --text-base--line-height: 1.5;
+  --text-lg: 1.125rem; /* 18px */
+  --text-lg--line-height: 1.45;
+  --text-xl: 1.375rem; /* 22px: título de cartão */
+  --text-xl--line-height: 1.35;
+  --text-2xl: 1.75rem; /* 28px: título da tela */
+  --text-2xl--line-height: 1.25;
+  --text-3xl: 2.125rem; /* 34px: número de destaque (posição, horário) */
+  --text-3xl--line-height: 1.15;
+
+  /* Espaçamento: a base do Tailwind (4px) já serve. Atalhos com nome: */
+  --spacing-toque: 2.75rem; /* 44px: altura/largura mínima de qualquer alvo de toque */
+  --spacing-gutter: 1rem; /* 16px: margem lateral em 360px */
+  --container-conteudo: 40rem; /* 640px: largura máxima de leitura */
+  --container-painel: 72rem; /* 1152px: telas de operador e admin */
+
+  /* Movimento: curto e funcional. Zerado em prefers-reduced-motion (abaixo). */
+  --ease-padrao: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-duration: 150ms;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-marca: var(--marca);
+  --color-marca-foreground: var(--marca-foreground);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+:root {
+  --background: var(--color-navy-50);
+  --foreground: var(--color-navy-900);
+  --card: #ffffff;
+  --card-foreground: var(--color-navy-900);
+  --popover: #ffffff;
+  --popover-foreground: var(--color-navy-900);
+  --primary: var(--color-azul-600);
+  --primary-foreground: #ffffff;
+  --primary-hover: var(--color-azul-700);
+  --secondary: var(--color-navy-100);
+  --secondary-foreground: var(--color-navy-900);
+  --muted: var(--color-navy-100);
+  --muted-foreground: var(--color-navy-600);
+  --accent: var(--color-azul-50);
+  --accent-foreground: var(--color-azul-700);
+  --destructive: var(--color-vermelho-700);
+  --destructive-soft: var(--color-vermelho-50);
+  --success: var(--color-verde-700);
+  --success-soft: var(--color-verde-50);
+  --warning: var(--color-ambar-800);
+  --warning-soft: var(--color-ambar-50);
+  --border: var(--color-navy-200);
+  --input: var(--color-navy-400);
+  --ring: var(--color-azul-600);
+  /* Faixa da marca (cabeçalho): navy com texto branco, 16,7:1 */
+  --marca: var(--color-navy-900);
+  --marca-foreground: #ffffff;
+  --radius: 0.75rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    @apply font-sans;
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply min-h-dvh bg-background text-base text-foreground antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-heading text-balance;
+  }
+  p {
+    @apply text-pretty;
+  }
+  /* Superfícies do navegador também seguem a paleta. */
+  ::selection {
+    background-color: var(--color-azul-100);
+    color: var(--color-navy-900);
+  }
+  input,
+  textarea {
+    caret-color: var(--primary);
+  }
+  :root {
+    accent-color: var(--primary); /* checkbox de consentimento, radio, range */
+  }
+  .numeros {
+    font-variant-numeric: tabular-nums; /* posição na fila, horários e valores */
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* Foco visível em TODO elemento interativo: anel de 2px com folga, só no teclado. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
