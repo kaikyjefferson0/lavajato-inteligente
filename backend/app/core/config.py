@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     TURSO_DATABASE_URL: str | None = None
     TURSO_AUTH_TOKEN: SecretStr | None = None
 
-    # --- Autenticação (usadas a partir do PR "autenticação e perfis") -----------------
+    # --- Autenticação -------------------------------------------------------------------
     # Admin (dono) criado uma única vez na subida, se ainda não existir nenhum admin.
     ADMIN_EMAIL: str | None = None
     ADMIN_SENHA: SecretStr | None = None
@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     # --- Front compilado ----------------------------------------------------------------
     # Pasta do build do React. Vazio = ../frontend/dist (no Docker: /app/static).
     FRONTEND_DIST: Path | None = None
+
+    @field_validator("COOKIE_SEGURO", "FRONTEND_DIST", mode="before")
+    @classmethod
+    def _vazio_e_none(cls, valor: object) -> object:
+        """`COOKIE_SEGURO=` e `FRONTEND_DIST=` vazios (como no .env.example) = usar o padrão."""
+        if isinstance(valor, str) and not valor.strip():
+            return None
+        return valor
 
     @field_validator("SQLITE_PATH", mode="after")
     @classmethod

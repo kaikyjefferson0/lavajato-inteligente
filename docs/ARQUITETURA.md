@@ -152,10 +152,11 @@ lavajato-inteligente/
 │   │   │   ├── migracoes.py     executor das migrações
 │   │   │   ├── esquema.py       lista MIGRACOES (tabelas, índices, dados iniciais)
 │   │   │   ├── estaticos.py     React compilado com fallback para index.html (nunca em /api)
+│   │   │   ├── seguranca.py     scrypt, token de sessão e hash SHA-256
 │   │   │   └── saude.py         GET /health e /health/db (confere as tabelas de negócio)
 │   │   └── modulos/             um pacote por assunto; cada um ganha código no seu PR
-│   │       ├── autenticacao/    sessões, scrypt, exigir_papel
-│   │       ├── usuarios/        cadastro, operadores, admin inicial
+│   │       ├── autenticacao/    sessões, cookie, usuario_logado, exigir_papel, limite de login
+│   │       ├── usuarios/        cadastro, dados próprios, equipe, admin inicial
 │   │       ├── servicos/        tipos de lavagem
 │   │       ├── atendimentos/    agendamento, check-in, balcão, transições
 │   │       ├── fila/            calcular_ordem_da_fila, POST /fila/proximo
@@ -170,10 +171,11 @@ lavajato-inteligente/
 │   ├── src/
 │   │   ├── index.css            tokens (seção 15)
 │   │   ├── main.tsx             QueryClient + Router
-│   │   ├── rotas/rotas.tsx      /, /login, /cliente, /operador, /admin
-│   │   ├── lib/api.ts           cliente HTTP (same-origin, cookie, erro padrão)
-│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Dialog, Toaster)
-│   │   ├── components/layout/   LayoutBase
+│   │   ├── rotas/               rotas.tsx (/, /login, /cliente, /operador, /admin) e RotaProtegida
+│   │   ├── lib/                 api.ts (HTTP same-origin, cookie, erro padrão), auth.ts (sessão), validacao.ts
+│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Checkbox, Dialog, Toaster)
+│   │   ├── components/formulario/ Campo e CampoSenha (rótulo, dica, erro ligado por aria-describedby)
+│   │   ├── components/layout/   LayoutBase (nome do usuário e Sair) e PaginaEmConstrucao
 │   │   └── paginas/
 │   └── vite.config.ts           proxy de /api para o backend + Vitest
 ├── config/                      (PR "tempo real e chatbot") mensagens-bot.json, mensagem-entrega.txt
@@ -192,14 +194,33 @@ parametrizado), `regras.py` (regra pura, sem FastAPI) e `rotas.py` (HTTP fino). 
 
 ## 5. Perfis, sessão e autorização
 
+Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/autenticacao/`
+(sessão, dependências, limite de tentativas, `/sessoes`) e `backend/app/modulos/usuarios/`
+(cadastro, dados próprios, equipe, admin inicial).
+
 ### 5.1 Contas
 
-- `POST /api/v1/usuarios` sem sessão cria **sempre** um cliente. Qualquer campo `papel` no corpo é ignorado.
+- `POST /api/v1/usuarios` (público) cria **sempre** um cliente: nome, e-mail, celular, senha e
+  `whatsapp_consentimento` (padrão `false` na API; a tela manda marcado). Qualquer campo `papel` no corpo
+  é ignorado. Devolve **201** já com a sessão aberta (cookie + `{usuario, destino}`). E-mail repetido → **409** `email_em_uso`.
 - O admin é criado na subida a partir de `ADMIN_EMAIL` e `ADMIN_SENHA`, **só se não houver nenhum admin**.
-  Trocar as variáveis depois não altera o admin existente.
-- Operadores são criados pelo admin (`POST /usuarios` com sessão de admin). Desativar um usuário apaga as sessões dele na hora.
-- O admin não pode desativar a si mesmo nem o último admin.
-- Senha: mínimo de 8 caracteres, com letra e número. E-mail guardado em minúsculas.
+  Trocar as variáveis depois não altera o admin existente (nem e-mail, nem senha). Sem as variáveis, a API
+  sobe e avisa no log. E-mail inválido, senha fraca ou e-mail já usado por outra conta **impedem a subida**
+  (`ErroAdminInicial`): a conta existente nunca é promovida a admin.
+- Operadores são criados pelo admin em `POST /usuarios/equipe`, com uma **senha provisória** escolhida pelo
+  admin e repassada ao operador. Ativar e desativar: `PATCH /usuarios/{id}` com `{"ativo": true|false}`.
+  Desativar apaga as sessões dele na hora (a próxima requisição dá 401) e impede novo login.
+- O admin não pode desativar a si mesmo (**409** `desativar_a_si_mesmo`) nem o último admin ativo (**409** `ultimo_admin`).
+- `PATCH /usuarios/eu`: o próprio usuário muda nome, celular e consentimento (só os campos enviados).
+  Papel, `ativo` e e-mail não mudam por aqui. Dar o consentimento grava `whatsapp_consentimento_em`; retirar apaga.
+- Validação (`modulos/usuarios/regras.py`, a mesma no front em `src/lib/validacao.ts`):
+  - e-mail sem espaços nas pontas e em minúsculas;
+  - senha com 8 a 128 caracteres, pelo menos uma letra e um número;
+  - celular brasileiro em qualquer formato (`(81) 99999-9999`, `81999999999`, `081 9…`, `+55 81 …`,
+    `5581…`) → **E.164** `+5581999999999`. Precisa de DDD válido (11 a 99) e 9 dígitos começando por 9;
+  - nome com 2 a 80 caracteres (espaços repetidos viram um).
+
+  Inválido → **422** `dados_invalidos` com `detalhes: [{campo, mensagem}]` (a mensagem vai direto para a tela).
 
 ### 5.2 Sessão
 
@@ -207,19 +228,27 @@ parametrizado), `regras.py` (regra pura, sem FastAPI) e `rotas.py` (HTTP fino). 
 |---|---|
 | Token | `secrets.token_urlsafe(32)`, só no cookie |
 | Banco | `sha256(token)` em `sessoes.token_hash` |
-| Cookie | nome `sessao`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` em produção (`COOKIE_SEGURO`) |
-| Validade | `SESSAO_HORAS` (padrão 12), renovada no uso |
-| Senha | `hashlib.scrypt`, formato `scrypt$n$r$p$salt_b64$hash_b64`, comparação com `hmac.compare_digest` |
-| CSRF | `SameSite=Lax` + escrita só com `Content-Type: application/json` + mesma origem (sem CORS) |
+| Cookie | nome `sessao`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` = validade, `Secure` com `COOKIE_SEGURO=true` (vazio = só em produção) |
+| Validade | `SESSAO_HORAS` (padrão 12). **Renovada no uso** quando já passou da metade: `expira_em` e o cookie ganham a validade inteira de novo |
+| Expirada | Não vale (401) e é apagada ao ser usada; o login também apaga todas as vencidas (`idx_sessoes_expira`) |
+| Senha | `hashlib.scrypt` (n=2^14, r=8, p=1, salt de 16 bytes, 64 bytes), formato `scrypt$n$r$p$salt_b64$hash_b64`, comparação com `hmac.compare_digest` |
+| Login | `POST /sessoes` com `{email, senha}` → **201** `{usuario: {id, nome, papel}, destino}` (`/cliente`, `/operador` ou `/admin`). Erro genérico **401** `credenciais_invalidas` ("E-mail ou senha incorretos"), igual para e-mail inexistente, senha errada e conta desativada; sem conta, o scrypt roda do mesmo jeito (mesmo tempo de resposta) |
+| Limite (P4) | 5 falhas por e-mail+IP em 15 min → **429** `muitas_tentativas` com `Retry-After`. Em memória, por processo (`app.state.limite_login`); o acerto zera a contagem |
+| Logout | `DELETE /sessoes/atual` → **204**, apaga a sessão no banco e o cookie |
+| CSRF | `SameSite=Lax` + escrita (POST/PUT/PATCH) só com `Content-Type: application/json` (senão **415** `tipo_nao_suportado`) + mesma origem, **sem CORS** (nenhum `CORSMiddleware`) |
 
 ### 5.3 Autorização
 
-- Dependências do FastAPI: `usuario_logado` (sem sessão → **401**) e `exigir_papel("admin")` ou
-  `exigir_papel("operador", "admin")` (papel errado → **403**).
+- Dependências do FastAPI (`modulos/autenticacao/dependencias.py`): `usuario_logado` (sem sessão, sessão
+  expirada ou usuário desativado → **401** `nao_autenticado`) e `exigir_papel(...)` (papel errado → **403** `sem_permissao`).
+- **Admin ⊇ operador**: `exigir_papel("operador")` também aceita o admin. Rota só de cliente
+  (`exigir_papel("cliente")`) **não** aceita o admin, que não tem pedido próprio. Rota de admin: `exigir_papel("admin")`.
 - Dados de cliente são **recortados pelo id da sessão**: o id de outro cliente dá **404** (não revela que existe).
-- **Teste obrigatório** (`tests/test_rotas_protegidas.py`, PR "autenticação e perfis"): percorre `app.routes`
-  e falha se alguma rota `/api/v1` não estiver na lista `ROTAS_PUBLICAS` e não depender de `usuario_logado`.
-- No front, `RotaProtegida` redireciona por papel: é **só UX**. A barreira real é a API.
+- **Teste obrigatório** (`tests/test_rotas_protegidas.py`): percorre as rotas do app com
+  `fastapi.routing.iter_route_contexts` (o FastAPI 0.165 guarda os routers incluídos como `_IncludedRouter`)
+  e falha se alguma rota `/api/v1` não estiver em `ROTAS_PUBLICAS` e não depender de `usuario_logado`.
+- No front, `RotaProtegida` redireciona: sem sessão → `/login`; papel errado → a tela do próprio papel
+  (o admin entra em `/operador`). É **só UX**: a barreira real é a API.
 
 `ROTAS_PUBLICAS`: `GET /health`, `GET /health/db`, `POST /sessoes`, `POST /usuarios`.
 
@@ -595,30 +624,32 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | 200 | Leitura ou alteração com corpo | |
 | 201 | Criado (`POST`) | |
 | 204 | Sem corpo (logout) | |
-| 401 | Sem sessão ou sessão expirada | `nao_autenticado`, `credenciais_invalidas` |
+| 401 | Sem sessão, sessão expirada ou usuário desativado; login errado | `nao_autenticado`, `credenciais_invalidas` |
 | 403 | Logado com papel errado | `sem_permissao` |
 | 404 | Não existe **ou não é seu** | `nao_encontrado` |
-| 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso` |
+| 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso`, `desativar_a_si_mesmo`, `ultimo_admin` |
+| 415 | Escrita sem `Content-Type: application/json` | `tipo_nao_suportado` |
 | 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio`, `fora_da_janela`, `fora_do_funcionamento` |
-| 429 | Muitas tentativas de login (P4) | `muitas_tentativas` |
+| 429 | Muitas tentativas de login (P4); header `Retry-After` em segundos | `muitas_tentativas` |
 | 500 / 503 | Erro interno / banco fora | `erro_interno`, `erro_banco`, `banco_indisponivel`, `banco_incompleto` |
 
 ### 10.2 Rotas × papéis
 
 Legenda: ✅ permitido · 🔸 permitido com recorte (descrito na coluna) · ❌ 403 · — sem sessão = 401.
-Admin ⊇ operador em todas as rotas de operação.
+Admin ⊇ operador em todas as rotas de operação (não nas rotas só de cliente).
 
 | Método | Rota | Público | Cliente | Operador | Admin | Observação |
 |---|---|---|---|---|---|---|
 | GET | `/health` | ✅ | ✅ | ✅ | ✅ | `{"status":"ok"}` |
 | GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair ou faltar tabela (`banco_incompleto`); health check do Render |
 | POST | `/sessoes` | ✅ | ✅ | ✅ | ✅ | Login. 201, grava o cookie, devolve `{usuario, destino}` |
-| GET | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Quem sou eu |
 | DELETE | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Logout, 204 |
-| POST | `/usuarios` | ✅ cria cliente | ✅ cria cliente¹ | ❌ | ✅ cria operador | `papel` no corpo só vale para admin |
+| POST | `/usuarios` | ✅ cria cliente | ✅ cria cliente¹ | ✅ cria cliente¹ | ✅ cria cliente¹ | Cadastro público: sempre `cliente`, `papel` no corpo é ignorado; 201 já logado; 409 `email_em_uso` |
+| GET | `/usuarios/eu` | — | ✅ | ✅ | ✅ | Quem sou eu (dados do próprio usuário) |
+| PATCH | `/usuarios/eu` | — | ✅ | ✅ | ✅ | Nome, celular e consentimento do próprio usuário |
 | GET | `/usuarios` | — | ❌ | ❌ | ✅ | `?papel=operador&ativo=` |
-| GET | `/usuarios/{id}` | — | 🔸 só o próprio | 🔸 só o próprio | ✅ | Outro id → 404 |
-| PATCH | `/usuarios/{id}` | — | 🔸 próprio: nome, celular, consentimento, senha | 🔸 próprio: nome, senha | ✅ inclui `ativo` | Desativar apaga as sessões |
+| POST | `/usuarios/equipe` | — | ❌ | ❌ | ✅ | Cria operador com senha provisória; 409 `email_em_uso` |
+| PATCH | `/usuarios/{id}` | — | ❌ | ❌ | ✅ | `{ativo}`: ativar/desativar; desativar apaga as sessões; 409 `desativar_a_si_mesmo` / `ultimo_admin` |
 | GET | `/servicos` | — | 🔸 ativos | 🔸 ativos | ✅ `?incluir_inativos=true` | |
 | POST | `/servicos` | — | ❌ | ❌ | ✅ | |
 | PATCH | `/servicos/{id}` | — | ❌ | ❌ | ✅ | Nome, preço, minutos, ativo, ordem |
@@ -639,8 +670,20 @@ Admin ⊇ operador em todas as rotas de operação.
 | GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas | Tabela 9.2, coluna "Quem lê" |
 | PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | 422 `previsao_incompleta`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação |
 
-¹ Um cliente logado que chama `POST /usuarios` cria outra conta de cliente, como um visitante.
-O front não oferece isso; a regra só garante que o papel nunca vem do corpo.
+¹ Quem já está logado e chama `POST /usuarios` cria outra conta de cliente, como um visitante
+(e a sessão passa a ser a da conta nova). O front não oferece isso; a regra só garante que o papel
+nunca vem do corpo.
+
+**O que mudou nas rotas de usuário no PR "autenticação e perfis", e por quê:**
+
+| Antes | Agora | Motivo |
+|---|---|---|
+| `GET /sessoes/atual` (quem sou eu) | `GET /usuarios/eu` | Os dados são do usuário, não da sessão; `GET`/`PATCH /usuarios/eu` ficam juntos |
+| `POST /usuarios` com sessão de admin cria operador | `POST /usuarios/equipe` | Um caminho só para cada coisa: `POST /usuarios` é sempre o cadastro público de cliente, sem depender de quem chama |
+| `GET`/`PATCH /usuarios/{id}` para o próprio usuário | `GET`/`PATCH /usuarios/eu`; `/usuarios/{id}` só para o admin | O próprio usuário não precisa saber o seu id; o admin usa o id da lista da equipe |
+| Troca de senha em `PATCH /usuarios/{id}` | Fica para depois (seção 19) | Fora do escopo pedido para este PR: o operador entra com a senha provisória do admin |
+| — | **415** `tipo_nao_suportado` | Escrita sem `Content-Type: application/json` (CSRF, seção 5.2) |
+| — | **409** `desativar_a_si_mesmo`, `ultimo_admin` | Regras de 5.1 com código estável para o front |
 
 ### 10.3 Relatórios (admin)
 
@@ -737,13 +780,15 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 
 | Rota | Quem | Ação principal | Conteúdo |
 |---|---|---|---|
-| `/login` | público | **Entrar** | Abas Entrar / Criar conta. Cadastro: nome, e-mail, celular, senha, "Quero receber avisos pelo WhatsApp" (marcado) |
+| `/login` | público | **Entrar** | Abas Entrar / Criar conta. Entrar: e-mail e senha (mostrar/ocultar). Cadastro: nome, e-mail, celular com máscara `(81) 99999-9999`, senha, "Quero receber avisos da minha lavagem pelo WhatsApp" (marcado). Erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
 | `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
 | `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
 | `/operador` | operador, admin | **Iniciar próximo** | Abas Agenda do dia (com "Chegou"), Fila (com selo Novo/Retorno), Em lavagem ("Concluir"), Prontos ("Entregar" com PIX/Dinheiro/Débito/Crédito e o valor). "+ Cliente no balcão" abre um Dialog |
 | `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores) |
 
-`/` é a página inicial (status da API e atalho para entrar). Depois do login, cada papel cai na sua tela.
+`/` é a página inicial (status da API e atalho para entrar). Depois do login, cada papel cai na sua tela
+(o `destino` devolvido pela API). O cabeçalho mostra o nome e o papel de quem está logado e o botão **Sair**.
+A sessão no front é a query `GET /usuarios/eu` do TanStack Query (`src/lib/auth.ts`): 401 = ninguém logado.
 
 Estados obrigatórios em toda lista e cartão: carregando (esqueleto), vazio (texto + ação), erro
 (texto + "Tentar de novo"), e botão desabilitado com "Salvando…" durante o envio. Indicador "ao vivo /
@@ -770,7 +815,7 @@ apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido n
 | Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
 
 Componentes base (shadcn/ui, estilo `radix-nova`, ajustados aos tokens): Button, Card, Input, Label,
-Tabs, Dialog e Toaster (sonner; o "Toast" antigo do shadcn foi substituído por ele). O Magic (21st.dev)
+Tabs, Checkbox, Dialog e Toaster (sonner; o "Toast" antigo do shadcn foi substituído por ele). O Magic (21st.dev)
 serve só de referência visual: o código pago dele não entra no projeto.
 
 ---
@@ -841,7 +886,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 |---|---|---|
 | 1 | `feature/estrutura-inicial` | Monorepo, health, executor de migrações, Turso, front base, Docker, CI, docs |
 | 2 | `feature/banco-e-migracoes` | Migrações v1–v5 da seção 9, dados iniciais e `/health/db` conferindo as tabelas |
-| 3 | `feature/autenticacao-perfis` | Usuários, sessões, scrypt, `exigir_papel`, admin inicial, teste "toda rota protegida", `/login` e `RotaProtegida` |
+| 3 | `feature/autenticacao-e-perfis` | Usuários, sessões, scrypt, `exigir_papel`, admin inicial, teste "toda rota protegida", `/login` e `RotaProtegida` |
 | 4 | `feature/agendamento-checkin` | Serviços, horários disponíveis, agendar/remarcar/cancelar, check-in, balcão, transições, eventos, não compareceu |
 | 5 | `feature/fila-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo` |
 | 6 | `feature/tempo-previsto` | `calcular_previsao` e o interruptor validado |
@@ -859,6 +904,9 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 |---|---|
 | Leitura de `configuracoes_historico` | A tabela existe desde o PR 2; a rota que a lê para o "Histórico de mudanças" entra no PR 10 (`feature/painel-admin`) |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
+| Troca de senha pelo próprio usuário | Não existe ainda: o operador usa a senha provisória do admin. Entra com o painel do admin (PR 10) ou antes, se precisar |
+| Limite de login em memória (P4) | Zera quando a API reinicia e vale por processo; aceitável com 1 processo |
+| 401 de `GET /usuarios/eu` no console das telas públicas | Esperado (é como o front sabe que ninguém está logado); custa 4 pontos no Lighthouse "Boas práticas". Acessibilidade 100 |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |
 | Render free dorme | Conexões SSE caem; tarefas periódicas param (mitigado pela varredura nas leituras) |
 | Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |

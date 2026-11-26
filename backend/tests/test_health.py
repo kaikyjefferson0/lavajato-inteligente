@@ -79,3 +79,17 @@ def test_documentacao_em_docs(cliente: TestClient) -> None:
     esquema = cliente.get("/api/v1/openapi.json").json()
     assert "/api/v1/health" in esquema["paths"]
     assert "/api/v1/health/db" in esquema["paths"]
+
+
+def test_env_example_copiado_para_env_sobe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Variáveis vazias do .env.example (COOKIE_SEGURO=, FRONTEND_DIST=) usam o padrão."""
+    from app.core.config import RAIZ_REPOSITORIO, Settings
+
+    for nome in ("COOKIE_SEGURO", "FRONTEND_DIST", "AMBIENTE"):
+        monkeypatch.delenv(nome, raising=False)
+
+    config = Settings(_env_file=RAIZ_REPOSITORIO / ".env.example")  # type: ignore[call-arg]
+
+    assert config.COOKIE_SEGURO is None
+    assert config.FRONTEND_DIST is None
+    assert config.cookie_seguro is (config.AMBIENTE == "producao")

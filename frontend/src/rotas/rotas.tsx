@@ -3,10 +3,11 @@ import { LayoutBase } from '@/components/layout/LayoutBase'
 import { Inicio } from '@/paginas/Inicio'
 import { Login } from '@/paginas/Login'
 import { Admin, Cliente, NaoEncontrada, Operador } from '@/paginas/Telas'
+import { RotaProtegida } from '@/rotas/RotaProtegida'
 
 /**
- * Rotas do front. A proteção por papel (RotaProtegida) entra no PR "autenticação e perfis";
- * ela é só UX: a barreira real é a API (401/403).
+ * Rotas do front. RotaProtegida é só UX: a barreira real é a API (401/403).
+ * O admin também entra em /operador (admin ⊇ operador).
  */
 export const rotas: RouteObject[] = [
   {
@@ -14,9 +15,30 @@ export const rotas: RouteObject[] = [
     children: [
       { index: true, element: <Inicio /> },
       { path: 'login', element: <Login /> },
-      { path: 'cliente', element: <Cliente /> },
-      { path: 'operador', element: <Operador /> },
-      { path: 'admin', element: <Admin /> },
+      {
+        path: 'cliente',
+        element: (
+          <RotaProtegida papeis={['cliente']}>
+            <Cliente />
+          </RotaProtegida>
+        ),
+      },
+      {
+        path: 'operador',
+        element: (
+          <RotaProtegida papeis={['operador']}>
+            <Operador />
+          </RotaProtegida>
+        ),
+      },
+      {
+        path: 'admin',
+        element: (
+          <RotaProtegida papeis={['admin']}>
+            <Admin />
+          </RotaProtegida>
+        ),
+      },
       { path: '*', element: <NaoEncontrada /> },
     ],
   },

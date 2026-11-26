@@ -29,6 +29,7 @@ CODIGOS_POR_STATUS: dict[int, str] = {
     403: "sem_permissao",
     404: "nao_encontrado",
     405: "metodo_nao_permitido",
+    415: "tipo_nao_suportado",
     409: "conflito",
     422: "dados_invalidos",
     429: "muitas_tentativas",
@@ -40,11 +41,18 @@ CODIGOS_POR_STATUS: dict[int, str] = {
 class ErroApp(Exception):
     """Erro de regra de negócio, convertido no JSON padrão com o status indicado."""
 
-    def __init__(self, status_code: int, codigo: str, mensagem: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        codigo: str,
+        mensagem: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(mensagem)
         self.status_code = status_code
         self.codigo = codigo
         self.mensagem = mensagem
+        self.headers = headers
 
 
 def resposta_erro(
@@ -62,7 +70,7 @@ def resposta_erro(
 
 async def _erro_app(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ErroApp)
-    return resposta_erro(exc.status_code, exc.codigo, exc.mensagem)
+    return resposta_erro(exc.status_code, exc.codigo, exc.mensagem, headers=exc.headers)
 
 
 async def _erro_http(_: Request, exc: Exception) -> JSONResponse:
@@ -82,7 +90,11 @@ async def _erro_http(_: Request, exc: Exception) -> JSONResponse:
 async def _erro_validacao(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
     detalhes = [
-        {"campo": ".".join(str(parte) for parte in erro["loc"]), "mensagem": erro["msg"]}
+        {
+            "campo": ".".join(str(parte) for parte in erro["loc"]),
+            # ValueError das regras chega como "Value error, <mensagem>": a tela só quer a mensagem.
+            "mensagem": str(erro["msg"]).removeprefix("Value error, "),
+        }
         for erro in exc.errors()
     ]
     return resposta_erro(
