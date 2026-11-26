@@ -149,9 +149,10 @@ lavajato-inteligente/
 │   │   │   ├── config.py        Settings (variáveis de ambiente)
 │   │   │   ├── erros.py         ErroApp e o formato {"erro": {...}}
 │   │   │   ├── banco.py         SQLite local ou Turso (ConexaoTurso), get_conexao
-│   │   │   ├── migracoes.py     executor + lista MIGRACOES
+│   │   │   ├── migracoes.py     executor das migrações
+│   │   │   ├── esquema.py       lista MIGRACOES (tabelas, índices, dados iniciais)
 │   │   │   ├── estaticos.py     React compilado com fallback para index.html (nunca em /api)
-│   │   │   └── saude.py         GET /health e /health/db
+│   │   │   └── saude.py         GET /health e /health/db (confere as tabelas de negócio)
 │   │   └── modulos/             um pacote por assunto; cada um ganha código no seu PR
 │   │       ├── autenticacao/    sessões, scrypt, exigir_papel
 │   │       ├── usuarios/        cadastro, operadores, admin inicial
@@ -368,12 +369,17 @@ CREATE TABLE schema_migracoes (
 );
 ```
 
-Executor em `backend/app/core/migracoes.py`: versões 1, 2, 3… sem buraco; cada migração em uma
+Executor em `backend/app/core/migracoes.py`, lista oficial em `backend/app/core/esquema.py`: versões 1, 2, 3… sem buraco; cada migração em uma
 transação (`BEGIN IMMEDIATE`); uma migração aplicada **nunca** é editada; banco à frente do código
 impede a subida. Um comando SQL por item (o Turso não executa scripts com vários `;`). Os testes montam
 o banco pelo **mesmo** executor.
 
 ### 9.1 Tabelas de negócio (PR "banco e migrações de negócio")
+
+Código em `backend/app/core/esquema.py` (lista `MIGRACOES`, uma migração por assunto). Os dados
+iniciais usam `INSERT OR IGNORE` sobre uma chave única (`servicos.nome`, `configuracoes.chave`):
+mesmo repetido, o comando não duplica nada. As datas dos dados iniciais vêm do próprio banco
+(`strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')`), no mesmo formato ISO UTC do Python.
 
 ```sql
 -- v1: usuários e sessões
@@ -390,8 +396,9 @@ CREATE TABLE usuarios (
   criado_por_id INTEGER REFERENCES usuarios(id),
   criado_em TEXT NOT NULL,
   atualizado_em TEXT NOT NULL,
+  CHECK (email = lower(email)),
   CHECK (papel <> 'cliente' OR celular IS NOT NULL),
-  CHECK (celular IS NULL OR celular GLOB '+[1-9]*')
+  CHECK (celular IS NULL OR (celular GLOB '+[1-9]*' AND length(celular) BETWEEN 8 AND 16))
 );
 CREATE UNIQUE INDEX idx_usuarios_email ON usuarios(email);
 
@@ -404,14 +411,16 @@ CREATE TABLE sessoes (
   ultimo_uso_em TEXT NOT NULL
 );
 CREATE INDEX idx_sessoes_usuario ON sessoes(usuario_id);
+CREATE INDEX idx_sessoes_expira ON sessoes(expira_em);         -- limpeza das vencidas
 
 -- v2: tipos de lavagem
+--     + 3 de exemplo: simples (R$ 30, 30 min), completa (R$ 50, 60 min), completa com cera (R$ 80, 90 min)
 CREATE TABLE servicos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   nome TEXT NOT NULL,
   descricao TEXT NOT NULL DEFAULT '',
-  preco_centavos INTEGER NOT NULL CHECK (preco_centavos >= 0),
-  duracao_min INTEGER CHECK (duracao_min IS NULL OR duracao_min > 0),  -- exigido só com a previsão ligada
+  preco_centavos INTEGER NOT NULL CHECK (typeof(preco_centavos) = 'integer' AND preco_centavos >= 0),
+  duracao_min INTEGER CHECK (duracao_min IS NULL OR (typeof(duracao_min) = 'integer' AND duracao_min > 0)),
   ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0,1)),
   ordem INTEGER NOT NULL DEFAULT 0,
   criado_em TEXT NOT NULL,
@@ -419,26 +428,27 @@ CREATE TABLE servicos (
 );
 CREATE UNIQUE INDEX idx_servicos_nome ON servicos(nome);
 
--- v3: atendimentos (agendamento + balcão) e histórico
+-- v3: atendimentos (app + balcão) e histórico
 CREATE TABLE atendimentos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  origem TEXT NOT NULL CHECK (origem IN ('agendamento','balcao')),
+  origem TEXT NOT NULL CHECK (origem IN ('app','balcao')),
   usuario_id INTEGER REFERENCES usuarios(id),  -- NULL = balcão sem conta
   criado_por_id INTEGER NOT NULL REFERENCES usuarios(id),
   -- cópias do momento (o histórico não muda se a conta ou o tipo mudarem)
   nome_cliente TEXT NOT NULL,
-  celular TEXT,                                -- E.164; opcional no balcão
+  celular TEXT CHECK (celular IS NULL        -- E.164; opcional no balcão
+                      OR (celular GLOB '+[1-9]*' AND length(celular) BETWEEN 8 AND 16)),
   whatsapp_consentimento INTEGER NOT NULL DEFAULT 0 CHECK (whatsapp_consentimento IN (0,1)),
   placa TEXT NOT NULL,                         -- normalizada: ABC1D23 / ABC1234
   modelo TEXT NOT NULL,
   servico_id INTEGER NOT NULL REFERENCES servicos(id),
   servico_nome TEXT NOT NULL,
-  preco_centavos INTEGER NOT NULL,
+  preco_centavos INTEGER NOT NULL CHECK (typeof(preco_centavos) = 'integer' AND preco_centavos >= 0),
   duracao_min INTEGER,
   -- agenda
   agendado_para TEXT,                          -- ISO UTC do horário marcado
-  data_local TEXT NOT NULL,                    -- AAAA-MM-DD em America/Recife (dia da fila)
-  horario_local TEXT,                          -- HH:MM em America/Recife; NULL no balcão
+  data_agendada TEXT NOT NULL,                 -- AAAA-MM-DD em Recife: dia da fila (no balcão, o dia da chegada)
+  horario_agendado TEXT,                       -- HH:MM em Recife; NULL no balcão
   -- fluxo
   status TEXT NOT NULL CHECK (status IN
     ('agendado','aguardando','em_lavagem','concluido','entregue','cancelado','nao_compareceu')),
@@ -449,12 +459,13 @@ CREATE TABLE atendimentos (
   forma_pagamento TEXT CHECK (forma_pagamento IN ('pix','dinheiro','debito','credito')),
   criado_em TEXT NOT NULL,
   atualizado_em TEXT NOT NULL,
-  CHECK (origem <> 'agendamento' OR (usuario_id IS NOT NULL AND agendado_para IS NOT NULL)),
+  CHECK (origem <> 'app'
+         OR (usuario_id IS NOT NULL AND agendado_para IS NOT NULL AND horario_agendado IS NOT NULL)),
   CHECK (status IN ('agendado','cancelado','nao_compareceu')
          OR (chegada_em IS NOT NULL AND cliente_novo IS NOT NULL)),
   CHECK (status <> 'entregue' OR (entregue_em IS NOT NULL AND forma_pagamento IS NOT NULL))
 );
-CREATE INDEX idx_atend_dia_horario ON atendimentos(data_local, horario_local, status);
+CREATE INDEX idx_atend_data_agendada ON atendimentos(data_agendada, horario_agendado, status);
 CREATE INDEX idx_atend_status_chegada ON atendimentos(status, chegada_em);
 CREATE INDEX idx_atend_iniciado ON atendimentos(iniciado_em);
 CREATE INDEX idx_atend_entregue ON atendimentos(entregue_em);
@@ -480,13 +491,25 @@ CREATE INDEX idx_eventos_atend ON atendimento_eventos(atendimento_id, em);
 CREATE INDEX idx_eventos_em ON atendimento_eventos(em);
 CREATE INDEX idx_eventos_usuario ON atendimento_eventos(usuario_id, em);
 
--- v4: configurações (chave/valor, validadas no Python)
+-- v4: configurações (chave/valor, validadas no Python) e histórico de mudanças
+--     + as linhas da tabela 9.2
 CREATE TABLE configuracoes (
   chave TEXT PRIMARY KEY,
   valor TEXT NOT NULL,
   atualizado_em TEXT NOT NULL,
   atualizado_por_id INTEGER REFERENCES usuarios(id)
 );
+
+CREATE TABLE configuracoes_historico (         -- "Histórico de mudanças" do admin
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chave TEXT NOT NULL REFERENCES configuracoes(chave),
+  valor_anterior TEXT,
+  valor_novo TEXT NOT NULL,
+  alterado_em TEXT NOT NULL,
+  usuario_id INTEGER REFERENCES usuarios(id)
+);
+CREATE INDEX idx_config_hist_em ON configuracoes_historico(alterado_em);
+CREATE INDEX idx_config_hist_chave ON configuracoes_historico(chave, alterado_em);
 
 -- v5: chat do bot e notificações
 CREATE TABLE mensagens_bot (
@@ -509,7 +532,7 @@ CREATE TABLE notificacoes (
   modelo TEXT NOT NULL,                        -- tipo do aviso ou nome do modelo aprovado na Meta
   parametros TEXT NOT NULL DEFAULT '{}',       -- JSON
   status TEXT NOT NULL CHECK (status IN ('pendente','enviada','falhou')),
-  tentativas INTEGER NOT NULL DEFAULT 0,
+  tentativas INTEGER NOT NULL DEFAULT 0 CHECK (tentativas >= 0),
   erro TEXT,
   id_externo TEXT,                             -- wamid da Meta
   criado_em TEXT NOT NULL,
@@ -520,20 +543,34 @@ CREATE INDEX idx_notif_status ON notificacoes(status, criado_em);
 CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id);
 ```
 
+O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
+
+| Mudança | Motivo |
+|---|---|
+| `origem`: `'agendamento'` → `'app'` | Nome definido para a feature: o cliente agenda pelo app; o outro valor continua `balcao` |
+| `data_local`/`horario_local` → `data_agendada`/`horario_agendado` | Nome definido para a feature. No balcão, `data_agendada` é o dia da chegada (a fila é sempre do dia) e `horario_agendado` fica `NULL` |
+| Agendamento pelo app exige também `horario_agendado` | Sem horário não há como contar a vaga do horário (seção 6.5) |
+| `typeof(...) = 'integer'` em `preco_centavos` e `duracao_min` | `INTEGER` no SQLite aceita `49.9` ou texto sem reclamar; o CHECK garante centavos inteiros |
+| `CHECK (email = lower(email))` e tamanho do E.164 (8 a 16 caracteres) | O banco recusa o que o Python deveria ter normalizado |
+| Tabela nova `configuracoes_historico` | Histórico de mudanças de configuração na aba do admin (seção 14); `configuracoes` só guarda o valor atual |
+| Índice `idx_sessoes_expira` | Limpeza das sessões vencidas sem varrer a tabela |
+| `whatsapp_avisos` em texto separado por vírgula (`concluiu,entrega`) | Mesmo formato de `dias_semana`; os nomes são os tipos de `mensagens_bot.tipo` |
+| `vagas` passa de `1` para `2`; `previsao_ativa` guardada como `0`/`1` | Valores iniciais definidos para a feature; booleanos seguem a convenção 0/1 |
+
 ### 9.2 Configurações (linhas iniciais)
 
 | Chave | Padrão | Faixa | Quem lê |
 |---|---|---|---|
-| `vagas` | `1` | 1–20 | todos |
+| `vagas` | `2` | 1–20 | todos |
 | `prioridade_n` | `2` | 1–10 | operador, admin |
 | `tolerancia_min` | `15` | 0–120 | todos |
-| `previsao_ativa` | `false` | só liga com tudo preenchido | todos |
+| `previsao_ativa` | `0` | `0` ou `1`; só liga com tudo preenchido | todos |
 | `abertura` / `fechamento` | `08:00` / `18:00` | HH:MM (P1) | todos |
 | `intervalo_min` | `30` | 10–120 (P1) | todos |
 | `dias_semana` | `1,2,3,4,5,6` | ISO, 1 = segunda (P1) | todos |
 | `antecedencia_min` | `30` | 0–1440 (P3) | todos |
 | `horizonte_dias` | `30` | 1–365 (P3) | todos |
-| `whatsapp_avisos` | `["agendado","check_in","concluiu","entrega"]` | subconjunto dos 5 tipos | admin |
+| `whatsapp_avisos` | `concluiu,entrega` | subconjunto dos 5 tipos de `mensagens_bot.tipo`, separados por vírgula | admin |
 
 ---
 
@@ -564,7 +601,7 @@ CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id);
 | 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso` |
 | 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio`, `fora_da_janela`, `fora_do_funcionamento` |
 | 429 | Muitas tentativas de login (P4) | `muitas_tentativas` |
-| 500 / 503 | Erro interno / banco fora | `erro_interno`, `erro_banco`, `banco_indisponivel` |
+| 500 / 503 | Erro interno / banco fora | `erro_interno`, `erro_banco`, `banco_indisponivel`, `banco_incompleto` |
 
 ### 10.2 Rotas × papéis
 
@@ -574,7 +611,7 @@ Admin ⊇ operador em todas as rotas de operação.
 | Método | Rota | Público | Cliente | Operador | Admin | Observação |
 |---|---|---|---|---|---|---|
 | GET | `/health` | ✅ | ✅ | ✅ | ✅ | `{"status":"ok"}` |
-| GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair; health check do Render |
+| GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair ou faltar tabela (`banco_incompleto`); health check do Render |
 | POST | `/sessoes` | ✅ | ✅ | ✅ | ✅ | Login. 201, grava o cookie, devolve `{usuario, destino}` |
 | GET | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Quem sou eu |
 | DELETE | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Logout, 204 |
@@ -802,8 +839,8 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 
 | # | Branch | Entrega |
 |---|---|---|
-| 1 | `feature/estrutura-inicial` | Monorepo, health, executor de migrações, Turso, front base, Docker, CI, docs **(este PR)** |
-| 2 | `feature/banco-migracoes` | Migrações v1–v5 da seção 9 e as configurações iniciais |
+| 1 | `feature/estrutura-inicial` | Monorepo, health, executor de migrações, Turso, front base, Docker, CI, docs |
+| 2 | `feature/banco-e-migracoes` | Migrações v1–v5 da seção 9, dados iniciais e `/health/db` conferindo as tabelas |
 | 3 | `feature/autenticacao-perfis` | Usuários, sessões, scrypt, `exigir_papel`, admin inicial, teste "toda rota protegida", `/login` e `RotaProtegida` |
 | 4 | `feature/agendamento-checkin` | Serviços, horários disponíveis, agendar/remarcar/cancelar, check-in, balcão, transições, eventos, não compareceu |
 | 5 | `feature/fila-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo` |

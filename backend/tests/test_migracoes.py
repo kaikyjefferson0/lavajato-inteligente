@@ -6,6 +6,7 @@ import pytest
 
 from app.core.migracoes import (
     MIGRACOES,
+    TABELAS_DE_NEGOCIO,
     ErroMigracao,
     Migracao,
     executar_migracoes,
@@ -29,10 +30,10 @@ def _tabelas(con: sqlite3.Connection) -> set[str]:
     return {linha["name"] for linha in linhas}
 
 
-def test_lista_oficial_e_valida_e_sem_tabelas_de_negocio(conexao: sqlite3.Connection) -> None:
+def test_lista_oficial_e_valida_e_cria_as_tabelas_de_negocio(conexao: sqlite3.Connection) -> None:
     executar_migracoes(conexao, MIGRACOES)
 
-    assert _tabelas(conexao) == {"schema_migracoes"}
+    assert _tabelas(conexao) == {"schema_migracoes", "sqlite_sequence"} | TABELAS_DE_NEGOCIO
     assert versao_atual(conexao) == len(MIGRACOES)
 
 
