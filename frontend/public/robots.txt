@@ -1,6 +1,7 @@
-
 User-agent: *
 Disallow: /cliente
+Disallow: /perfil
 Disallow: /operador
 Disallow: /admin
+Disallow: /trocar-senha
 Disallow: /api/

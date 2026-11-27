@@ -1,0 +1,108 @@
+"""Leitura da tabela `configuracoes` (chave/valor em TEXT) já convertida e validada.
+
+A escrita (PATCH /configuracoes, com histórico) entra no PR do painel do admin. Aqui só se lê:
+um valor fora da faixa no banco cai no padrão da tabela 9.2 e vai para o log, em vez de
+derrubar a agenda.
+"""
+
+import logging
+from dataclasses import dataclass
+from datetime import time
+
+from app.core.banco import Conexao
+from app.core.esquema import CONFIGURACOES_PADRAO
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Configuracoes:
+    vagas: int
+    prioridade_n: int
+    tolerancia_min: int
+    previsao_ativa: bool
+    abertura: time
+    fechamento: time
+    intervalo_min: int
+    dias_semana: frozenset[int]  # ISO: 1 = segunda ... 7 = domingo
+    antecedencia_min: int
+    horizonte_dias: int
+    whatsapp_avisos: tuple[str, ...]
+
+
+_FAIXAS: dict[str, tuple[int, int]] = {
+    "vagas": (1, 20),
+    "prioridade_n": (1, 10),
+    "tolerancia_min": (0, 120),
+    "intervalo_min": (10, 120),
+    "antecedencia_min": (0, 1440),
+    "horizonte_dias": (1, 365),
+}
+
+_TIPOS_DE_AVISO = frozenset({"agendado", "check_in", "iniciou", "concluiu", "entrega"})
+
+
+def _inteiro(chave: str, texto: str) -> int:
+    minimo, maximo = _FAIXAS[chave]
+    valor = int(texto)
+    if not minimo <= valor <= maximo:
+        raise ValueError(f"{valor} fora de {minimo} a {maximo}")
+    return valor
+
+
+def _hora(texto: str) -> time:
+    return time.fromisoformat(texto)
+
+
+def _dias(texto: str) -> frozenset[int]:
+    dias = frozenset(int(parte) for parte in texto.split(",") if parte.strip())
+    if not dias <= set(range(1, 8)):
+        raise ValueError("dia fora de 1 a 7")
+    return dias
+
+
+def _avisos(texto: str) -> tuple[str, ...]:
+    avisos = tuple(parte.strip() for parte in texto.split(",") if parte.strip())
+    if not set(avisos) <= _TIPOS_DE_AVISO:
+        raise ValueError("tipo de aviso desconhecido")
+    return avisos
+
+
+def _converter(chave: str, texto: str) -> object:
+    if chave in _FAIXAS:
+        return _inteiro(chave, texto)
+    if chave in ("abertura", "fechamento"):
+        return _hora(texto)
+    if chave == "dias_semana":
+        return _dias(texto)
+    if chave == "previsao_ativa":
+        if texto not in ("0", "1"):
+            raise ValueError("use 0 ou 1")
+        return texto == "1"
+    if chave == "whatsapp_avisos":
+        return _avisos(texto)
+    raise KeyError(chave)
+
+
+def ler_configuracoes(conexao: Conexao) -> Configuracoes:
+    linhas = conexao.execute("SELECT chave, valor FROM configuracoes").fetchall()
+    guardados = {linha["chave"]: linha["valor"] for linha in linhas}
+    valores: dict[str, object] = {}
+    for chave, padrao in CONFIGURACOES_PADRAO.items():
+        texto = guardados.get(chave, padrao)
+        try:
+            valores[chave] = _converter(chave, texto)
+        except ValueError, KeyError:
+            logger.warning("Configuração %s inválida (%r); usando %r", chave, texto, padrao)
+            valores[chave] = _converter(chave, padrao)
+    configuracoes = Configuracoes(**valores)  # type: ignore[arg-type]
+    if configuracoes.fechamento <= configuracoes.abertura:
+        logger.warning("Fechamento antes da abertura; usando o horário padrão")
+        configuracoes = Configuracoes(
+            **{
+                **valores,
+                "abertura": _hora(CONFIGURACOES_PADRAO["abertura"]),
+                "fechamento": _hora(CONFIGURACOES_PADRAO["fechamento"]),
+            }  # type: ignore[arg-type]
+        )
+    return configuracoes

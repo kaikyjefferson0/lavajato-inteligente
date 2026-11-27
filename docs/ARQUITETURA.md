@@ -153,19 +153,21 @@ lavajato-inteligente/
 │   │   │   ├── esquema.py       lista MIGRACOES (tabelas, índices, dados iniciais)
 │   │   │   ├── estaticos.py     React compilado com fallback para index.html (nunca em /api)
 │   │   │   ├── seguranca.py     scrypt, token de sessão e hash SHA-256
+│   │   │   ├── relogio.py       o "agora" das rotas (dependência; os testes trocam por um relógio fixo)
 │   │   │   └── saude.py         GET /health e /health/db (confere as tabelas de negócio)
 │   │   └── modulos/             um pacote por assunto; cada um ganha código no seu PR
 │   │       ├── autenticacao/    sessões, cookie, usuario_logado, exigir_papel, limite de login
 │   │       ├── usuarios/        cadastro, dados próprios, equipe, admin inicial
-│   │       ├── servicos/        tipos de lavagem
-│   │       ├── atendimentos/    agendamento, check-in, balcão, transições
+│   │       ├── servicos/        tipos de lavagem (GET /servicos)
+│   │       ├── agenda/          grade do dia (P1), janela (P3), capacidade e GET /horarios-disponiveis
+│   │       ├── atendimentos/    agendamento, check-in, balcão, transições e a varredura do não compareceu
 │   │       ├── fila/            calcular_ordem_da_fila, POST /fila/proximo
 │   │       ├── previsao/        calcular_previsao
 │   │       ├── tempo_real/      hub e SSE
 │   │       ├── mensagens/       chat do bot e textos de config/
 │   │       ├── notificacoes/    canais chat, WhatsApp e console
 │   │       ├── relatorios/      finanças e tempos
-│   │       └── configuracoes/   vagas, N, tolerância, previsão, avisos
+│   │       └── configuracoes/   vagas, N, tolerância, previsão, avisos (leitura tipada e GET /configuracoes)
 │   └── tests/
 ├── frontend/                    Vite + React + TS
 │   ├── src/
@@ -173,11 +175,15 @@ lavajato-inteligente/
 │   │   ├── main.tsx             QueryClient + Router
 │   │   ├── rotas/               rotas.tsx (/, /login, /cliente, /operador, /admin) e RotaProtegida
 │   │   ├── lib/                 api.ts (HTTP same-origin, cookie, erro padrão), auth.ts (sessão),
-│   │   │                        validacao.ts, formulario.ts (erros por campo, foco no primeiro erro)
-│   │   │                        e titulo.ts (título da aba do navegador)
-│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Checkbox, DropdownMenu, Dialog, Toaster)
-│   │   ├── components/formulario/ Campo, CampoSenha, RegrasDaSenha, ErroDoEnvio e BotaoEnviar
-│   │   ├── components/layout/   LayoutBase (menu do usuário: Trocar senha e Sair) e PaginaEmConstrucao
+│   │   │                        validacao.ts (inclui placa), formulario.ts (erros por campo, foco no
+│   │   │                        primeiro erro), titulo.ts (título da aba) e agenda.ts (tipos, consultas,
+│   │   │                        datas de Recife e erros 409/422 em linguagem simples)
+│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Checkbox, DropdownMenu, Dialog, Badge, Toaster)
+│   │   ├── components/formulario/ Campo, CampoSenha, CaixaDeMarcar, RegrasDaSenha, ErroDoEnvio e BotaoEnviar
+│   │   ├── components/agenda/   GrupoDeOpcoes (rádios em cartões), tipo de lavagem, dia, horário e selo de status
+│   │   ├── components/estado/   Esqueleto, Carregando, ErroAoCarregar ("Tentar de novo") e Vazio
+│   │   ├── components/layout/   LayoutBase (menu do usuário: Meu perfil, Trocar senha e Sair),
+│   │   │                        TelaDeAcesso (login e troca de senha) e PaginaEmConstrucao
 │   │   └── paginas/
 │   └── vite.config.ts           proxy de /api para o backend + Vitest
 ├── config/                      (PR "tempo real e chatbot") mensagens-bot.json, mensagem-entrega.txt
@@ -237,9 +243,13 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
 - **Consentimento do WhatsApp é sempre uma ação explícita do cliente** (LGPD: manifestação livre e
   inequívoca; política de opt-in da Meta para mensagens iniciadas pela empresa). No cadastro, a caixa
   "Quero receber avisos da minha lavagem pelo WhatsApp" vem **desmarcada**, com a dica "Você pode mudar
-  isso quando quiser no seu perfil." (`PATCH /usuarios/eu`). Haverá uma segunda oportunidade, contextual,
-  no agendamento ("Quer o aviso de pronto pelo WhatsApp?"), que entra no PR de agendamento. Nunca marcar
-  por padrão nem tratar o celular informado como consentimento.
+  isso quando quiser no seu perfil." (`PATCH /usuarios/eu`). A segunda oportunidade é contextual, no
+  agendamento: a caixa "Me avise no WhatsApp quando meu carro ficar pronto" (desmarcada) manda
+  `avisar_whatsapp`; `true` grava o consentimento na conta, na mesma transação do agendamento, e `false`
+  **nunca** retira um consentimento existente (retirar é só pelo perfil). Quem já consentiu vê a caixa marcada,
+  sem poder desmarcar ali, com "Você já recebe avisos pelo WhatsApp" e o link para **Meu perfil** (`/perfil`).
+  No balcão, o operador marca "Cliente autorizou receber avisos pelo WhatsApp" (desmarcada), e só com celular
+  (sem celular → **422**). Nunca marcar por padrão nem tratar o celular informado como consentimento.
 - Rótulo do papel na interface: **Cliente**, **Operador** e **Administrador** (menu do usuário, títulos e
   textos; a tela é o "Painel do administrador"). O valor técnico na API continua `admin`.
 - Validação (`modulos/usuarios/regras.py`, a mesma no front em `src/lib/validacao.ts`):
@@ -321,22 +331,50 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
 |---|---|---|---|
 | — | `agendado` | cliente | `POST /atendimentos` (data, horário, tipo, placa, modelo) |
 | — | `aguardando` | operador, admin | `POST /atendimentos` balcão (entra direto na fila) |
-| `agendado` | `agendado` | cliente (próprio), operador, admin | Remarcar: `PATCH /atendimentos/{id}` |
+| `agendado` | `agendado` | cliente (próprio) | Remarcar: `PATCH /atendimentos/{id}` (data e horário) |
 | `agendado` | `aguardando` | operador, admin | Check-in: `PATCH /atendimentos/{id}/status` |
 | `agendado` | `cancelado` | cliente (próprio), operador, admin | `PATCH .../status` |
 | `agendado` | `nao_compareceu` | sistema, operador, admin | Varredura automática ou `PATCH .../status` |
 | `aguardando` | `em_lavagem` | operador, admin | **Só** `POST /fila/proximo` |
 | `aguardando` | `cancelado` | operador, admin | `PATCH .../status` |
+| `aguardando` | `agendado` | operador, admin | Desfazer o check-in: `PATCH .../status` (só app, antes de lavar, até 2 min) |
 | `em_lavagem` | `concluido` | operador, admin | `PATCH .../status` |
 | `em_lavagem` | `cancelado` | operador, admin | `PATCH .../status` |
 | `concluido` | `entregue` | operador, admin | `PATCH .../status` com `forma_pagamento` (`pix`, `dinheiro`, `debito`, `credito`) |
 
 A tabela de transições é **um dicionário puro** em `modulos/atendimentos/transicoes.py`; rotas e testes leem dela.
+No PR "agendamento e check-in" ela tem cinco transições de status (cancelar, check-in, não compareceu manual,
+cancelar quem está na fila e desfazer o check-in); as de lavagem e entrega entram nos PRs 5 e 9.
+
+**Desfazer o check-in** (`aguardando → agendado`, só operador e admin): corrige um "Chegou" tocado na linha
+errada, o engano mais comum no balcão (auditoria de UX do PR 4). Só vale se o atendimento veio de agendamento
+(`origem = 'app'`; o balcão não tem horário para onde voltar), se a lavagem não começou (`iniciado_em` nulo) e se o
+check-in foi há no máximo **2 minutos** (`PRAZO_DESFAZER_CHECK_IN` em `transicoes.py`). Limpa `chegada_em` e
+`cliente_novo` e grava o evento com `detalhe = {"motivo": "check-in desfeito"}`. Fora dessas condições →
+**409** `desfazer_indisponivel`, com o motivo na mensagem. Na tela, o aviso "Chegada registrada — <nome>" traz o
+botão **Desfazer** por 10 segundos, bem dentro do prazo da API. Se o horário + tolerância já tiver passado, a
+varredura (6.4) marca o atendimento desfeito como não compareceu na próxima leitura, o que está certo: a pessoa
+não tinha chegado.
+
+Recusa de `PATCH .../status`:
+
+- **403** `sem_permissao` quando o destino é ação de outro papel, que este nunca faz (ex.: cliente fazendo
+  check-in ou marcando não compareceu);
+- **409** `transicao_invalida` em qualquer outra recusa: o papel faz a ação, mas não a partir do status atual
+  (cliente cancelando depois do check-in), ou ninguém chega a esse destino por esta rota (`em_lavagem`, `concluido`...);
+- **409** `fora_do_dia` no check-in e no não compareceu manual fora do dia agendado (`data_agendada` ≠ hoje em Recife);
+- **409** `antes_do_horario` no não compareceu manual antes do horário marcado (`agora < agendado_para`). A P5 continua:
+  dá para marcar antes de acabar a tolerância, mas não antes de o cliente estar atrasado. Motivo (auditoria de UX do
+  PR 4): às 11h dava para marcar o cliente das 16h, sem volta. A tela só mostra o botão a partir do horário;
+- **409** `desfazer_indisponivel` ao desfazer um check-in fora das condições acima (balcão, lavagem iniciada ou
+  mais de 2 minutos). Para o cliente, `→ agendado` é ação de outro papel: **403**.
 
 ### 6.3 Cada mudança de status, numa transação
 
 1. `UPDATE atendimentos SET status = :para, <coluna>_em = :agora, ... WHERE id = :id AND status = :de`.
-   `rowcount = 0` → **409** `status_mudou` ("Outro operador já mudou este atendimento"). Protege contra cliques simultâneos.
+   `rowcount = 0` → **409** `status_mudou` ("Outra pessoa já mudou este atendimento"). Protege contra cliques simultâneos.
+   O corpo aceita `status_atual` (o status que a tela mostrava): se já não é o atual, também **409** `status_mudou`.
+   Sem ele, um operador com a tela velha receberia `transicao_invalida`, que não explica o que aconteceu.
 2. `INSERT INTO atendimento_eventos (atendimento_id, tipo, status_de, status_para, em, usuario_id, detalhe)`.
 3. No check-in: grava `chegada_em` e a cópia `cliente_novo` (seção 7).
 4. Grava a mensagem do bot e cria as `notificacoes` pendentes.
@@ -345,19 +383,45 @@ A tabela de transições é **um dicionário puro** em `modulos/atendimentos/tra
 ### 6.4 Não compareceu
 
 `agendado` com `agendado_para + tolerancia_min < agora` e sem check-in vira `nao_compareceu` com
-`usuario_id = NULL` no evento (sistema). Roda numa tarefa `asyncio` a cada 60 s iniciada no `lifespan`
-**e** antes de montar a agenda e a fila (varredura preguiçosa), porque o Render free dorme.
+`usuario_id = NULL` no evento (sistema) e `detalhe = {"motivo": "automático"}`. Exatamente na tolerância ainda vale.
+
+**Sem tarefa em segundo plano** (mudou no PR "agendamento e check-in"): a varredura
+(`modulos/atendimentos/varredura.py`) roda no começo das leituras que mostram a agenda,
+`GET /horarios-disponiveis`, `GET /atendimentos` e `GET /atendimentos/{id}`. Motivo: o Render free dorme
+e uma tarefa periódica pararia junto; com a varredura antes de cada leitura, ninguém vê um `agendado`
+vencido, e o comportamento fica testável com o relógio fixo. É idempotente (`UPDATE ... WHERE status =
+'agendado'`, numa transação `BEGIN IMMEDIATE`) e, quando não há vencidos, faz só um `SELECT ... LIMIT 1`.
+
+O não compareceu manual (P5) grava o operador no evento e `detalhe = {"motivo": "manual"}`; só no dia agendado e a
+partir do horário marcado (6.2).
+
+**O que o cliente lê** (decidido em 27/11/2026): "Chegue às 16:00 (tolerância até 16:15)", com `horario_agendado` e
+`horario_agendado + tolerancia_min`. O horário marcado é o combinado e a tolerância é só a margem. Por isso a P5
+continua igual: o operador pode marcar "Não compareceu" a partir do horário, mesmo antes de a tolerância acabar,
+e o texto não promete o contrário. A auditoria do PR 4 tinha mostrado o conflito: com "Chegue até 16:15", o
+cliente entendia que 16:01 ainda era pontual.
 
 ### 6.5 Agendamento e capacidade
 
-- `GET /horarios-disponiveis?data=AAAA-MM-DD` devolve a grade do dia (P1) com as vagas livres de cada horário.
+- `GET /horarios-disponiveis?data=AAAA-MM-DD` devolve a grade do dia (P1) com as vagas livres de cada horário:
+  `{data, capacidade, horarios: [{horario: "HH:MM", vagas_livres}], motivo}`. Horário lotado **continua na lista**
+  com `vagas_livres: 0` (a tela mostra "Lotado", desabilitado). Lista vazia vem com
+  `motivo: {codigo, mensagem}`: `dia_fechado`, `data_passada`, `alem_do_horizonte` ou `horarios_de_hoje_acabaram`.
+- A grade vai de `abertura` até antes de `fechamento`, de `intervalo_min` em `intervalo_min`; criar ou remarcar
+  fora dela (ex.: 10:15 com intervalo de 30) também é `fora_do_funcionamento`.
 - Janela de agendamento (P3): só vale horário com início **≥ agora + `antecedencia_min`** (padrão 30 min)
   e data **≤ hoje + `horizonte_dias`** (padrão 30 dias), no fuso de Recife. Horário que já passou nunca é aceito.
   A grade não mostra horários fora da janela; criar ou remarcar fora dela → **422** `fora_da_janela`.
 - Dia fora de `dias_semana` ou horário fora de `[abertura, fechamento)` → **422** `fora_do_funcionamento`.
 - Ocupam vaga do horário: `agendado`, `aguardando`, `em_lavagem`, `concluido`, `entregue`.
   Liberam: `cancelado` e `nao_compareceu`.
-- A checagem "ocupados < vagas" e o `INSERT`/`UPDATE` ficam **na mesma transação** (`BEGIN IMMEDIATE`). Lotado → **409** `horario_lotado`.
+- A checagem "ocupados < vagas" e o `INSERT`/`UPDATE` ficam **na mesma transação** (`BEGIN IMMEDIATE`,
+  `core/banco.py: transacao_imediata`). Lotado → **409** `horario_lotado`. Na remarcação, o próprio atendimento
+  não conta contra ele mesmo. Há um teste com duas requisições simultâneas pela última vaga (uma 201, outra 409).
+- Ordem das validações: data fora da janela → dia fechado ou horário fora da grade → início antes de
+  agora + antecedência → P2 (`pedido_ativo`, `placa_ativa`) → capacidade.
+- Placa: maiúsculas, sem hífen nem espaço; padrão antigo `ABC1234` ou Mercosul `ABC1D23` (senão **422** no campo
+  `body.placa`). Modelo com 2 a 60 caracteres.
 
 ---
 
@@ -666,7 +730,7 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | 401 | Sem sessão, sessão expirada ou usuário desativado; login errado | `nao_autenticado`, `credenciais_invalidas` |
 | 403 | Logado com papel errado; senha provisória ainda não trocada | `sem_permissao`, `troca_de_senha_obrigatoria` |
 | 404 | Não existe **ou não é seu** | `nao_encontrado` |
-| 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso`, `desativar_a_si_mesmo`, `ultimo_admin` |
+| 409 | Conflito de estado | `status_mudou`, `transicao_invalida`, `fora_do_dia`, `antes_do_horario`, `desfazer_indisponivel`, `horario_lotado`, `vagas_cheias`, `fila_vazia`, `pedido_ativo`, `placa_ativa`, `email_em_uso`, `desativar_a_si_mesmo`, `ultimo_admin` |
 | 415 | Escrita sem `Content-Type: application/json` | `tipo_nao_suportado` |
 | 422 | Dados inválidos | `dados_invalidos`, `previsao_incompleta`, `pagamento_obrigatorio`, `fora_da_janela`, `fora_do_funcionamento`, `senha_atual_incorreta`, `senha_nova_igual`, `use_troca_propria` |
 | 429 | Muitas tentativas de login (P4); header `Retry-After` em segundos | `muitas_tentativas` |
@@ -692,15 +756,15 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | POST | `/usuarios/equipe` | — | ❌ | ❌ | ✅ | Cria operador com senha provisória; 409 `email_em_uso` |
 | PATCH | `/usuarios/{id}/senha` | — | ❌ | ❌ | ✅ | `{senha_provisoria}`: redefine a senha de operador ou cliente, marca a troca obrigatória e apaga todas as sessões dele; 422 `use_troca_propria` na própria conta; 404 se não existe |
 | PATCH | `/usuarios/{id}` | — | ❌ | ❌ | ✅ | `{ativo}`: ativar/desativar; desativar apaga as sessões; 409 `desativar_a_si_mesmo` / `ultimo_admin` |
-| GET | `/servicos` | — | 🔸 ativos | 🔸 ativos | ✅ `?incluir_inativos=true` | |
+| GET | `/servicos` | — | 🔸 ativos | 🔸 ativos | ✅ `?incluir_inativos=true` | Ordem de `ordem`, depois nome |
 | POST | `/servicos` | — | ❌ | ❌ | ✅ | |
 | PATCH | `/servicos/{id}` | — | ❌ | ❌ | ✅ | Nome, preço, minutos, ativo, ordem |
-| GET | `/horarios-disponiveis` | — | ✅ | ✅ | ✅ | `?data=AAAA-MM-DD` → horários e vagas livres |
-| GET | `/atendimentos` | — | 🔸 só os próprios | ✅ | ✅ | `?data=&status=&placa=`; `?ativo=true` no cliente |
-| POST | `/atendimentos` | — | 🔸 agendamento próprio → `agendado` | 🔸 balcão → `aguardando` | ✅ os dois | 409 `pedido_ativo`, `placa_ativa`, `horario_lotado` |
-| GET | `/atendimentos/{id}` | — | 🔸 só o próprio | ✅ | ✅ | Outro cliente → 404 |
-| PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ✅ remarcar em `agendado` | ✅ | Data, horário, tipo |
-| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, forma_pagamento?}`; `→ em_lavagem` dá 409 (use `/fila/proximo`) |
+| GET | `/horarios-disponiveis` | — | ✅ | ✅ | ✅ | `?data=AAAA-MM-DD` → `{data, capacidade, horarios, motivo}` (6.5); roda a varredura |
+| GET | `/atendimentos` | — | 🔸 só os próprios, o mais recente primeiro | ✅ | ✅ | Equipe: `?data=&status=` (`status` repetível), na ordem da agenda; `?ativo=` nos dois. Roda a varredura |
+| POST | `/atendimentos` | — | 🔸 agendamento → `agendado` | 🔸 balcão → `aguardando` | 🔸 balcão | Cliente: `{servico_id, data, horario, placa, modelo, avisar_whatsapp}`. Equipe: `{nome, placa, modelo, servico_id, celular?, consentimento_whatsapp?}`. Corpo do outro papel → 403. 409 `pedido_ativo`, `placa_ativa`, `horario_lotado`; 422 `fora_da_janela`, `fora_do_funcionamento` |
+| GET | `/atendimentos/{id}` | — | 🔸 só o próprio | ✅ | ✅ | Outro cliente → 404. Roda a varredura |
+| PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ❌ | ❌ | `{data, horario}`; mesmas validações do agendamento; fora de `agendado` → 409 `transicao_invalida` |
+| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?}` (`forma_pagamento` no PR 9); 403/409 conforme 6.2; `→ em_lavagem` dá 409 (use `/fila/proximo`) |
 | GET | `/fila` | — | 🔸 só a própria posição e previsão | ✅ fila, em lavagem, prontos, previsões | ✅ | Ordem de `calcular_ordem_da_fila` |
 | POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | Inicia o 1º da ordem; 409 `fila_vazia` / `vagas_cheias` |
 | GET | `/mensagens` | — | 🔸 só as próprias (chat) | ✅ `?atendimento_id=` | ✅ | Inclui o texto de entrega para "Copiar mensagem" |
@@ -709,7 +773,7 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | GET | `/notificacoes` | — | ❌ | ❌ | ✅ | `?status=&canal=&dia=` |
 | POST | `/notificacoes/{id}/reenvio` | — | ❌ | ❌ | ✅ | Reenvia uma notificação que `falhou` |
 | GET | `/relatorios` | — | ❌ | ❌ | ✅ | `?de=&ate=` (padrão hoje): faturamento, quantidade, ticket médio, por tipo, por forma, tempos médios, por operador |
-| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas | Tabela 9.2, coluna "Quem lê" |
+| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas | Tabela 9.2, coluna "Quem lê". Valor inválido no banco cai no padrão (e vai para o log) |
 | PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | 422 `previsao_incompleta`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação |
 
 ¹ Quem já está logado e chama `POST /usuarios` cria outra conta de cliente, como um visitante
@@ -728,6 +792,19 @@ nunca vem do corpo.
 | — | `PATCH /usuarios/{id}/senha` e **422** `use_troca_propria` | Recuperação de acesso pelo admin, enquanto não há "Esqueci minha senha" (seção 5.1) |
 | — | **415** `tipo_nao_suportado` | Escrita sem `Content-Type: application/json` (CSRF, seção 5.2) |
 | — | **409** `desativar_a_si_mesmo`, `ultimo_admin` | Regras de 5.1 com código estável para o front |
+
+**O que mudou nas rotas de atendimento no PR "agendamento e check-in", e por quê:**
+
+| Antes | Agora | Motivo |
+|---|---|---|
+| Operador e admin remarcam; `PATCH /atendimentos/{id}` muda data, horário e tipo | Só o cliente dono remarca, e só data e horário | Pedido do PR: remarcar é decisão de quem vai trazer o carro. O tipo muda cancelando e agendando de novo; a equipe cancela quando o cliente pede |
+| Admin cria agendamento e balcão | Admin e operador só cadastram balcão (o corpo de agendamento dá 403) | O admin não tem pedido próprio (5.3); agendar pelo app é do cliente |
+| `PATCH .../status` com `{status, forma_pagamento?}` | Também `status_atual?` | Distingue "outra pessoa mexeu" (`status_mudou`) de "transição impossível" (6.3) |
+| — | **409** `fora_do_dia` | Check-in e não compareceu manual só no dia agendado |
+| — | **409** `antes_do_horario` | Não compareceu manual só a partir do horário marcado (auditoria de UX: a ação não tem volta) |
+| — | `aguardando → agendado` e **409** `desfazer_indisponivel` | Desfazer o "Chegou" na linha errada (só app, antes de lavar, até 2 min; 6.2) |
+| — | `GET /configuracoes` (só leitura) | A tela do cliente monta os botões de data com `dias_semana`, `antecedencia_min` e `horizonte_dias`; a escrita continua no PR 10 |
+| Tarefa `asyncio` a cada 60 s para o não compareceu | Varredura nas leituras (6.4) | Sem tarefa em segundo plano: o Render free dorme e o teste com relógio fixo fica simples |
 
 ### 10.3 Relatórios (admin)
 
@@ -826,9 +903,10 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 |---|---|---|---|
 | `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar); em tela larga (≥ 768 px) o e-mail recebe o foco ao abrir a tela, no celular não (o teclado não abre sozinho cobrindo a tela). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (**desmarcado**: consentimento explícito, seção 5.1), com a dica "Você pode mudar isso quando quiser no seu perfil.". Abaixo do botão Entrar: "Esqueceu a senha? Peça ao lava-jato para redefinir" (a redefinição pelo admin já existe). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
 | `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória do operador novo ou redefinida pelo admin): "Crie sua nova senha", diz por quê conforme o papel (operador: "a senha que você recebeu do lava-jato é provisória"; cliente: "sua senha foi redefinida pelo lava-jato") e para onde vai depois, mostra a conta (e-mail), **só Senha nova (checklist ao vivo) e Confirme a senha nova** (não pede a provisória de novo); as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu do usuário fica escondido (a saída é a do formulário). Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
-| `/cliente` sem pedido | cliente | **Agendar** | Tipo de lavagem (cartões), data, horário livre, placa e modelo (pré-preenchidos com o último) |
-| `/cliente` com pedido | cliente | acompanhar | Etapas (Agendado → Na fila → Lavando → Pronto → Entregue), posição, previsão, chat do bot, Remarcar e Cancelar (só em `agendado`) |
-| `/operador` | operador, admin | **Iniciar próximo** | Abas Agenda do dia (com "Chegou"), Fila (com selo Novo/Retorno), Em lavagem ("Concluir"), Prontos ("Entregar" com PIX/Dinheiro/Débito/Crédito e o valor). "+ Cliente no balcão" abre um Dialog |
+| `/cliente` sem pedido | cliente | **Confirmar agendamento** | "Agendar lavagem": (1) tipo de lavagem em cartões grandes (nome, preço, tempo); (2) dia em botões dos próximos 7 dias abertos ("Hoje", "Amanhã", "sex 28/11"; o primeiro já vem escolhido; "Hoje" some quando não sobra horário); (3) horários com as vagas livres, os lotados desabilitados com "Lotado" (o cartão escolhido ganha um ícone de check, não só cor); (4) placa (máscara por posição, `inputmode=text`, `autocapitalize=characters`, `autocomplete=off`) e modelo, pré-preenchidos com os do último atendimento; (5) "Me avise no WhatsApp quando meu carro ficar pronto" (5.1); (6) resumo da escolha ("Lavagem completa · hoje, 27/11 às 13:00 · R$ 50,00") logo acima de "Confirmar agendamento". Depois de agendar: aviso "Lavagem agendada para…" e foco no título. Tipo, dia e horário são rádios nativos em cartões (Tab entra no grupo, setas escolhem, lotado fica fora). Erro de horário (409/422) explica em linguagem simples, atualiza a grade e limpa o horário escolhido |
+| `/cliente` com pedido | cliente | acompanhar | Cartão com o status em linguagem simples (Agendado / Na fila), dia e hora por extenso, lavagem e preço, carro e placa. Em `agendado`: horário e tolerância ("Chegue às 16:00 (tolerância até 16:15)", ver 6.4), **Remarcar** (reaproveita dia e horário, foco no título "Escolha a nova data", o horário atual aparece como "Seu horário" e desabilitado) e **Cancelar agendamento** (AlertDialog: "Voltar" vem primeiro e com o foco, a confirmação é vermelha suave). Depois do check-in: só "Você está na fila" e a hora da chegada; posição, previsão, etapas e chat entram nos PRs 5 a 7 |
+| `/perfil` | cliente | **Salvar** | "Meu perfil" (item do menu do usuário): nome, celular (máscara do cadastro) e "Quero receber avisos da minha lavagem pelo WhatsApp", com `PATCH /usuarios/eu` e o aviso "Perfil salvo". O e-mail aparece, sem edição |
+| `/operador` | operador, admin | **Iniciar próximo** (PR 5) | Abas **Agenda do dia** (por horário: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s), **Fila** (aguardando por ordem de chegada, posição, selo Novo/Retorno e Balcão), **Em lavagem** e **Prontos** ("Disponível em breve" até os PRs 5 e 9). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Sem SSE ainda: a lista atualiza a cada 30 s e depois de cada ação. O operador não vê o preço (D16: `preco_centavos` vem `null` para ele) |
 | `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores: criar, ativar/desativar e **redefinir a senha**, com `PATCH /usuarios/{id}/senha`) |
 
 `/` é a página inicial pública (status da API e atalho para entrar); quem está logado vai direto para a sua tela. Depois do login, cada papel cai na sua tela
@@ -836,6 +914,10 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 `/trocar-senha`. O cabeçalho tem o **menu do usuário** (nome e papel no botão; dentro, o e-mail,
 **Trocar senha** e **Sair**, sem cor de perigo: sair não é destrutivo; ao sair aparece o aviso "Você saiu da conta"). Logado, a marca leva à tela do papel; no celular, a marca vira só o ícone para o nome da pessoa caber. A sessão no front é a query `GET /sessoes/atual` do TanStack Query
 (`src/lib/auth.ts`): `autenticado: false` = ninguém logado, sem 401 no console.
+
+Telas de acesso (`/login` e `/trocar-senha`, `components/layout/TelaDeAcesso.tsx`): uma coluna de 448 px até
+1023 px; a partir de 1024 px, duas colunas na largura do painel, com o texto alinhado à marca do cabeçalho e o
+formulário alinhado ao menu do usuário (no login, a coluna do texto mostra o que o app faz).
 
 Estados obrigatórios em toda lista e cartão: carregando (esqueleto), vazio (texto + ação), erro
 (texto + "Tentar de novo"), e botão desabilitado com "Salvando…" durante o envio. Indicador "ao vivo /
@@ -865,10 +947,14 @@ apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido n
 | Envio sem salto | `pointerdown` no botão de enviar suspende a validação do blur: o erro não empurra o botão e o toque não se perde |
 | Dica e erro juntos | A dica (regra, exemplo) continua visível quando o erro aparece, e os dois entram no `aria-describedby` |
 | Menu e abas | Itens do menu com 44 px e anel de foco sólido de 2 px no teclado (o fundo `accent` sozinho tem ~1,1:1 de contraste; `outline-hidden` do shadcn anulava o anel, por isso `focus-visible:outline-solid`); `TabsList` sem `overflow` para o anel de foco não ser cortado |
+| Diálogos com gatilho | Todo Dialog/AlertDialog abre por `DialogTrigger`/`AlertDialogTrigger` (`asChild`): o botão ganha `aria-haspopup`/`aria-expanded` e o foco volta para ele ao fechar |
+| Efeitos depois de uma ação que troca a tela | Aviso e foco ficam na promessa (`mutateAsync().then`), não nos callbacks do `mutate`: o TanStack Query não chama esses callbacks se o componente desmontou (ex.: o formulário vira o cartão do pedido) |
 | Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
 
 Componentes base (shadcn/ui, estilo `radix-nova`, ajustados aos tokens): Button, Card, Input, Label,
-Tabs, Checkbox, DropdownMenu, Dialog e Toaster (sonner; o "Toast" antigo do shadcn foi substituído por ele). O Magic (21st.dev)
+Tabs, Checkbox, DropdownMenu, Dialog, AlertDialog (confirmação de ação destrutiva: `role=alertdialog`, foco
+inicial em "Voltar", não fecha ao clicar fora), Badge (texto de 14 px e variantes só semânticas: `info`, `sucesso`,
+`alerta`, `destructive`, `secondary`, `outline`) e Toaster (sonner; o "Toast" antigo do shadcn foi substituído por ele). O Magic (21st.dev)
 serve só de referência visual: o código pago dele não entra no projeto.
 
 ---
@@ -940,7 +1026,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | 1 | `feature/estrutura-inicial` | Monorepo, health, executor de migrações, Turso, front base, Docker, CI, docs |
 | 2 | `feature/banco-e-migracoes` | Migrações v1–v5 da seção 9, dados iniciais e `/health/db` conferindo as tabelas |
 | 3 | `feature/autenticacao-e-perfis` | Usuários, sessões, scrypt, `exigir_papel`, admin inicial, teste "toda rota protegida", `/login` e `RotaProtegida` |
-| 4 | `feature/agendamento-checkin` | Serviços, horários disponíveis, agendar/remarcar/cancelar, check-in, balcão, transições, eventos, não compareceu |
+| 4 | `feature/agendamento-e-checkin` | Serviços, horários disponíveis, agendar/remarcar/cancelar, check-in, balcão, transições, eventos, não compareceu, perfil do cliente |
 | 5 | `feature/fila-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo` |
 | 6 | `feature/tempo-previsto` | `calcular_previsao` e o interruptor validado |
 | 7 | `feature/tempo-real-chatbot` | Hub, SSE, `mensagens-bot.json`, chat na tela do cliente |
@@ -957,13 +1043,18 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 |---|---|
 | Leitura de `configuracoes_historico` | A tabela existe desde o PR 2; a rota que a lê para o "Histórico de mudanças" entra no PR 10 (`feature/painel-admin`) |
 | Esqueci minha senha | Esqueci minha senha por código no WhatsApp: entra no PR da notificação por WhatsApp. A redefinição pelo admin já existe. |
-| Coluna das telas de acesso no desktop | Login e troca de senha usam 448 px centralizados, e o cabeçalho segue a largura do painel (1152 px); apontado pela auditoria como desalinhamento visual em 1280 px. Revisar no PR das telas do cliente |
-| Identidade visual genérica | A auditoria (Impeccable, P3) aponta que as telas de acesso seguem o modelo shadcn e nada nelas lembra um lava-jato além do texto; no celular logado a marca vira só a gota. Revisar com as telas do cliente |
+| Coluna das telas de acesso no desktop | **Resolvido** no PR "agendamento e check-in": duas colunas na largura do painel a partir de 1024 px (seção 14) |
+| Auditoria de UX do PR 4: o que ficou para depois | Nota do Impeccable: 25/40 antes do polish (detector sem achados nas 4 telas, em 360 e 1280 px). Ficaram de fora, em ordem de impacto: **"próximo a chegar"** em destaque (a busca está na linha seguinte); **recolher cancelados e não compareceu** em "Mostrar encerrados"; **"Atualizado às HH:MM"** perto das abas (até o SSE); **endereço e "como chegar"** no cartão do cliente; **resumo fixo no rodapé** do agendamento no celular (hoje fica acima do botão, no fim da rolagem); o balcão **começar pela placa** e preencher um cliente de retorno; abas "Em lavagem" e "Prontos" clicáveis só para mostrar "Disponível em breve"; "Salvar" do perfil sem noção de alteração pendente; escassez de vaga ("1 vaga") sem destaque. Depois do polish a nota foi a **29/40**; a reavaliação ainda apontou: "Seu horário" com o mesmo visual de "Lotado" (merece a cor da marca); o resumo sem o carro; no operador, a hora lida duas vezes pelo leitor de tela e linhas repetidas da mesma placa (uma cancelada) com o mesmo peso |
+| Busca na tela do operador | Busca por placa na tela do operador: entra no PR da fila com prioridade. |
+| Tamanho do pacote do front | Pacote JavaScript acima de 500 kB: code splitting por tela (React.lazy nas rotas /cliente, /operador e /admin) no PR do deploy. |
+| Operação sem tempo real | Até o PR 7 (SSE), a agenda do operador atualiza a cada 30 s e depois de cada ação, e o cliente vê o check-in ao recarregar |
+| Escrita de serviços e configurações | `GET /servicos` e `GET /configuracoes` existem; criar e editar (com histórico) entram no PR 10 |
+| Identidade visual genérica | Continua (Impeccable, PR 4: "correto, acessível e disciplinado, mas sem autoria"; serviria a uma clínica trocando as palavras). O login ganhou a coluna "o que o app faz" em tela larga. Proposta: a placa como objeto (componente `Placa` com borda e números tabulares, estilo Mercosul) no cartão do cliente e na linha do operador, onde ela é a chave de busca |
 | Ajustes menores da auditoria | Subtítulo do login fala só com o cliente; erro de senha repete o checklist; o 409 do cadastro confirma que o e-mail existe (troca consciente pela recuperação "Entrar com este e-mail") |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
 | Limite de login em memória (P4) | Zera quando a API reinicia e vale por processo; aceitável com 1 processo |
 | Hub SSE em memória | Funciona só com 1 processo; escalar exige Redis ou similar |
-| Render free dorme | Conexões SSE caem; tarefas periódicas param (mitigado pela varredura nas leituras) |
+| Render free dorme | Conexões SSE caem. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4) |
 | Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |
 | TypeScript 6.0 | Fixado até o typescript-eslint suportar o 7 |
 | `cliente_novo` no balcão por placa | Um cliente que troca de carro conta como novo; aceito pela regra |

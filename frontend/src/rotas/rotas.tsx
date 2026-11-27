@@ -2,7 +2,10 @@ import type { RouteObject } from 'react-router'
 import { LayoutBase } from '@/components/layout/LayoutBase'
 import { Inicio } from '@/paginas/Inicio'
 import { Login } from '@/paginas/Login'
-import { Admin, Cliente, NaoEncontrada, Operador } from '@/paginas/Telas'
+import { Cliente } from '@/paginas/Cliente'
+import { Operador } from '@/paginas/Operador'
+import { Perfil } from '@/paginas/Perfil'
+import { Admin, NaoEncontrada } from '@/paginas/Telas'
 import { TrocarSenha } from '@/paginas/TrocarSenha'
 import { RotaProtegida } from '@/rotas/RotaProtegida'
 
@@ -21,6 +24,14 @@ export const rotas: RouteObject[] = [
         element: (
           <RotaProtegida papeis={['cliente']}>
             <Cliente />
+          </RotaProtegida>
+        ),
+      },
+      {
+        path: 'perfil',
+        element: (
+          <RotaProtegida papeis={['cliente']}>
+            <Perfil />
           </RotaProtegida>
         ),
       },

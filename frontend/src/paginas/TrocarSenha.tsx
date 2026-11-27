@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { CampoSenha } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { RegrasDaSenha } from '@/components/formulario/RegrasDaSenha'
+import { TelaDeAcesso } from '@/components/layout/TelaDeAcesso'
 import { Button } from '@/components/ui/button'
 import { ErroApi, mensagemDeErro } from '@/lib/api'
 import {
@@ -149,24 +150,22 @@ export function TrocarSenha() {
       : null
 
   return (
-    <section aria-labelledby="titulo-pagina" className="mx-auto max-w-md">
-      <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
-        {obrigatoria ? 'Crie sua nova senha' : 'Trocar senha'}
-      </h1>
-      <p className="mt-1 text-muted-foreground">
-        {obrigatoria
-          ? MOTIVO_DA_TROCA[eu.papel]
-          : 'Depois de salvar, as outras sessões abertas com a sua conta são encerradas.'}
-      </p>
-      <p className="mt-3 text-sm text-muted-foreground">
-        Conta: <span className="font-semibold break-all text-foreground">{eu.email}</span>
-      </p>
-
-      <form
-        noValidate
-        onSubmit={enviar}
-        className="mt-6 space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-6"
-      >
+    <TelaDeAcesso
+      titulo={obrigatoria ? 'Crie sua nova senha' : 'Trocar senha'}
+      apoio={
+        <p>
+          {obrigatoria
+            ? MOTIVO_DA_TROCA[eu.papel]
+            : 'Depois de salvar, as outras sessões abertas com a sua conta são encerradas.'}
+        </p>
+      }
+      detalhe={
+        <p className="mt-3 text-sm text-muted-foreground">
+          Conta: <span className="font-semibold break-all text-foreground">{eu.email}</span>
+        </p>
+      }
+    >
+      <form noValidate onSubmit={enviar} className="space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-6">
         {/* Para o gerenciador de senhas saber de qual conta é a senha nova. */}
         <input type="email" name="email" autoComplete="username" value={eu.email} readOnly hidden />
         {!obrigatoria && (
@@ -237,6 +236,6 @@ export function TrocarSenha() {
           )}
         </div>
       </form>
-    </section>
+    </TelaDeAcesso>
   )
 }

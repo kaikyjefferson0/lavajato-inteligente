@@ -16,13 +16,16 @@ os.environ["COOKIE_SEGURO"] = "false"
 
 import sqlite3
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.core.relogio import agora
 from app.main import criar_app
 from app.modulos.usuarios.repositorio import criar_usuario
 
@@ -78,3 +81,67 @@ def entrar(http: TestClient, email: str, senha: str = SENHA_PADRAO) -> dict[str,
     resposta = http.post("/api/v1/sessoes", json={"email": email, "senha": senha})
     assert resposta.status_code == 201, resposta.text
     return resposta.json()
+
+
+# --- Agenda e atendimentos: relógio fixo e configurações ---------------------------------
+
+RECIFE = ZoneInfo("America/Recife")
+
+
+@dataclass
+class Relogio:
+    """O "agora" das rotas de negócio nos testes. Nunca o relógio real (evita testes instáveis)."""
+
+    agora: datetime
+
+    def ir_para(self, local: str) -> None:
+        """Muda para um horário de Recife, como "2027-03-10 09:00"."""
+        self.agora = datetime.fromisoformat(local).replace(tzinfo=RECIFE).astimezone(UTC)
+
+    def avancar(self, minutos: int) -> None:
+        self.agora += timedelta(minutes=minutos)
+
+
+# Quarta-feira, 10/03/2027, 09:00 em Recife (12:00 UTC). Segunda a sábado abertos por padrão.
+AGORA_PADRAO = "2027-03-10 09:00"
+
+
+@pytest.fixture
+def relogio(cliente: TestClient) -> Relogio:
+    r = Relogio(datetime.now(UTC))
+    r.ir_para(AGORA_PADRAO)
+    cliente.app.dependency_overrides[agora] = lambda: r.agora  # type: ignore[attr-defined]
+    return r
+
+
+@pytest.fixture
+def configurar(banco_temporario: Path) -> Callable[..., None]:
+    """Muda configurações direto no banco: configurar(vagas="1", dias_semana="1,2")."""
+
+    def _configurar(**valores: str) -> None:
+        con = sqlite3.connect(banco_temporario)
+        try:
+            with con:
+                for chave, valor in valores.items():
+                    con.execute(
+                        "UPDATE configuracoes SET valor = ? WHERE chave = ?", (valor, chave)
+                    )
+        finally:
+            con.close()
+
+    return _configurar
+
+
+@pytest.fixture
+def consultar(banco_temporario: Path) -> Callable[..., list[sqlite3.Row]]:
+    """Lê o banco direto (para conferir eventos e consentimento)."""
+
+    def _consultar(sql: str, *parametros: object) -> list[sqlite3.Row]:
+        con = sqlite3.connect(banco_temporario)
+        con.row_factory = sqlite3.Row
+        try:
+            return con.execute(sql, parametros).fetchall()
+        finally:
+            con.close()
+
+    return _consultar

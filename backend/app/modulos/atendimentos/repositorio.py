@@ -1,0 +1,243 @@
+"""SQL de `atendimentos` e `atendimento_eventos`. Sempre parametrizado; quem chama faz o commit."""
+
+import json
+import sqlite3
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from app.core.banco import Conexao
+from app.core.erros import ErroApp
+from app.modulos.atendimentos.transicoes import STATUS_ATIVOS, STATUS_QUE_OCUPAM_VAGA
+from app.modulos.autenticacao.repositorio import iso
+
+
+def _marcadores(valores: tuple[str, ...]) -> str:
+    return ", ".join("?" for _ in valores)
+
+
+_OCUPAM = f"status IN ({_marcadores(STATUS_QUE_OCUPAM_VAGA)})"
+_ATIVOS = f"status IN ({_marcadores(STATUS_ATIVOS)})"
+
+_PEDIDO_ATIVO = ErroApp(
+    409, "pedido_ativo", "Você já tem uma lavagem marcada. Remarque ou cancele a atual"
+)
+_PLACA_ATIVA = ErroApp(409, "placa_ativa", "Essa placa já tem uma lavagem marcada ou em andamento")
+
+
+def ocupados_por_horario(conexao: Conexao, dia: date) -> dict[str, int]:
+    linhas = conexao.execute(
+        "SELECT horario_agendado AS h, COUNT(*) AS n FROM atendimentos "
+        f"WHERE data_agendada = ? AND horario_agendado IS NOT NULL AND {_OCUPAM} "
+        "GROUP BY horario_agendado",
+        (dia.isoformat(), *STATUS_QUE_OCUPAM_VAGA),
+    ).fetchall()
+    return {linha["h"]: int(linha["n"]) for linha in linhas}
+
+
+def ocupados_no_horario(
+    conexao: Conexao, dia: date, horario: str, exceto_id: int | None = None
+) -> int:
+    linha = conexao.execute(
+        "SELECT COUNT(*) AS n FROM atendimentos "
+        f"WHERE data_agendada = ? AND horario_agendado = ? AND {_OCUPAM} AND id <> ?",
+        (dia.isoformat(), horario, *STATUS_QUE_OCUPAM_VAGA, exceto_id or 0),
+    ).fetchone()
+    return int(linha["n"])
+
+
+def recusar_se_ocupado(
+    conexao: Conexao, *, usuario_id: int | None, placa: str, exceto_id: int | None = None
+) -> None:
+    """P2: um pedido ativo por conta (409 `pedido_ativo`) e por placa (409 `placa_ativa`)."""
+    if usuario_id is not None:
+        linha = conexao.execute(
+            f"SELECT 1 FROM atendimentos WHERE usuario_id = ? AND {_ATIVOS} AND id <> ?",
+            (usuario_id, *STATUS_ATIVOS, exceto_id or 0),
+        ).fetchone()
+        if linha is not None:
+            raise _PEDIDO_ATIVO
+    linha = conexao.execute(
+        f"SELECT 1 FROM atendimentos WHERE placa = ? AND {_ATIVOS} AND id <> ?",
+        (placa, *STATUS_ATIVOS, exceto_id or 0),
+    ).fetchone()
+    if linha is not None:
+        raise _PLACA_ATIVA
+
+
+def eh_cliente_novo(conexao: Conexao, *, usuario_id: int | None, placa: str) -> bool:
+    """Seção 7, regra 2: conta sem atendimento concluído; no balcão (sem conta), a placa."""
+    if usuario_id is not None:
+        sql, valor = "usuario_id = ?", usuario_id
+    else:
+        sql, valor = "placa = ?", placa
+    linha = conexao.execute(
+        f"SELECT 1 FROM atendimentos WHERE {sql} AND concluido_em IS NOT NULL LIMIT 1", (valor,)
+    ).fetchone()
+    return linha is None
+
+
+def inserir(conexao: Conexao, campos: dict[str, Any]) -> int:
+    """Insere o atendimento. Violação dos índices da P2 (corrida) vira o 409 certo."""
+    colunas = ", ".join(campos)
+    try:
+        cursor = conexao.execute(
+            f"INSERT INTO atendimentos ({colunas}) VALUES ({_marcadores(tuple(campos))})",
+            tuple(campos.values()),
+        )
+    except sqlite3.IntegrityError as erro:
+        texto = str(erro)
+        if "atendimentos.usuario_id" in texto:
+            raise _PEDIDO_ATIVO from erro
+        if "atendimentos.placa" in texto:
+            raise _PLACA_ATIVA from erro
+        raise
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def registrar_evento(
+    conexao: Conexao,
+    *,
+    atendimento_id: int,
+    tipo: str,
+    em: datetime,
+    usuario_id: int | None,
+    status_de: str | None = None,
+    status_para: str | None = None,
+    detalhe: dict[str, Any] | None = None,
+) -> None:
+    conexao.execute(
+        "INSERT INTO atendimento_eventos "
+        "(atendimento_id, tipo, status_de, status_para, em, usuario_id, detalhe) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            atendimento_id,
+            tipo,
+            status_de,
+            status_para,
+            iso(em),
+            usuario_id,
+            json.dumps(detalhe, ensure_ascii=False) if detalhe is not None else None,
+        ),
+    )
+
+
+def buscar(conexao: Conexao, atendimento_id: int) -> Any:
+    return conexao.execute("SELECT * FROM atendimentos WHERE id = ?", (atendimento_id,)).fetchone()
+
+
+def listar(
+    conexao: Conexao,
+    *,
+    usuario_id: int | None = None,
+    dia: date | None = None,
+    status: list[str] | None = None,
+    ativo: bool | None = None,
+) -> list[Any]:
+    """Com `usuario_id` (cliente): só os dele, o mais recente primeiro.
+
+    Sem ele (equipe): pela ordem da agenda (dia, horário marcado, chegada), com o balcão
+    (sem horário) depois dos agendados do mesmo dia.
+    """
+    condicoes: list[str] = []
+    valores: list[Any] = []
+    if usuario_id is not None:
+        condicoes.append("usuario_id = ?")
+        valores.append(usuario_id)
+    if dia is not None:
+        condicoes.append("data_agendada = ?")
+        valores.append(dia.isoformat())
+    if status:
+        condicoes.append(f"status IN ({_marcadores(tuple(status))})")
+        valores.extend(status)
+    if ativo is not None:
+        condicoes.append(_ATIVOS if ativo else f"NOT {_ATIVOS}")
+        valores.extend(STATUS_ATIVOS)
+    onde = f" WHERE {' AND '.join(condicoes)}" if condicoes else ""
+    ordem = (
+        "criado_em DESC, id DESC"
+        if usuario_id is not None
+        else "data_agendada, horario_agendado IS NULL, horario_agendado, chegada_em, id"
+    )
+    return conexao.execute(
+        f"SELECT * FROM atendimentos{onde} ORDER BY {ordem}", tuple(valores)
+    ).fetchall()
+
+
+def mudar_status(
+    conexao: Conexao,
+    atendimento_id: int,
+    *,
+    de: str,
+    para: str,
+    agora: datetime,
+    extras: dict[str, Any] | None = None,
+) -> bool:
+    """UPDATE condicional ao status atual. False = outro operador mudou antes (status_mudou)."""
+    colunas = {"status": para, "atualizado_em": iso(agora), **(extras or {})}
+    sets = ", ".join(f"{coluna} = ?" for coluna in colunas)
+    cursor = conexao.execute(
+        f"UPDATE atendimentos SET {sets} WHERE id = ? AND status = ?",
+        (*colunas.values(), atendimento_id, de),
+    )
+    return cursor.rowcount == 1
+
+
+def remarcar(
+    conexao: Conexao,
+    atendimento_id: int,
+    *,
+    dia: date,
+    horario: str,
+    agendado_para: datetime,
+    agora: datetime,
+) -> bool:
+    cursor = conexao.execute(
+        "UPDATE atendimentos SET data_agendada = ?, horario_agendado = ?, agendado_para = ?, "
+        "atualizado_em = ? WHERE id = ? AND status = 'agendado'",
+        (dia.isoformat(), horario, iso(agendado_para), iso(agora), atendimento_id),
+    )
+    return cursor.rowcount == 1
+
+
+def marcar_nao_compareceu_vencidos(conexao: Conexao, agora: datetime, tolerancia_min: int) -> int:
+    """`agendado` sem check-in depois de `agendado_para + tolerância` → `nao_compareceu`.
+
+    Idempotente: só pega quem ainda está `agendado`, e cada UPDATE é condicional ao status.
+    O evento fica com usuário nulo (sistema) e motivo "automático". Devolve quantos mudaram.
+    """
+    limite = iso(agora - timedelta(minutes=tolerancia_min))
+    vencidos = conexao.execute(
+        "SELECT id FROM atendimentos WHERE status = 'agendado' AND agendado_para < ?", (limite,)
+    ).fetchall()
+    mudaram = 0
+    for linha in vencidos:
+        if mudar_status(
+            conexao,
+            linha["id"],
+            de="agendado",
+            para="nao_compareceu",
+            agora=agora,
+            extras={"nao_compareceu_em": iso(agora)},
+        ):
+            registrar_evento(
+                conexao,
+                atendimento_id=linha["id"],
+                tipo="status",
+                em=agora,
+                usuario_id=None,
+                status_de="agendado",
+                status_para="nao_compareceu",
+                detalhe={"motivo": "automático"},
+            )
+            mudaram += 1
+    return mudaram
+
+
+def ha_vencidos(conexao: Conexao, agora: datetime, tolerancia_min: int) -> bool:
+    limite = iso(agora - timedelta(minutes=tolerancia_min))
+    linha = conexao.execute(
+        "SELECT 1 FROM atendimentos WHERE status = 'agendado' AND agendado_para < ? LIMIT 1",
+        (limite,),
+    ).fetchone()
+    return linha is not None

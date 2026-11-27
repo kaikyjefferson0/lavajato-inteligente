@@ -38,8 +38,15 @@ describe('rota protegida por papel', () => {
     const { router } = renderizarEm(url)
 
     expect(await screen.findByRole('heading', { name: titulo })).toBeInTheDocument()
-    expect(screen.getByText('Em construção')).toBeInTheDocument()
     expect(router.state.location.pathname).toBe(url)
+  })
+
+  it('o painel do admin ainda está em construção (PR 10)', async () => {
+    logadoComo(usuarioFalso('admin'))
+
+    renderizarEm('/admin')
+
+    expect(await screen.findByText('Em construção')).toBeInTheDocument()
   })
 
   it.each([

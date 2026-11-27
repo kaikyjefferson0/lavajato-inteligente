@@ -1,9 +1,10 @@
-import { LogIn } from 'lucide-react'
+import { BellRing, CalendarCheck, ListOrdered, LogIn } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { Campo, CampoSenha } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { RegrasDaSenha } from '@/components/formulario/RegrasDaSenha'
+import { TelaDeAcesso } from '@/components/layout/TelaDeAcesso'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
@@ -28,6 +29,30 @@ import {
 } from '@/lib/validacao'
 
 type Aba = 'entrar' | 'criar'
+
+/** Em tela larga, a coluna do texto diz o que o app faz (no celular, o formulário vem primeiro). */
+function Destaques() {
+  const itens = [
+    { icone: CalendarCheck, titulo: 'Escolha o dia e o horário', texto: 'Veja as vagas livres e marque em poucos toques.' },
+    { icone: ListOrdered, titulo: 'Acompanhe a fila', texto: 'Saiba quando o seu carro entra na lavagem.' },
+    { icone: BellRing, titulo: 'Aviso de pronto', texto: 'Se quiser, avisamos pelo WhatsApp.' },
+  ]
+  return (
+    <ul className="space-y-5">
+      {itens.map(({ icone: Icone, titulo, texto }) => (
+        <li key={titulo} className="flex items-start gap-3">
+          <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-lg bg-accent text-accent-foreground">
+            <Icone className="size-5" />
+          </span>
+          <span>
+            <span className="block font-semibold">{titulo}</span>
+            <span className="block text-muted-foreground">{texto}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 /** Foco automático só em tela larga: no celular, o teclado abriria sozinho e cobriria a tela. */
 const TELA_LARGA = '(min-width: 768px)'
@@ -341,12 +366,12 @@ export function Login() {
   }
 
   return (
-    <section aria-labelledby="titulo-pagina" className="mx-auto max-w-md">
-      <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
-        {TEXTOS[aba].titulo}
-      </h1>
-      <p className="mt-1 text-muted-foreground">{TEXTOS[aba].subtitulo}</p>
-      <Tabs value={aba} onValueChange={trocarAba} className="mt-6">
+    <TelaDeAcesso
+      titulo={TEXTOS[aba].titulo}
+      apoio={<p>{TEXTOS[aba].subtitulo}</p>}
+      destaques={<Destaques />}
+    >
+      <Tabs value={aba} onValueChange={trocarAba}>
         <TabsList className="w-full">
           <TabsTrigger value="entrar">Entrar</TabsTrigger>
           <TabsTrigger value="criar">Criar conta</TabsTrigger>
@@ -366,6 +391,6 @@ export function Login() {
           </TabsContent>
         </div>
       </Tabs>
-    </section>
+    </TelaDeAcesso>
   )
 }
