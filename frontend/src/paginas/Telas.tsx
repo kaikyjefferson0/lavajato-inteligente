@@ -1,44 +1,22 @@
 import { Link } from 'react-router'
 import { PaginaEmConstrucao } from '@/components/layout/PaginaEmConstrucao'
 import { Button } from '@/components/ui/button'
+import { useTituloDaPagina } from '@/lib/titulo'
 
 export function Cliente() {
-  return (
-    <PaginaEmConstrucao
-      titulo="Minha lavagem"
-      acaoPrincipal="agendar (sem pedido) ou acompanhar (com pedido)"
-      chegaNoPr="agendamento e check-in"
-    >
-      <p>Etapas, posição na fila, horário previsto, chat do bot, remarcar e cancelar.</p>
-    </PaginaEmConstrucao>
-  )
+  return <PaginaEmConstrucao titulo="Minha lavagem" />
 }
 
 export function Operador() {
-  return (
-    <PaginaEmConstrucao
-      titulo="Operação"
-      acaoPrincipal="Iniciar próximo"
-      chegaNoPr="agendamento e check-in"
-    >
-      <p>Abas Agenda do dia, Fila, Em lavagem e Prontos, e “+ Cliente no balcão”.</p>
-    </PaginaEmConstrucao>
-  )
+  return <PaginaEmConstrucao titulo="Operação" />
 }
 
 export function Admin() {
-  return (
-    <PaginaEmConstrucao
-      titulo="Painel do dono"
-      acaoPrincipal="depende da aba"
-      chegaNoPr="painel do admin"
-    >
-      <p>Abas Ao vivo, Histórico de mudanças, Finanças e Configurações e equipe.</p>
-    </PaginaEmConstrucao>
-  )
+  return <PaginaEmConstrucao titulo="Painel do administrador" />
 }
 
 export function NaoEncontrada() {
+  useTituloDaPagina('Página não encontrada')
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-conteudo space-y-4">
       <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">

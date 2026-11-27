@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "ci:linux": "node scripts/ci-linux.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",

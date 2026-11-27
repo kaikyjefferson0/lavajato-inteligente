@@ -269,6 +269,18 @@ V5_MENSAGENS_E_NOTIFICACOES = Migracao(
     ),
 )
 
+V6_TROCA_DE_SENHA = Migracao(
+    6,
+    "troca de senha obrigatória",
+    (
+        # 1 = senha provisória (operador criado pelo admin): só libera a API depois da troca.
+        """
+        ALTER TABLE usuarios ADD COLUMN deve_trocar_senha INTEGER NOT NULL DEFAULT 0
+          CHECK (deve_trocar_senha IN (0,1))
+        """,
+    ),
+)
+
 # Lista oficial, em ordem. Só acrescente no final.
 MIGRACOES: tuple[Migracao, ...] = (
     V1_USUARIOS_E_SESSOES,
@@ -276,6 +288,7 @@ MIGRACOES: tuple[Migracao, ...] = (
     V3_ATENDIMENTOS,
     V4_CONFIGURACOES,
     V5_MENSAGENS_E_NOTIFICACOES,
+    V6_TROCA_DE_SENHA,
 )
 
 # Tabelas que o /health/db exige depois das migrações.

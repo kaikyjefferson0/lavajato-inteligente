@@ -1,34 +1,20 @@
-import type { ReactNode } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Construction } from 'lucide-react'
+import { useTituloDaPagina } from '@/lib/titulo'
 
-type Props = {
-  titulo: string
-  acaoPrincipal: string
-  chegaNoPr: string
-  children?: ReactNode
-}
+type Props = { titulo: string }
 
-/** Tela reservada: mostra o que ela vai fazer e em qual PR isso chega. Sem regra de negócio. */
-export function PaginaEmConstrucao({ titulo, acaoPrincipal, chegaNoPr, children }: Props) {
+/** Tela logada reservada: só o título e "Em construção". O conteúdo chega nos próximos PRs. */
+export function PaginaEmConstrucao({ titulo }: Props) {
+  useTituloDaPagina(titulo)
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-conteudo">
       <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
         {titulo}
       </h1>
-      <Card className="mt-6">
-        <CardHeader>
-          <CardTitle className="text-lg">Ainda em construção</CardTitle>
-          <CardDescription className="text-base">
-            Ação principal desta tela: <strong className="text-foreground">{acaoPrincipal}</strong>.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 text-base text-muted-foreground">
-          <p>
-            Chega no PR <span className="font-semibold text-foreground">{chegaNoPr}</span>.
-          </p>
-          {children}
-        </CardContent>
-      </Card>
+      <p className="mt-4 flex items-center gap-2 rounded-lg border bg-card p-4 text-muted-foreground">
+        <Construction aria-hidden="true" className="size-5 shrink-0" />
+        Em construção
+      </p>
     </section>
   )
 }

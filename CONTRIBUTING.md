@@ -24,6 +24,13 @@ Regras:
   - `Backend (ruff + pytest)`
   - `Frontend (lint, typecheck, testes, build)`
   - `Docker (build sem push)`
+- Antes de abrir um PR com mudança no frontend, rode `npm run ci:linux` para testar no mesmo Linux do
+  GitHub Actions. O script (`frontend/scripts/ci-linux.mjs`) usa o Docker e lê a versão do Node do
+  `ci.yml`; funciona no cmd, no PowerShell e no bash, e não mexe no `node_modules` nem no `dist` locais.
+- Só faça o merge com os 3 checks verdes, mesmo que o GitHub permita mesclar antes (o repositório privado
+  não tem proteção de branch).
+- Testes que simulam a API devem refletir o servidor real depois de ações que mudam o estado (ex.:
+  logout), para não depender da velocidade da máquina.
 - O repositório é privado e o plano Free não permite rulesets; por isso a regra é combinada: nunca faça
   push direto na `main`.
 - A ordem das funcionalidades está na seção 18 do `docs/ARQUITETURA.md`.
@@ -70,6 +77,7 @@ npm run lint
 npm run typecheck
 npm test
 npm run build
+npm run ci:linux   # o mesmo, no Linux do CI (precisa do Docker Desktop aberto)
 ```
 
 E siga o checklist do modelo de PR (`.github/pull_request_template.md`).
