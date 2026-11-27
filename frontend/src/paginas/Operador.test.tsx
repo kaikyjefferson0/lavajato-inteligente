@@ -55,7 +55,7 @@ describe('Agenda do dia', () => {
     expect(within(lista).queryByRole('button', { name: 'Chegou' })).not.toBeInTheDocument()
 
     await usuario.click(screen.getByRole('tab', { name: /Fila/ }))
-    const fila = screen.getByRole('list', { name: 'Fila por ordem de chegada' })
+    const fila = screen.getByRole('list', { name: 'Fila na ordem de atendimento' })
     expect(within(fila).getByText('Ana Souza')).toBeInTheDocument()
     expect(within(fila).getByText('Posição')).toBeInTheDocument()
     expect(within(fila).getByText('Novo')).toBeInTheDocument()
@@ -170,17 +170,6 @@ describe('Agenda do dia', () => {
     expect(await screen.findByText('Outra pessoa já mudou este atendimento. A lista foi atualizada.')).toBeInTheDocument()
     expect(await within(lista).findByText('Na fila')).toBeInTheDocument()
   })
-
-  it('"Em lavagem" e "Prontos" ficam para os próximos PRs', async () => {
-    servidorFalso({ usuario: operador })
-    const usuario = userEvent.setup()
-    renderizarEm('/operador')
-
-    await usuario.click(await screen.findByRole('tab', { name: 'Em lavagem' }))
-    expect(screen.getByText('Disponível em breve')).toBeInTheDocument()
-    await usuario.click(screen.getByRole('tab', { name: 'Prontos' }))
-    expect(screen.getByText('Disponível em breve')).toBeInTheDocument()
-  })
 })
 
 describe('Cliente no balcão', () => {
@@ -225,7 +214,7 @@ describe('Cliente no balcão', () => {
     expect(enviados('POST', '/atendimentos')).toEqual([
       { nome: 'Carlos Balcão', placa: 'XYZ9876', modelo: 'Uno', servico_id: 2, consentimento_whatsapp: false },
     ])
-    const fila = await screen.findByRole('list', { name: 'Fila por ordem de chegada' })
+    const fila = await screen.findByRole('list', { name: 'Fila na ordem de atendimento' })
     expect(within(fila).getByText('Carlos Balcão')).toBeInTheDocument()
     expect(within(fila).getByText('Balcão')).toBeInTheDocument()
   })

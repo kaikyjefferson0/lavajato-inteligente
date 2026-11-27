@@ -26,9 +26,10 @@ from app.modulos.atendimentos.esquemas import (
     NovoBalcao,
     Remarcacao,
 )
-from app.modulos.atendimentos.regras import horario_texto
+from app.modulos.atendimentos.regras import horario_texto, trecho_de_placa
 from app.modulos.atendimentos.transicoes import (
     PRAZO_DESFAZER_CHECK_IN,
+    PRAZO_DESFAZER_CONCLUIR,
     Status,
     Veredito,
     avaliar,
@@ -74,6 +75,8 @@ def para_dict(linha: Any, papel: str) -> dict[str, Any]:
         "status": linha["status"],
         "cliente_novo": None if linha["cliente_novo"] is None else bool(linha["cliente_novo"]),
         "chegada_em": linha["chegada_em"],
+        "iniciado_em": linha["iniciado_em"],
+        "concluido_em": linha["concluido_em"],
         "cancelado_em": linha["cancelado_em"],
         "nao_compareceu_em": linha["nao_compareceu_em"],
         "criado_em": linha["criado_em"],
@@ -261,14 +264,44 @@ def listar(
     data: date | None = None,
     status_: Annotated[list[Status] | None, Query(alias="status")] = None,
     ativo: bool | None = None,
+    placa: Annotated[
+        str | None,
+        Query(
+            max_length=20,
+            description="Equipe: parte da placa (maiúsculas, hífen e espaço não importam); "
+            "busca só nos atendimentos de hoje",
+        ),
+    ] = None,
 ) -> Any:
     """Cliente: só os próprios, o mais recente primeiro (`?ativo=true` para o pedido atual).
 
     Operador e admin: todos, na ordem da agenda, filtrando por `?data=` e `?status=` (repetível).
+    `?placa=` busca por parte da placa, só no dia de hoje (Recife): é a busca da tela de operação.
     """
     varrer_nao_compareceu(conexao, agora)
     if usuario.papel == "cliente":
+        if placa is not None:
+            raise ErroApp(403, "sem_permissao", "Você não tem permissão para isso")
         linhas = repositorio.listar(conexao, usuario_id=usuario.id, ativo=ativo)
+    elif placa is not None:
+        trecho = trecho_de_placa(placa)
+        if not trecho:
+            raise RequestValidationError(
+                [
+                    {
+                        "loc": ("query", "placa"),
+                        "msg": "Digite pelo menos uma letra ou número da placa",
+                        "type": "value_error",
+                    }
+                ]
+            )
+        linhas = repositorio.listar(
+            conexao,
+            dia=hoje_local(agora, settings.fuso),
+            status=status_,
+            ativo=ativo,
+            placa_contem=trecho,
+        )
     else:
         linhas = repositorio.listar(conexao, dia=data, status=status_, ativo=ativo)
     return {"itens": [para_dict(linha, usuario.papel) for linha in linhas]}
@@ -343,7 +376,25 @@ _MENSAGEM_INVALIDA: dict[str, str] = {
     "cancelado": "Esse atendimento não pode mais ser cancelado por aqui",
     "aguardando": "Esse atendimento não está agendado, então não dá para fazer o check-in",
     "nao_compareceu": "Só dá para marcar quem ainda está agendado",
+    "em_lavagem": "Para começar a lavar, use Iniciar lavagem: ele segue a ordem da fila",
+    "concluido": "Só dá para concluir um carro que está sendo lavado",
 }
+
+
+def _conferir_desfazer_concluir(atual: Any, agora: datetime) -> None:
+    """`concluido → em_lavagem` só para corrigir um "Concluir" tocado por engano (409 senão)."""
+    motivo: str | None = None
+    if atual["status"] == "entregue" or atual["entregue_em"] is not None:
+        motivo = "O carro já foi entregue"
+    elif atual["status"] != "concluido":
+        motivo = "A lavagem não está concluída"
+    elif (
+        atual["concluido_em"] is None
+        or agora - datetime.fromisoformat(atual["concluido_em"]) > PRAZO_DESFAZER_CONCLUIR
+    ):
+        motivo = "Já passaram 2 minutos desde a conclusão"
+    if motivo is not None:
+        raise ErroApp(409, "desfazer_indisponivel", f"Não dá mais para desfazer: {motivo.lower()}")
 
 
 def _conferir_desfazer_check_in(atual: Any, agora: datetime) -> None:
@@ -365,7 +416,7 @@ def _conferir_desfazer_check_in(atual: Any, agora: datetime) -> None:
 @router.patch(
     "/{atendimento_id}/status",
     response_model=Atendimento,
-    summary="Mudar o status (cancelar, check-in, desfazer check-in, não compareceu)",
+    summary="Mudar o status (cancelar, check-in, não compareceu, concluir e os desfazer)",
     responses={
         403: {"description": "O papel não faz essa ação"},
         404: {"description": "Não existe ou não é seu"},
@@ -395,6 +446,9 @@ def mudar_status(
     if dados.status == "agendado":
         # Desfazer o "Chegou": qualquer recusa tem o mesmo código, com o motivo na mensagem.
         _conferir_desfazer_check_in(atual, agora)
+    elif dados.status == "em_lavagem" and de in ("concluido", "entregue"):
+        # Desfazer o "Concluir". De `aguardando` não: esse caminho é só o POST /fila/proximo (D9).
+        _conferir_desfazer_concluir(atual, agora)
     elif veredito is Veredito.INVALIDA:
         raise ErroApp(
             409,
@@ -431,6 +485,11 @@ def mudar_status(
         extras["chegada_em"] = None
         extras["cliente_novo"] = None
         detalhe = {"motivo": "check-in desfeito"}
+    elif dados.status == "concluido":
+        extras["concluido_em"] = iso(agora)
+    elif dados.status == "em_lavagem":
+        extras["concluido_em"] = None
+        detalhe = {"motivo": "conclusão desfeita"}
 
     with transacao_imediata(conexao):
         if not repositorio.mudar_status(

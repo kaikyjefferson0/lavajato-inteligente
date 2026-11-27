@@ -16,6 +16,11 @@ def normalizar_placa(valor: str) -> str:
     return placa
 
 
+def trecho_de_placa(valor: str) -> str:
+    """Parte de uma placa digitada na busca: maiúsculas, só letras e números ("abc-1" → "ABC1")."""
+    return re.sub(r"[^A-Z0-9]", "", valor.upper())
+
+
 def normalizar_modelo(valor: str) -> str:
     modelo = " ".join(valor.split())
     if len(modelo) < 2:

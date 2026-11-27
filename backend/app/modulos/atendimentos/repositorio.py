@@ -133,11 +133,13 @@ def listar(
     dia: date | None = None,
     status: list[str] | None = None,
     ativo: bool | None = None,
+    placa_contem: str | None = None,
 ) -> list[Any]:
     """Com `usuario_id` (cliente): só os dele, o mais recente primeiro.
 
     Sem ele (equipe): pela ordem da agenda (dia, horário marcado, chegada), com o balcão
-    (sem horário) depois dos agendados do mesmo dia.
+    (sem horário) depois dos agendados do mesmo dia. `placa_contem` já vem normalizada
+    (só A-Z e 0-9), então não carrega curingas do LIKE.
     """
     condicoes: list[str] = []
     valores: list[Any] = []
@@ -153,6 +155,9 @@ def listar(
     if ativo is not None:
         condicoes.append(_ATIVOS if ativo else f"NOT {_ATIVOS}")
         valores.extend(STATUS_ATIVOS)
+    if placa_contem:
+        condicoes.append("placa LIKE ?")
+        valores.append(f"%{placa_contem}%")
     onde = f" WHERE {' AND '.join(condicoes)}" if condicoes else ""
     ordem = (
         "criado_em DESC, id DESC"
@@ -241,3 +246,46 @@ def ha_vencidos(conexao: Conexao, agora: datetime, tolerancia_min: int) -> bool:
         (limite,),
     ).fetchone()
     return linha is not None
+
+
+# --- Fila (seção 7) ----------------------------------------------------------------------
+
+
+def listar_por_status(conexao: Conexao, status: str) -> list[Any]:
+    """Todos os atendimentos num status, na ordem de chegada (a fila reordena depois)."""
+    return conexao.execute(
+        "SELECT * FROM atendimentos WHERE status = ? ORDER BY chegada_em, id", (status,)
+    ).fetchall()
+
+
+def contar_em_lavagem(conexao: Conexao) -> int:
+    linha = conexao.execute(
+        "SELECT COUNT(*) AS n FROM atendimentos WHERE status = 'em_lavagem'"
+    ).fetchone()
+    return int(linha["n"])
+
+
+def iniciados_desde(conexao: Conexao, inicio: datetime) -> list[Any]:
+    """Quem foi para a vaga a partir de `inicio` (o começo do dia em Recife, D6)."""
+    return conexao.execute(
+        "SELECT id, iniciado_em, cliente_novo FROM atendimentos "
+        "WHERE iniciado_em IS NOT NULL AND iniciado_em >= ? ORDER BY iniciado_em DESC, id DESC",
+        (iso(inicio),),
+    ).fetchall()
+
+
+def concluidos_desde(conexao: Conexao, inicio: datetime) -> list[Any]:
+    """Prontos do dia (`concluido`, ainda não entregues), o mais recente primeiro."""
+    return conexao.execute(
+        "SELECT * FROM atendimentos WHERE status = 'concluido' AND concluido_em >= ? "
+        "ORDER BY concluido_em DESC, id DESC",
+        (iso(inicio),),
+    ).fetchall()
+
+
+def ativo_do_cliente(conexao: Conexao, usuario_id: int) -> Any:
+    """O pedido ativo da conta (P2: no máximo um)."""
+    return conexao.execute(
+        f"SELECT * FROM atendimentos WHERE usuario_id = ? AND {_ATIVOS} LIMIT 1",
+        (usuario_id, *STATUS_ATIVOS),
+    ).fetchone()

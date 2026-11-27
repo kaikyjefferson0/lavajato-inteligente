@@ -72,6 +72,8 @@ class Atendimento(BaseModel):
     status: Status
     cliente_novo: bool | None
     chegada_em: str | None
+    iniciado_em: str | None
+    concluido_em: str | None
     cancelado_em: str | None
     nao_compareceu_em: str | None
     criado_em: str

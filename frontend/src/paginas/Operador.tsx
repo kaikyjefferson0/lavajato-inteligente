@@ -1,5 +1,5 @@
-import { CarFront, Check, Plus, UserX } from 'lucide-react'
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { CarFront, Check, CircleCheck, Play, Plus, Repeat, Search, Sparkles, Timer, UserX, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
 import { Carregando, ErroAoCarregar, Esqueleto, Vazio } from '@/components/estado/Estados'
@@ -8,6 +8,9 @@ import { Campo } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -30,14 +33,22 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   diaPorExtenso,
+  haQuantoTempo,
   hojeEmRecife,
   horaEmRecife,
   mensagemAmigavel,
+  minutosDesde,
+  MOTIVO_DA_FILA,
+  ordinal,
+  trechoDePlaca,
   useAtendimentosDoDia,
   useCadastrarBalcao,
+  useFilaDaEquipe,
+  useIniciarProximo,
   useMudarStatus,
   useServicos,
   type Atendimento,
+  type ItemDaOrdem,
 } from '@/lib/agenda'
 import { errosDeCampo } from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
@@ -250,42 +261,354 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
   )
 }
 
-function Fila({ itens }: { itens: Atendimento[] }) {
-  const naFila = itens
-    .filter((a) => a.status === 'aguardando')
-    .sort((x, y) => (x.chegada_em ?? '').localeCompare(y.chegada_em ?? '') || x.id - y.id)
+/** Selo "Novo" ou "Retorno": o texto diz, a cor e o ícone só reforçam. */
+function SeloDaVisita({ atendimento }: { atendimento: Atendimento }) {
+  if (atendimento.cliente_novo === null) return null
+  return atendimento.cliente_novo ? (
+    <Badge variant="info">
+      <Sparkles aria-hidden="true" />
+      Novo
+    </Badge>
+  ) : (
+    <Badge variant="secondary">
+      <Repeat aria-hidden="true" />
+      Retorno
+    </Badge>
+  )
+}
 
-  if (naFila.length === 0) {
-    return <Vazio titulo="Ninguém na fila" texto="Quando um cliente chegar, toque em Chegou na Agenda do dia." />
+function Selos({ atendimento }: { atendimento: Atendimento }) {
+  return (
+    <>
+      <SeloDaVisita atendimento={atendimento} />
+      {atendimento.origem === 'balcao' && <Badge variant="outline">Balcão</Badge>}
+    </>
+  )
+}
+
+/** O "agora" que muda a cada minuto (para "lavando há 12 min"). */
+function useAgoraPorMinuto() {
+  const [agora, setAgora] = useState(() => new Date())
+  useEffect(() => {
+    const relogio = setInterval(() => setAgora(new Date()), 60_000)
+    return () => clearInterval(relogio)
+  }, [])
+  return agora
+}
+
+/** O cartão tocado some depois da ação: o foco vai para o próximo botão igual (ou a lista). */
+function focarProximo(lista: HTMLElement | null, acao: string, feito: number) {
+  requestAnimationFrame(() => {
+    const proximo = lista?.querySelector<HTMLElement>(`[data-acao="${acao}"]:not([data-atendimento="${feito}"])`)
+    ;(proximo ?? lista)?.focus()
+  })
+}
+
+/** Sempre no topo: quem é o próximo, por quê, e a ação principal da tela. */
+function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
+  const id = useId()
+  const iniciar = useIniciarProximo()
+
+  if (fila.isPending) {
+    return (
+      <Carregando rotulo="Carregando o próximo da fila…">
+        <Esqueleto className="h-40" />
+      </Carregando>
+    )
+  }
+  if (fila.isError) {
+    return (
+      <ErroAoCarregar
+        mensagem={`Não deu para carregar a fila. ${mensagemAmigavel(fila.error)}`}
+        aoTentarDeNovo={() => void fila.refetch()}
+        tentando={fila.isFetching}
+      />
+    )
+  }
+  const { ordem, em_lavagem: lavando, vagas } = fila.data
+  const proximo = ordem[0]
+  const cheias = lavando.length >= vagas
+
+  function aoIniciar() {
+    // aria-disabled (não disabled) deixa o botão focável e o motivo é lido; o toque é ignorado aqui.
+    if (iniciar.isPending || cheias) return
+    iniciar.mutateAsync().then(
+      (a) => toast(`Lavagem iniciada — ${a.nome_cliente} (${a.placa})`),
+      (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+    )
+  }
+
+  return (
+    <Card role="region" aria-labelledby={`${id}-titulo`} className="gap-4 border-primary/40 p-4 sm:p-5">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <h2 id={`${id}-titulo`} className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">
+            Próximo da fila
+          </h2>
+          {proximo ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-xl font-bold">{proximo.atendimento.nome_cliente}</p>
+                <Selos atendimento={proximo.atendimento} />
+              </div>
+              <DadosDoCarro atendimento={proximo.atendimento} />
+              <p className="font-medium text-primary">{MOTIVO_DA_FILA[proximo.motivo]}</p>
+            </>
+          ) : (
+            <>
+              <p className="text-xl font-bold">Ninguém esperando</p>
+              <p className="text-muted-foreground">Quando um cliente chegar, toque em Chegou na Agenda do dia.</p>
+            </>
+          )}
+        </div>
+        {proximo && (
+          <div className="flex shrink-0 flex-col gap-2 sm:items-end">
+            <Button
+              size="lg"
+              className="h-14 w-full text-lg sm:w-56"
+              aria-disabled={cheias || iniciar.isPending || undefined}
+              aria-busy={iniciar.isPending || undefined}
+              aria-describedby={cheias ? `${id}-vagas` : undefined}
+              onClick={aoIniciar}
+            >
+              <Play aria-hidden="true" className="size-5" />
+              {iniciar.isPending ? 'Iniciando…' : 'Iniciar lavagem'}
+            </Button>
+            {cheias && (
+              <p id={`${id}-vagas`} className="text-sm font-medium text-warning">
+                Todas as vagas estão ocupadas ({lavando.length} de {vagas})
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </Card>
+  )
+}
+
+function SemResultado({ busca }: { busca: string }) {
+  return <Vazio titulo={`Nenhum carro com ${busca} nesta aba`} texto="Confira a placa ou veja as outras abas." />
+}
+
+function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
+  if (ordem.length === 0) {
+    return busca ? (
+      <SemResultado busca={busca} />
+    ) : (
+      <Vazio titulo="Ninguém na fila" texto="Quando um cliente chegar, toque em Chegou na Agenda do dia." />
+    )
   }
   return (
-    <ol className="space-y-3" aria-label="Fila por ordem de chegada">
-      {naFila.map((a, posicao) => (
+    <ol className="space-y-3" aria-label="Fila na ordem de atendimento">
+      {ordem.map(({ posicao, motivo, atendimento: a }) => (
         <Item
           key={a.id}
           inicio={
             <span className="numeros text-3xl font-bold">
               <span className="sr-only">Posição </span>
-              {posicao + 1}º
+              {ordinal(posicao)}
             </span>
           }
         >
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-lg font-semibold">{a.nome_cliente}</p>
-            {a.cliente_novo !== null && (
-              <Badge variant={a.cliente_novo ? 'info' : 'secondary'}>{a.cliente_novo ? 'Novo' : 'Retorno'}</Badge>
-            )}
-            {a.origem === 'balcao' && <Badge variant="outline">Balcão</Badge>}
+            <Selos atendimento={a} />
           </div>
           <DadosDoCarro atendimento={a} />
-          {a.chegada_em && (
-            <p className="text-sm text-muted-foreground">
-              Chegou às <span className="numeros">{horaEmRecife(a.chegada_em)}</span>
-            </p>
-          )}
+          <p className="text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">{MOTIVO_DA_FILA[motivo]}</span>
+            {a.chegada_em && (
+              <>
+                {' '}
+                · chegou às <span className="numeros">{horaEmRecife(a.chegada_em)}</span>
+              </>
+            )}
+          </p>
         </Item>
       ))}
     </ol>
+  )
+}
+
+function CancelarLavagem({
+  atendimento,
+  aoConfirmar,
+  enviando,
+  descritor,
+}: {
+  atendimento: Atendimento
+  aoConfirmar: (fechar: () => void) => void
+  enviando: boolean
+  descritor: string
+}) {
+  const [aberto, setAberto] = useState(false)
+  return (
+    <AlertDialog open={aberto} onOpenChange={setAberto}>
+      <AlertDialogTrigger asChild>
+        <Button variant="ghost" className="text-muted-foreground" aria-describedby={descritor}>
+          <X aria-hidden="true" className="size-5" />
+          Cancelar lavagem
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className="data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-md">
+        <AlertDialogHeader className="place-items-start text-left">
+          <AlertDialogTitle className="text-xl leading-snug font-bold">
+            Cancelar a lavagem de {atendimento.nome_cliente}?
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-base">
+            {atendimento.modelo}, placa <span className="numeros font-semibold text-foreground">{atendimento.placa}</span>
+            . A vaga fica livre e o atendimento é encerrado. Isso não pode ser desfeito.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter className="flex-col">
+          <AlertDialogCancel size="lg">Voltar</AlertDialogCancel>
+          <Button
+            variant="destructive"
+            size="lg"
+            aria-disabled={enviando || undefined}
+            aria-busy={enviando || undefined}
+            onClick={() => aoConfirmar(() => setAberto(false))}
+          >
+            {enviando ? 'Salvando…' : 'Cancelar lavagem'}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function EmLavagem({ itens, vagas, busca }: { itens: Atendimento[]; vagas: number; busca: string }) {
+  const id = useId()
+  const agora = useAgoraPorMinuto()
+  const mudar = useMudarStatus()
+  const lista = useRef<HTMLUListElement>(null)
+  const [emAndamento, setEmAndamento] = useState<number | null>(null)
+
+  /** concluido → em_lavagem. Pela promessa: o toast pode ser tocado depois de trocar de aba. */
+  function desfazerConclusao(a: Atendimento) {
+    mudar.mutateAsync({ id: a.id, status: 'em_lavagem', statusAtual: 'concluido' }).then(
+      () => toast(`Conclusão desfeita — ${a.nome_cliente} voltou para Em lavagem`),
+      (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+    )
+  }
+
+  function acao(a: Atendimento, status: 'concluido' | 'cancelado', depois?: () => void) {
+    if (mudar.isPending) return
+    setEmAndamento(a.id)
+    mudar
+      .mutateAsync({ id: a.id, status, statusAtual: 'em_lavagem' })
+      .then(
+        () => {
+          if (status === 'concluido') {
+            // No PR do tempo real o "Concluir" avisa o cliente: o engano precisa ter volta na hora
+            // (10 s aqui; a API aceita até 2 min).
+            toast(`Pronto — ${a.nome_cliente} (${a.placa})`, {
+              duration: 10_000,
+              action: { label: 'Desfazer', onClick: () => desfazerConclusao(a) },
+            })
+          } else {
+            toast(`Lavagem de ${a.nome_cliente} cancelada`)
+          }
+        },
+        (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+      )
+      .finally(() => {
+        depois?.()
+        setEmAndamento(null)
+        focarProximo(lista.current, 'concluir', a.id)
+      })
+  }
+
+  if (itens.length === 0) {
+    return busca ? (
+      <SemResultado busca={busca} />
+    ) : (
+      <Vazio
+        titulo={`Nenhum carro lavando (0 de ${vagas} vagas)`}
+        texto="Toque em Iniciar lavagem para chamar o próximo da fila."
+      />
+    )
+  }
+  return (
+    <ul ref={lista} tabIndex={-1} className="grid gap-3 focus:outline-none md:grid-cols-2" aria-label="Carros em lavagem">
+      {itens.map((a) => {
+        const descritor = `${id}-${a.id}`
+        const enviando = emAndamento === a.id
+        return (
+          <li key={a.id} className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-xs">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p id={descritor} className="numeros text-2xl font-bold tracking-wide">
+                  {a.placa}
+                  <span className="sr-only">, {a.nome_cliente}</span>
+                </p>
+                {a.iniciado_em && (
+                  <p className="inline-flex items-center gap-1.5 font-medium text-primary">
+                    <Timer aria-hidden="true" className="size-4" />
+                    Lavando {haQuantoTempo(minutosDesde(a.iniciado_em, agora))}
+                  </p>
+                )}
+              </div>
+              <p className="text-muted-foreground">
+                {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Button
+                size="lg"
+                className="h-14 text-lg sm:flex-1"
+                data-acao="concluir"
+                data-atendimento={a.id}
+                aria-describedby={descritor}
+                aria-disabled={enviando || undefined}
+                aria-busy={enviando || undefined}
+                onClick={() => acao(a, 'concluido')}
+              >
+                <Check aria-hidden="true" className="size-5" />
+                {enviando ? 'Salvando…' : 'Concluir'}
+              </Button>
+              <CancelarLavagem
+                atendimento={a}
+                enviando={enviando}
+                descritor={descritor}
+                aoConfirmar={(fechar) => acao(a, 'cancelado', fechar)}
+              />
+            </div>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function Prontos({ itens, busca }: { itens: Atendimento[]; busca: string }) {
+  if (itens.length === 0) {
+    return busca ? (
+      <SemResultado busca={busca} />
+    ) : (
+      <Vazio titulo="Nenhum carro pronto ainda" texto="Os carros aparecem aqui depois de Concluir." />
+    )
+  }
+  return (
+    <ul className="space-y-3" aria-label="Carros prontos">
+      {itens.map((a) => (
+        <Item key={a.id} inicio={<CircleCheck aria-hidden="true" className="mx-auto size-8 text-success" />}>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-lg font-semibold">{a.nome_cliente}</p>
+            <Badge variant="sucesso">Pronto</Badge>
+          </div>
+          <DadosDoCarro atendimento={a} />
+          <p className="text-sm text-muted-foreground">
+            {a.concluido_em && (
+              <>
+                Pronto às <span className="numeros">{horaEmRecife(a.concluido_em)}</span> ·{' '}
+              </>
+            )}
+            Entrega disponível em breve
+          </p>
+        </Item>
+      ))}
+    </ul>
   )
 }
 
@@ -508,40 +831,140 @@ function ClienteNoBalcao({ aoCadastrar }: { aoCadastrar: () => void }) {
   )
 }
 
-function EmBreve({ texto }: { texto: string }) {
-  return <Vazio titulo="Disponível em breve" texto={texto} />
+const NOME_DA_ABA: Record<Aba, string> = {
+  agenda: 'Agenda do dia',
+  fila: 'Fila',
+  lavagem: 'Em lavagem',
+  prontos: 'Prontos',
 }
 
-/** /operador (operador e admin): Agenda do dia com "Chegou", Fila, e o balcão. */
+/** Busca por placa: filtra todas as abas enquanto digita e diz em quais o carro aparece. */
+function BuscaPlaca({
+  valor,
+  aoMudar,
+  encontrados,
+  aoIrPara,
+}: {
+  valor: string
+  aoMudar: (v: string) => void
+  encontrados: Aba[] | null
+  aoIrPara: (aba: Aba) => void
+}) {
+  const id = useId()
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={`${id}-placa`} className="text-base font-semibold">
+        Buscar placa
+      </Label>
+      <div className="relative">
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-muted-foreground"
+        />
+        <Input
+          id={`${id}-placa`}
+          type="search"
+          inputMode="text"
+          autoComplete="off"
+          autoCapitalize="characters"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="search"
+          maxLength={10}
+          className="numeros pl-10 uppercase"
+          aria-describedby={`${id}-resultado`}
+          value={valor}
+          onChange={(e) => aoMudar(e.target.value)}
+        />
+      </div>
+      <div id={`${id}-resultado`} aria-live="polite" className="min-h-6 text-sm">
+        {encontrados === null ? (
+          <span className="text-muted-foreground">Parte da placa já basta, como 1D23.</span>
+        ) : encontrados.length === 0 ? (
+          <span className="font-medium">Nenhum carro de hoje com essa placa.</span>
+        ) : (
+          <span className="flex flex-wrap items-center gap-x-1">
+            <span className="font-medium">Encontrado em:</span>
+            {encontrados.map((aba) => (
+              <Button key={aba} type="button" variant="link" className="h-11 px-2 text-sm" onClick={() => aoIrPara(aba)}>
+                {NOME_DA_ABA[aba]}
+              </Button>
+            ))}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Contador({ children, rotulo }: { children: ReactNode; rotulo: string }) {
+  return (
+    <Badge variant="outline" className="numeros bg-card">
+      {children}
+      <span className="sr-only"> {rotulo}</span>
+    </Badge>
+  )
+}
+
+/**
+ * /operador (operador e admin): o "Próximo da fila" com Iniciar lavagem sempre no topo, a busca
+ * por placa e as abas Agenda do dia, Fila, Em lavagem e Prontos. Sem SSE ainda: atualiza a cada
+ * 15 s com a aba do navegador visível e depois de cada ação.
+ */
 export function Operador() {
   useTituloDaPagina('Operação')
   const hoje = hojeEmRecife()
   const doDia = useAtendimentosDoDia(hoje)
+  const fila = useFilaDaEquipe()
   const [aba, setAba] = useState<Aba>('agenda')
-  const itens = doDia.data ?? []
-  const naAgenda = itens.filter((a) => a.origem === 'app' && a.status === 'agendado').length
-  const naFila = itens.filter((a) => a.status === 'aguardando').length
+  const [busca, setBusca] = useState('')
+  const trecho = trechoDePlaca(busca)
+  const combina = (a: Atendimento) => !trecho || a.placa.includes(trecho)
 
-  function conteudo(lista: (itens: Atendimento[]) => ReactNode) {
-    if (doDia.isPending) {
+  const agenda = (doDia.data ?? []).filter(combina)
+  const naAgendaFiltrada = agenda.some((a) => a.origem === 'app' && a.horario_agendado)
+  const ordem = (fila.data?.ordem ?? []).filter((i) => combina(i.atendimento))
+  const lavando = (fila.data?.em_lavagem ?? []).filter(combina)
+  const prontos = (fila.data?.concluidos ?? []).filter(combina)
+  const naAgenda = (doDia.data ?? []).filter((a) => a.origem === 'app' && a.status === 'agendado').length
+  const encontrados: Aba[] | null = trecho
+    ? (
+        [
+          ['agenda', naAgendaFiltrada],
+          ['fila', ordem.length > 0],
+          ['lavagem', lavando.length > 0],
+          ['prontos', prontos.length > 0],
+        ] as const
+      )
+        .filter(([, achou]) => achou)
+        .map(([nome]) => nome)
+    : null
+  const buscaVisivel = trecho ? busca.trim().toUpperCase() : ''
+
+  function conteudo(
+    consulta: { isPending: boolean; isError: boolean; isFetching: boolean; error: unknown; refetch: () => unknown },
+    rotulo: string,
+    lista: () => ReactNode,
+  ) {
+    if (consulta.isPending) {
       return (
-        <Carregando rotulo="Carregando a agenda do dia…">
+        <Carregando rotulo={`Carregando ${rotulo}…`}>
           {Array.from({ length: 3 }, (_, i) => (
             <Esqueleto key={i} className="h-24" />
           ))}
         </Carregando>
       )
     }
-    if (doDia.isError) {
+    if (consulta.isError) {
       return (
         <ErroAoCarregar
-          mensagem={`Não deu para carregar a agenda. ${mensagemAmigavel(doDia.error)}`}
-          aoTentarDeNovo={() => void doDia.refetch()}
-          tentando={doDia.isFetching}
+          mensagem={`Não deu para carregar ${rotulo}. ${mensagemAmigavel(consulta.error)}`}
+          aoTentarDeNovo={() => void consulta.refetch()}
+          tentando={consulta.isFetching}
         />
       )
     }
-    return lista(itens)
+    return lista()
   }
 
   return (
@@ -556,44 +979,48 @@ export function Operador() {
         <ClienteNoBalcao aoCadastrar={() => setAba('fila')} />
       </header>
 
+      <ProximoDaFila fila={fila} />
+
+      <BuscaPlaca valor={busca} aoMudar={setBusca} encontrados={encontrados} aoIrPara={setAba} />
+
       <Tabs value={aba} onValueChange={(v) => setAba(v as Aba)}>
         <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
           <TabsTrigger value="agenda">
             Agenda do dia
-            {doDia.data && (
-              <Badge variant="outline" className="numeros bg-card">
-                {naAgenda}
-                <span className="sr-only"> para chegar</span>
-              </Badge>
-            )}
+            {doDia.data && <Contador rotulo="para chegar">{naAgenda}</Contador>}
           </TabsTrigger>
           <TabsTrigger value="fila">
             Fila
-            {doDia.data && (
-              <Badge variant="outline" className="numeros bg-card">
-                {naFila}
-                <span className="sr-only"> na fila</span>
-              </Badge>
+            {fila.data && <Contador rotulo="na fila">{fila.data.ordem.length}</Contador>}
+          </TabsTrigger>
+          <TabsTrigger value="lavagem">
+            Em lavagem
+            {fila.data && (
+              <Contador rotulo="vagas ocupadas">
+                {fila.data.em_lavagem.length} de {fila.data.vagas}
+              </Contador>
             )}
           </TabsTrigger>
-          <TabsTrigger value="lavagem">Em lavagem</TabsTrigger>
-          <TabsTrigger value="prontos">Prontos</TabsTrigger>
+          <TabsTrigger value="prontos">
+            Prontos
+            {fila.data && <Contador rotulo="prontos">{fila.data.concluidos.length}</Contador>}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="agenda" className="mt-4">
-          {conteudo((lista) => (
-            <AgendaDoDia itens={lista} />
-          ))}
+          {conteudo(doDia, 'a agenda', () =>
+            trecho && !naAgendaFiltrada ? <SemResultado busca={buscaVisivel} /> : <AgendaDoDia itens={agenda} />,
+          )}
         </TabsContent>
         <TabsContent value="fila" className="mt-4">
-          {conteudo((lista) => (
-            <Fila itens={lista} />
-          ))}
+          {conteudo(fila, 'a fila', () => <Fila ordem={ordem} busca={buscaVisivel} />)}
         </TabsContent>
         <TabsContent value="lavagem" className="mt-4">
-          <EmBreve texto="Aqui vão aparecer os carros nas vagas, com o botão Concluir." />
+          {conteudo(fila, 'os carros em lavagem', () => (
+            <EmLavagem itens={lavando} vagas={fila.data?.vagas ?? 0} busca={buscaVisivel} />
+          ))}
         </TabsContent>
         <TabsContent value="prontos" className="mt-4">
-          <EmBreve texto="Aqui vão aparecer os carros prontos, com a entrega e o pagamento." />
+          {conteudo(fila, 'os prontos', () => <Prontos itens={prontos} busca={buscaVisivel} />)}
         </TabsContent>
       </Tabs>
     </section>

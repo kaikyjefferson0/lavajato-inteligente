@@ -10,7 +10,7 @@
  */
 
 import { vi } from 'vitest'
-import type { Atendimento, Configuracoes, Servico, StatusAtendimento } from '@/lib/agenda'
+import type { Atendimento, Configuracoes, MotivoDaFila, Servico, StatusAtendimento } from '@/lib/agenda'
 import type { Usuario } from '@/lib/auth'
 import { respostaJson, usuarioFalso } from '@/test/renderizar'
 
@@ -67,6 +67,8 @@ export function atendimentoFalso(extra: Partial<Atendimento> = {}): Atendimento 
     status: 'agendado',
     cliente_novo: null,
     chegada_em: null,
+    iniciado_em: null,
+    concluido_em: null,
     cancelado_em: null,
     nao_compareceu_em: null,
     criado_em: '2027-03-09T12:00:00+00:00',
@@ -74,11 +76,52 @@ export function atendimentoFalso(extra: Partial<Atendimento> = {}): Atendimento 
   }
 }
 
+/** N da prioridade (`prioridade_n`) da API falsa, o padrão da tabela 9.2. */
+export const PRIORIDADE_N = 2
+
+/**
+ * A mesma regra de `calcular_ordem_da_fila` (backend/app/modulos/fila/ordem.py), simulando as
+ * próximas escolhas. O backend tem os testes completos; aqui ela só precisa dar a mesma ordem.
+ */
+export function ordemDaFila(atendimentos: Atendimento[], hoje: string): { a: Atendimento; motivo: MotivoDaFila }[] {
+  const chave = (a: Atendimento) => `${a.chegada_em ?? ''}#${String(a.id).padStart(8, '0')}`
+  const base = atendimentos.filter((a) => a.status === 'aguardando').sort((x, y) => chave(x).localeCompare(chave(y)))
+  const novos = base.filter((a) => a.cliente_novo)
+  const antigos = base.filter((a) => !a.cliente_novo)
+  const diaDe = (iso: string) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Recife', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso))
+  const iniciadosHoje = atendimentos
+    .filter((a) => a.iniciado_em && diaDe(a.iniciado_em) === hoje)
+    .sort((x, y) => `${y.iniciado_em}#${String(y.id).padStart(8, '0')}`.localeCompare(`${x.iniciado_em}#${String(x.id).padStart(8, '0')}`))
+  let seguidos = 0
+  for (const a of iniciadosHoje) {
+    if (!a.cliente_novo) break
+    seguidos++
+  }
+  const ordem: { a: Atendimento; motivo: MotivoDaFila }[] = []
+  while (novos.length || antigos.length) {
+    if (antigos.length && (!novos.length || seguidos >= PRIORIDADE_N)) {
+      ordem.push({ a: antigos.shift()!, motivo: novos.length ? 'vez_dos_antigos' : 'ordem_de_chegada' })
+      seguidos = 0
+    } else {
+      const novo = novos.shift()!
+      const passou = antigos.length > 0 && chave(antigos[0]!) < chave(novo)
+      ordem.push({ a: novo, motivo: passou ? 'primeira_visita' : 'ordem_de_chegada' })
+      seguidos++
+    }
+  }
+  return ordem
+}
+
 type Opcoes = {
   usuario?: Usuario
   atendimentos?: Atendimento[]
   /** Vagas já tomadas por outras pessoas: {"2027-03-11 10:00": 2}. */
   ocupados?: Record<string, number>
+  /** Placas com lavagem concluída antes: no check-in viram "Retorno" (cliente antigo). */
+  jaVieram?: string[]
+  /** Vagas de lavagem (D8); o padrão é o das configurações (2). */
+  vagas?: number
 }
 
 type Corpo = Record<string, unknown>
@@ -101,6 +144,8 @@ export function servidorFalso(opcoes: Opcoes = {}) {
     usuario: opcoes.usuario ?? usuarioFalso('cliente', { whatsapp_consentimento: false }),
     atendimentos: [...(opcoes.atendimentos ?? [])],
     ocupados: { ...(opcoes.ocupados ?? {}) },
+    vagas: opcoes.vagas ?? CONFIGURACOES.vagas,
+    jaVieram: new Set(opcoes.jaVieram ?? []),
     /** Chamado no início de cada requisição: simula outra pessoa agindo ao mesmo tempo. */
     antes: null as null | ((metodo: string, caminho: string) => void),
   }
@@ -180,7 +225,7 @@ export function servidorFalso(opcoes: Opcoes = {}) {
           horario_agendado: null,
           status: 'aguardando',
           chegada_em: agora,
-          cliente_novo: true,
+          cliente_novo: !estado.jaVieram.has(String(corpo.placa)),
           criado_em: agora,
         })
         estado.atendimentos.push(novo)
@@ -206,6 +251,41 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       return respostaJson(201, novo)
     }
 
+    if (chave === 'GET /fila') {
+      const ordem = ordemDaFila(estado.atendimentos, HOJE)
+      if (estado.usuario.papel === 'cliente') {
+        const meu = ativoDoCliente()
+        const posicao = meu ? ordem.findIndex((o) => o.a.id === meu.id) : -1
+        return respostaJson(200, {
+          visao: 'cliente',
+          meu: meu ? { atendimento_id: meu.id, status: meu.status, posicao: posicao >= 0 ? posicao + 1 : null } : null,
+        })
+      }
+      return respostaJson(200, {
+        visao: 'equipe',
+        ordem: ordem.map((o, i) => ({ posicao: i + 1, motivo: o.motivo, atendimento: o.a })),
+        em_lavagem: estado.atendimentos
+          .filter((a) => a.status === 'em_lavagem')
+          .sort((x, y) => (x.iniciado_em ?? '').localeCompare(y.iniciado_em ?? '')),
+        concluidos: estado.atendimentos
+          .filter((a) => a.status === 'concluido')
+          .sort((x, y) => (y.concluido_em ?? '').localeCompare(x.concluido_em ?? '')),
+        vagas: estado.vagas,
+        prioridade_n: PRIORIDADE_N,
+      })
+    }
+
+    if (chave === 'POST /fila/proximo') {
+      const primeiro = ordemDaFila(estado.atendimentos, HOJE)[0]
+      if (!primeiro) return erro(409, 'fila_vazia', 'Ninguém está esperando na fila')
+      const ocupadas = estado.atendimentos.filter((a) => a.status === 'em_lavagem').length
+      if (ocupadas >= estado.vagas) {
+        return erro(409, 'vagas_cheias', `Todas as vagas estão ocupadas (${ocupadas} de ${estado.vagas})`)
+      }
+      Object.assign(primeiro.a, { status: 'em_lavagem', iniciado_em: agora })
+      return respostaJson(200, primeiro.a)
+    }
+
     const status = caminho.match(/^\/atendimentos\/(\d+)\/status$/)
     if (metodo === 'PATCH' && status) {
       const alvo = estado.atendimentos.find((a) => a.id === Number(status[1]))
@@ -214,6 +294,18 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         return erro(409, 'status_mudou', 'Outra pessoa já mudou este atendimento')
       }
       const para = corpo.status as StatusAtendimento
+      if (para === 'em_lavagem') {
+        // Só o desfazer do "Concluir", como a API: até 2 min depois e antes da entrega.
+        const passou = alvo.concluido_em ? Date.now() - new Date(alvo.concluido_em).getTime() : Infinity
+        if (alvo.status !== 'concluido' || passou > 2 * 60_000) {
+          return erro(409, 'desfazer_indisponivel', 'Não dá mais para desfazer: já passaram 2 minutos desde a conclusão')
+        }
+        Object.assign(alvo, { status: 'em_lavagem', concluido_em: null })
+        return respostaJson(200, alvo)
+      }
+      if (para === 'concluido' && alvo.status !== 'em_lavagem') {
+        return erro(409, 'transicao_invalida', 'Só dá para concluir um carro que está sendo lavado')
+      }
       if (para === 'agendado') {
         // Desfazer o "Chegou": como a API, só agendamento do app e até 2 min depois da chegada.
         const passou = alvo.chegada_em ? Date.now() - new Date(alvo.chegada_em).getTime() : Infinity
@@ -224,9 +316,10 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         return respostaJson(200, alvo)
       }
       alvo.status = para
-      if (para === 'aguardando') Object.assign(alvo, { chegada_em: agora, cliente_novo: true })
+      if (para === 'aguardando') Object.assign(alvo, { chegada_em: agora, cliente_novo: !estado.jaVieram.has(alvo.placa) })
       if (para === 'cancelado') alvo.cancelado_em = agora
       if (para === 'nao_compareceu') alvo.nao_compareceu_em = agora
+      if (para === 'concluido') alvo.concluido_em = agora
       return respostaJson(200, alvo)
     }
 

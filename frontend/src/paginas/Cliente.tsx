@@ -1,8 +1,8 @@
-import { CalendarClock, CarFront, Droplets, Hourglass, X } from 'lucide-react'
+import { CalendarClock, CarFront, Check, CircleCheck, Droplets, Hourglass, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
-import { CartoesDeServico, EscolhaDeData, EscolhaDeHorario, SeloDeStatus } from '@/components/agenda/Escolhas'
+import { CartoesDeServico, EscolhaDeData, EscolhaDeHorario } from '@/components/agenda/Escolhas'
 import { Carregando, ErroAoCarregar, Esqueleto } from '@/components/estado/Estados'
 import { CaixaDeMarcar } from '@/components/formulario/CaixaDeMarcar'
 import { Campo } from '@/components/formulario/Campo'
@@ -25,20 +25,24 @@ import {
   hojeEmRecife,
   horaEmRecife,
   mensagemAmigavel,
+  ordinal,
   proximosDiasAbertos,
   STATUS_ATIVOS,
   useAgendar,
   useConfiguracoes,
   useMeusAtendimentos,
+  useMinhaPosicao,
   useMudarStatus,
   useRemarcar,
   useServicos,
   type Atendimento,
   type Configuracoes,
+  type StatusAtendimento,
 } from '@/lib/agenda'
 import { errosDeCampo, useUsuarioAtual } from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
 import { useTituloDaPagina } from '@/lib/titulo'
+import { cn } from '@/lib/utils'
 import { mascararPlaca, validarModelo, validarPlaca } from '@/lib/validacao'
 
 /** Leva o foco ao título da tela depois de uma ação que troca o conteúdo (agendar, cancelar). */
@@ -493,8 +497,77 @@ function somarMinutos(horario: string, minutos: number): string {
   return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
+const ETAPAS: { status: StatusAtendimento; nome: string }[] = [
+  { status: 'agendado', nome: 'Agendado' },
+  { status: 'aguardando', nome: 'Na fila' },
+  { status: 'em_lavagem', nome: 'Lavando' },
+  { status: 'concluido', nome: 'Pronto' },
+]
+
+/**
+ * Agendado → Na fila → Lavando → Pronto. A etapa atual tem `aria-current="step"`, número em
+ * destaque e o nome em negrito; as anteriores ganham um ícone de check (nunca só a cor).
+ */
+function Etapas({ status }: { status: StatusAtendimento }) {
+  const atual = ETAPAS.findIndex((e) => e.status === status)
+  return (
+    <ol aria-label="Etapas da lavagem" className="grid grid-cols-4 gap-1">
+      {ETAPAS.map((etapa, i) => {
+        const feita = i < atual
+        const agora = i === atual
+        return (
+          <li
+            key={etapa.status}
+            aria-current={agora ? 'step' : undefined}
+            className="flex flex-col items-center gap-1.5 text-center"
+          >
+            <span
+              className={cn(
+                'flex h-1.5 w-full rounded-full',
+                feita || agora ? 'bg-primary' : 'bg-muted',
+              )}
+              aria-hidden="true"
+            />
+            <span
+              className={cn(
+                'flex size-8 items-center justify-center rounded-full border-2 text-sm font-bold',
+                agora && 'border-primary bg-primary text-primary-foreground',
+                feita && 'border-primary text-primary',
+                !feita && !agora && 'border-border text-muted-foreground',
+              )}
+              aria-hidden="true"
+            >
+              {feita ? <Check className="size-4" /> : i + 1}
+            </span>
+            <span className={cn('text-sm', agora ? 'font-bold text-foreground' : 'text-muted-foreground')}>
+              {etapa.nome}
+              {feita && <span className="sr-only"> (feito)</span>}
+              {agora && <span className="sr-only"> (agora)</span>}
+            </span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function Situacao({ icone, titulo, texto }: { icone: ReactNode; titulo: string; texto?: ReactNode }) {
+  return (
+    <div className="mt-6 flex items-start gap-3">
+      {icone}
+      <div>
+        <p className="text-2xl font-bold tracking-tight">{titulo}</p>
+        {texto && <p className="mt-1 text-muted-foreground">{texto}</p>}
+      </div>
+    </div>
+  )
+}
+
 function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
   const config = useConfiguracoes()
+  const naFila = atendimento.status === 'aguardando'
+  const lugar = useMinhaPosicao(naFila)
+  const posicao = lugar.data?.meu?.atendimento_id === atendimento.id ? lugar.data.meu.posicao : null
   const [remarcando, setRemarcando] = useState(false)
   const botaoRemarcar = useRef<HTMLButtonElement>(null)
   const voltando = useRef(false)
@@ -509,32 +582,59 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
   const hoje = hojeEmRecife()
   const quando = `${diaPorExtenso(atendimento.data_agendada, hoje)} às ${atendimento.horario_agendado}`
   const agendado = atendimento.status === 'agendado'
-  const naFila = atendimento.status === 'aguardando'
+  const icone = 'mt-1 size-7 shrink-0 text-primary'
 
   return (
     <article aria-labelledby="pedido-titulo" className="rounded-xl border bg-card p-4 shadow-sm sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="pedido-titulo" className="sr-only">
-          Sua lavagem
-        </h2>
-        <SeloDeStatus status={atendimento.status} />
-      </div>
+      <h2 id="pedido-titulo" className="sr-only">
+        Sua lavagem
+      </h2>
+      <Etapas status={atendimento.status} />
 
-      {naFila ? (
-        <div className="mt-4 flex items-start gap-3">
-          <Hourglass aria-hidden="true" className="mt-1 size-7 shrink-0 text-primary" />
-          <div>
-            <p className="text-2xl font-bold tracking-tight">Você está na fila</p>
-            {atendimento.chegada_em && (
-              <p className="mt-1 text-muted-foreground">
-                Chegada registrada às <span className="numeros">{horaEmRecife(atendimento.chegada_em)}</span>. A
-                posição e a previsão aparecem aqui em breve.
-              </p>
-            )}
-          </div>
-        </div>
-      ) : agendado ? (
-        <div className="mt-4 flex items-start gap-3">
+      {/* A frase de status é anunciada quando muda (a tela atualiza sozinha a cada 15 s). */}
+      <div aria-live="polite">
+        {naFila ? (
+          <Situacao
+            icone={<Hourglass aria-hidden="true" className={icone} />}
+            titulo={posicao ? `Você é o ${ordinal(posicao)} da fila` : 'Você está na fila'}
+            texto={
+              atendimento.chegada_em && (
+                <>
+                  Chegada registrada às <span className="numeros">{horaEmRecife(atendimento.chegada_em)}</span>.
+                  {posicao === 1 ? ' Você é o próximo a lavar.' : ' A posição atualiza sozinha.'}
+                </>
+              )
+            }
+          />
+        ) : atendimento.status === 'em_lavagem' ? (
+          <Situacao
+            icone={<Droplets aria-hidden="true" className={icone} />}
+            titulo="Seu carro está sendo lavado"
+            texto={
+              atendimento.iniciado_em && (
+                <>
+                  Começou às <span className="numeros">{horaEmRecife(atendimento.iniciado_em)}</span>.
+                </>
+              )
+            }
+          />
+        ) : atendimento.status === 'concluido' ? (
+          <Situacao
+            icone={<CircleCheck aria-hidden="true" className="mt-1 size-7 shrink-0 text-success" />}
+            titulo="Seu carro está pronto para retirada"
+            texto={
+              atendimento.concluido_em && (
+                <>
+                  Ficou pronto às <span className="numeros">{horaEmRecife(atendimento.concluido_em)}</span>. É só
+                  passar no balcão.
+                </>
+              )
+            }
+          />
+        ) : null}
+      </div>
+      {agendado ? (
+        <div className="mt-6 flex items-start gap-3">
           <CalendarClock aria-hidden="true" className="mt-1 size-7 shrink-0 text-primary" />
           <div>
             <p className="text-2xl font-bold tracking-tight first-letter:uppercase">{quando}</p>
@@ -550,9 +650,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
             )}
           </div>
         </div>
-      ) : (
-        <p className="mt-4 text-2xl font-bold tracking-tight">{quando}</p>
-      )}
+      ) : null}
 
       <dl className="mt-6 space-y-3 border-t pt-4">
         <Linha rotulo="Lavagem">

@@ -18,6 +18,7 @@ from app.modulos.autenticacao import rotas as rotas_sessoes
 from app.modulos.autenticacao.dependencias import agora_utc, exigir_json
 from app.modulos.autenticacao.limite import LimiteTentativas
 from app.modulos.configuracoes import rotas as rotas_configuracoes
+from app.modulos.fila import rotas as rotas_fila
 from app.modulos.servicos import rotas as rotas_servicos
 from app.modulos.usuarios import rotas as rotas_usuarios
 from app.modulos.usuarios.admin_inicial import garantir_admin_inicial
@@ -58,6 +59,7 @@ def criar_api_v1() -> APIRouter:
     api.include_router(rotas_configuracoes.router)
     api.include_router(rotas_agenda.router)
     api.include_router(rotas_atendimentos.router)
+    api.include_router(rotas_fila.router)
     return api
 
 
