@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   digitosDoCelular,
   mascararCelular,
+  mascararPlaca,
   validarCelular,
   validarEmail,
   validarNome,
+  validarPlaca,
   validarSenha,
 } from './validacao'
 
@@ -83,5 +85,31 @@ describe('e-mail e nome', () => {
     expect(validarNome('   ')).toBe('Informe o nome')
     expect(validarNome(' A ')).toBe('O nome precisa ter pelo menos 2 letras')
     expect(validarNome('Ana')).toBeNull()
+  })
+})
+
+describe('placa', () => {
+  it.each([
+    ['abc1234', 'ABC1234'],
+    ['abc-1d23', 'ABC1D23'],
+    ['ABC 1D23', 'ABC1D23'],
+    ['ab-c1d2 3x', 'ABC1D23'], // corta no 7º caractere
+    ['1abc', 'ABC'], // número no começo é ignorado
+    ['abcd', 'ABC'], // a 4ª posição é número
+  ])('máscara %j → %j', (entrada, saida) => {
+    expect(mascararPlaca(entrada)).toBe(saida)
+  })
+
+  it.each(['ABC1234', 'ABC1D23', 'abc-1d23'])('aceita %j', (placa) => {
+    expect(validarPlaca(placa)).toBeNull()
+  })
+
+  it.each([
+    ['', 'Informe a placa'],
+    ['AB1234', 'Informe uma placa válida, como ABC1D23 ou ABC1234'],
+    ['ABC1DD3', 'Informe uma placa válida, como ABC1D23 ou ABC1234'],
+    ['ABC12345', 'Informe uma placa válida, como ABC1D23 ou ABC1234'],
+  ])('recusa %j', (placa, mensagem) => {
+    expect(validarPlaca(placa)).toBe(mensagem)
   })
 })

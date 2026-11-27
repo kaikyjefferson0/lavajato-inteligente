@@ -1,4 +1,4 @@
-import { ChevronDown, Droplets, KeyRound, LogOut } from 'lucide-react'
+import { ChevronDown, Droplets, KeyRound, LogOut, UserRound } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
@@ -22,7 +22,7 @@ import {
 // Rótulos da interface. O valor técnico na API continua "admin".
 const NOME_DO_PAPEL = { cliente: 'Cliente', operador: 'Operador', admin: 'Administrador' } as const
 
-/** Menu de quem está logado: nome e papel no botão; e-mail, "Trocar senha" e "Sair" dentro. */
+/** Menu de quem está logado: nome e papel no botão; e-mail, "Meu perfil" (cliente), "Trocar senha" e "Sair" dentro. */
 function MenuDoUsuario({ usuario }: { usuario: Usuario }) {
   const sair = useSair()
   const navegar = useNavigate()
@@ -49,6 +49,12 @@ function MenuDoUsuario({ usuario }: { usuario: Usuario }) {
         {/* O nome já está no botão; aqui vai o e-mail inteiro, quebrando a linha se precisar. */}
         <DropdownMenuLabel className="break-all text-muted-foreground">{email}</DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {papel === 'cliente' && pathname !== '/perfil' && (
+          <DropdownMenuItem onSelect={() => void navegar('/perfil')}>
+            <UserRound aria-hidden="true" />
+            Meu perfil
+          </DropdownMenuItem>
+        )}
         {pathname !== ROTA_TROCAR_SENHA && (
           <DropdownMenuItem onSelect={() => void navegar(ROTA_TROCAR_SENHA)}>
             <KeyRound aria-hidden="true" />

@@ -1,0 +1,375 @@
+/**
+ * Agendamento e operação do dia: tipos da API, consultas (TanStack Query), datas no fuso de
+ * Recife e as mensagens simples dos erros 409/422.
+ *
+ * Datas da API: `data_agendada` "AAAA-MM-DD" e `horario_agendado` "HH:MM" já em Recife;
+ * os instantes (`chegada_em`, `agendado_para`) em ISO UTC, formatados aqui para Recife.
+ */
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, ErroApi } from './api'
+
+export const FUSO = 'America/Recife'
+
+export type Servico = {
+  id: number
+  nome: string
+  descricao: string
+  preco_centavos: number
+  duracao_min: number | null
+  ativo: boolean
+  ordem: number
+}
+
+export type Configuracoes = {
+  vagas: number
+  tolerancia_min: number
+  previsao_ativa: boolean
+  abertura: string
+  fechamento: string
+  intervalo_min: number
+  dias_semana: number[]
+  antecedencia_min: number
+  horizonte_dias: number
+}
+
+export type HorarioDisponivel = { horario: string; vagas_livres: number }
+
+export type GradeDoDia = {
+  data: string
+  capacidade: number
+  horarios: HorarioDisponivel[]
+  motivo: { codigo: string; mensagem: string } | null
+}
+
+export type StatusAtendimento =
+  | 'agendado'
+  | 'aguardando'
+  | 'em_lavagem'
+  | 'concluido'
+  | 'entregue'
+  | 'cancelado'
+  | 'nao_compareceu'
+
+export type Atendimento = {
+  id: number
+  origem: 'app' | 'balcao'
+  nome_cliente: string
+  celular: string | null
+  whatsapp_consentimento: boolean
+  placa: string
+  modelo: string
+  servico_id: number
+  servico_nome: string
+  preco_centavos: number | null
+  duracao_min: number | null
+  data_agendada: string
+  horario_agendado: string | null
+  agendado_para: string | null
+  status: StatusAtendimento
+  cliente_novo: boolean | null
+  chegada_em: string | null
+  cancelado_em: string | null
+  nao_compareceu_em: string | null
+  criado_em: string
+}
+
+export type DadosAgendamento = {
+  servico_id: number
+  data: string
+  horario: string
+  placa: string
+  modelo: string
+  avisar_whatsapp: boolean
+}
+
+export type DadosBalcao = {
+  nome: string
+  placa: string
+  modelo: string
+  servico_id: number
+  celular?: string
+  consentimento_whatsapp: boolean
+}
+
+type Lista<T> = { itens: T[] }
+
+/** Ativos = ocupam a conta e a placa (P2). */
+export const STATUS_ATIVOS: readonly StatusAtendimento[] = [
+  'agendado',
+  'aguardando',
+  'em_lavagem',
+  'concluido',
+]
+
+/** Status em linguagem simples, como o cliente e o operador falam. */
+export const NOME_DO_STATUS: Record<StatusAtendimento, string> = {
+  agendado: 'Agendado',
+  aguardando: 'Na fila',
+  em_lavagem: 'Lavando',
+  concluido: 'Pronto',
+  entregue: 'Entregue',
+  cancelado: 'Cancelado',
+  nao_compareceu: 'Não compareceu',
+}
+
+// --- Consultas ------------------------------------------------------------------------------
+
+export const CHAVES = {
+  servicos: ['servicos'] as const,
+  configuracoes: ['configuracoes'] as const,
+  horarios: (data: string) => ['horarios', data] as const,
+  meus: ['atendimentos', 'meus'] as const,
+  doDia: (data: string) => ['atendimentos', 'dia', data] as const,
+}
+
+export function useServicos() {
+  return useQuery({
+    queryKey: CHAVES.servicos,
+    queryFn: async () => (await api.get<Lista<Servico>>('/servicos')).itens,
+    staleTime: 5 * 60_000,
+  })
+}
+
+export function useConfiguracoes() {
+  return useQuery({
+    queryKey: CHAVES.configuracoes,
+    queryFn: () => api.get<Configuracoes>('/configuracoes'),
+    staleTime: 5 * 60_000,
+  })
+}
+
+export function useGrade(data: string | null) {
+  return useQuery({
+    queryKey: CHAVES.horarios(data ?? ''),
+    queryFn: () => api.get<GradeDoDia>(`/horarios-disponiveis?data=${data}`),
+    enabled: data !== null,
+    // As vagas mudam a cada agendamento de outra pessoa: sempre busca de novo ao voltar.
+    staleTime: 0,
+  })
+}
+
+/** Atendimentos do cliente logado, o mais recente primeiro (a API recorta pela sessão). */
+export function useMeusAtendimentos() {
+  return useQuery({
+    queryKey: CHAVES.meus,
+    queryFn: async () => (await api.get<Lista<Atendimento>>('/atendimentos')).itens,
+  })
+}
+
+/** Agenda e fila do dia para o operador. Sem tempo real ainda (PR do SSE): atualiza a cada 30 s. */
+export function useAtendimentosDoDia(data: string) {
+  return useQuery({
+    queryKey: CHAVES.doDia(data),
+    queryFn: async () =>
+      (await api.get<Lista<Atendimento>>(`/atendimentos?data=${data}`)).itens,
+    refetchInterval: 30_000,
+  })
+}
+
+function useAoMudarAtendimentos() {
+  const queryClient = useQueryClient()
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['atendimentos'] }),
+      queryClient.invalidateQueries({ queryKey: ['horarios'] }),
+    ])
+}
+
+/** Erros que dizem que a grade da tela ficou velha: atualiza os horários para a pessoa escolher outro. */
+const ERROS_DE_HORARIO = new Set(['horario_lotado', 'fora_da_janela', 'fora_do_funcionamento'])
+
+export function ehErroDeHorario(erro: unknown): boolean {
+  return erro instanceof ErroApi && ERROS_DE_HORARIO.has(erro.codigo)
+}
+
+export function useAgendar() {
+  const atualizar = useAoMudarAtendimentos()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (dados: DadosAgendamento) => api.post<Atendimento>('/atendimentos', dados),
+    onSuccess: async () => {
+      // avisar_whatsapp pode ter gravado o consentimento na conta.
+      await Promise.all([atualizar(), queryClient.invalidateQueries({ queryKey: ['usuarios', 'eu'] })])
+    },
+    onError: (erro) => {
+      if (ehErroDeHorario(erro)) void queryClient.invalidateQueries({ queryKey: ['horarios'] })
+    },
+  })
+}
+
+export function useRemarcar() {
+  const atualizar = useAoMudarAtendimentos()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, data, horario }: { id: number; data: string; horario: string }) =>
+      api.patch<Atendimento>(`/atendimentos/${id}`, { data, horario }),
+    onSuccess: atualizar,
+    onError: (erro) => {
+      if (ehErroDeHorario(erro)) void queryClient.invalidateQueries({ queryKey: ['horarios'] })
+    },
+  })
+}
+
+export function useMudarStatus() {
+  const atualizar = useAoMudarAtendimentos()
+  return useMutation({
+    mutationFn: ({
+      id,
+      status,
+      statusAtual,
+    }: {
+      id: number
+      status: StatusAtendimento
+      statusAtual: StatusAtendimento
+    }) =>
+      api.patch<Atendimento>(`/atendimentos/${id}/status`, { status, status_atual: statusAtual }),
+    // Também no erro: um 409 status_mudou quer dizer que a tela estava velha.
+    onSettled: atualizar,
+  })
+}
+
+export function useCadastrarBalcao() {
+  const atualizar = useAoMudarAtendimentos()
+  return useMutation({
+    mutationFn: (dados: DadosBalcao) => api.post<Atendimento>('/atendimentos', dados),
+    onSuccess: atualizar,
+  })
+}
+
+// --- Erros em linguagem simples ------------------------------------------------------------
+
+const MENSAGENS: Record<string, string> = {
+  horario_lotado: 'Esse horário acabou de lotar, escolha outro.',
+  fora_da_janela: 'Esse horário não está mais disponível. Escolha outro.',
+  fora_do_funcionamento: 'O lava-jato não atende nesse dia ou horário. Escolha outro.',
+  pedido_ativo: 'Você já tem uma lavagem marcada. Remarque ou cancele a atual.',
+  placa_ativa: 'Essa placa já tem uma lavagem marcada ou em andamento.',
+  status_mudou: 'Outra pessoa já mudou este atendimento. A lista foi atualizada.',
+  fora_do_dia: 'Isso só pode ser feito no dia agendado.',
+  sem_conexao: 'Sem conexão com o servidor. Confira a internet e tente de novo.',
+}
+
+export function mensagemAmigavel(erro: unknown): string {
+  if (erro instanceof ErroApi) return MENSAGENS[erro.codigo] ?? erro.message
+  return 'Algo deu errado. Tente de novo.'
+}
+
+// --- Datas em Recife -----------------------------------------------------------------------
+
+const formatoDia = new Intl.DateTimeFormat('en-CA', {
+  timeZone: FUSO,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+const formatoHora = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: FUSO,
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+// Os dias "AAAA-MM-DD" viram meio-dia UTC: o dia da semana não muda com o fuso de quem olha.
+const formatoSemanaCurta = new Intl.DateTimeFormat('pt-BR', { weekday: 'short', timeZone: 'UTC' })
+const formatoSemanaLonga = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', timeZone: 'UTC' })
+const formatoDiaMes = new Intl.DateTimeFormat('pt-BR', {
+  day: '2-digit',
+  month: '2-digit',
+  timeZone: 'UTC',
+})
+const formatoPreco = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
+
+/** "AAAA-MM-DD" de hoje em Recife. */
+export function hojeEmRecife(agora: Date = new Date()): string {
+  return formatoDia.format(agora)
+}
+
+/** "HH:MM" de um instante, em Recife. */
+export function horaEmRecife(instante: Date | string): string {
+  return formatoHora.format(typeof instante === 'string' ? new Date(instante) : instante)
+}
+
+function meioDia(dia: string): Date {
+  return new Date(`${dia}T12:00:00Z`)
+}
+
+export function somarDias(dia: string, dias: number): string {
+  const data = meioDia(dia)
+  data.setUTCDate(data.getUTCDate() + dias)
+  return data.toISOString().slice(0, 10)
+}
+
+/** 1 = segunda ... 7 = domingo (ISO, como `dias_semana`). */
+export function diaDaSemana(dia: string): number {
+  return meioDia(dia).getUTCDay() || 7
+}
+
+function semPonto(texto: string): string {
+  return texto.replace('.', '')
+}
+
+/** "Hoje", "Amanhã" ou "sex 28/11". */
+export function rotuloDoDia(dia: string, hoje: string): string {
+  if (dia === hoje) return 'Hoje'
+  if (dia === somarDias(hoje, 1)) return 'Amanhã'
+  const data = meioDia(dia)
+  return `${semPonto(formatoSemanaCurta.format(data))} ${formatoDiaMes.format(data)}`
+}
+
+/** "sexta-feira, 28/11" (ou "hoje, 28/11" e "amanhã, 28/11" quando `hoje` é informado). */
+export function diaPorExtenso(dia: string, hoje?: string): string {
+  const data = meioDia(dia)
+  const nome =
+    hoje && dia === hoje
+      ? 'hoje'
+      : hoje && dia === somarDias(hoje, 1)
+        ? 'amanhã'
+        : formatoSemanaLonga.format(data)
+  return `${nome}, ${formatoDiaMes.format(data)}`
+}
+
+function minutos(horario: string): number {
+  const [h = 0, m = 0] = horario.split(':').map(Number)
+  return h * 60 + m
+}
+
+/** Ainda há horário hoje que respeite a antecedência? (a mesma conta da API, para esconder "Hoje"). */
+export function aindaHaHorarioHoje(config: Configuracoes, agora: Date): boolean {
+  const abertura = minutos(config.abertura)
+  const fechamento = minutos(config.fechamento)
+  if (fechamento <= abertura) return false
+  const ultimo =
+    abertura + Math.floor((fechamento - abertura - 1) / config.intervalo_min) * config.intervalo_min
+  return ultimo >= minutos(horaEmRecife(agora)) + config.antecedencia_min
+}
+
+/** Próximos dias em que o lava-jato abre, dentro do horizonte, começando por hoje. */
+export function proximosDiasAbertos(config: Configuracoes, agora: Date, quantos = 7): string[] {
+  const hoje = hojeEmRecife(agora)
+  const dias: string[] = []
+  for (let i = 0; i <= config.horizonte_dias && dias.length < quantos; i++) {
+    const dia = somarDias(hoje, i)
+    if (!config.dias_semana.includes(diaDaSemana(dia))) continue
+    if (i === 0 && !aindaHaHorarioHoje(config, agora)) continue
+    dias.push(dia)
+  }
+  return dias
+}
+
+export function formatarPreco(centavos: number): string {
+  // O Intl separa "R$" do valor com espaço sem quebra; normaliza para espaço comum.
+  return formatoPreco.format(centavos / 100).replace(/\s/u, ' ')
+}
+
+export function formatarDuracao(min: number | null): string | null {
+  if (!min) return null
+  const horas = Math.floor(min / 60)
+  const resto = min % 60
+  if (!horas) return `${resto} min`
+  return resto ? `${horas} h ${resto} min` : `${horas} h`
+}
+
+export function vagasLivres(n: number): string {
+  if (n <= 0) return 'Lotado'
+  return n === 1 ? '1 vaga' : `${n} vagas`
+}

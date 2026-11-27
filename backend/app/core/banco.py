@@ -209,6 +209,24 @@ def abrir_conexao(*, criar: bool = False) -> Conexao:
     return conexao
 
 
+@contextmanager
+def transacao_imediata(conexao: Conexao) -> Iterator[None]:
+    """Transação com `BEGIN IMMEDIATE`: pega a trava de escrita já no início.
+
+    Use quando uma leitura decide a escrita (ex.: "ocupados < vagas" antes do INSERT): outra
+    requisição que tente o mesmo espera a trava, e então já enxerga o que esta gravou.
+    Commit no sucesso; rollback em qualquer erro (inclusive ErroApp).
+    """
+    conexao.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        with suppress(sqlite3.Error):
+            conexao.rollback()
+        raise
+    conexao.commit()
+
+
 def get_conexao() -> Iterator[Conexao]:
     """Dependência do FastAPI: uma conexão por requisição, fechada no final."""
     conexao = abrir_conexao()

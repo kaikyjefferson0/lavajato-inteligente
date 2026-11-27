@@ -3,14 +3,6 @@ import { PaginaEmConstrucao } from '@/components/layout/PaginaEmConstrucao'
 import { Button } from '@/components/ui/button'
 import { useTituloDaPagina } from '@/lib/titulo'
 
-export function Cliente() {
-  return <PaginaEmConstrucao titulo="Minha lavagem" />
-}
-
-export function Operador() {
-  return <PaginaEmConstrucao titulo="Operação" />
-}
-
 export function Admin() {
   return <PaginaEmConstrucao titulo="Painel do administrador" />
 }

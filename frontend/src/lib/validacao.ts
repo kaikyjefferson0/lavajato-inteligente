@@ -68,3 +68,36 @@ export function validarCelular(valor: string): string | null {
   if (!/^[1-9][1-9]9\d{8}$/.test(d)) return 'Informe um celular válido com DDD'
   return null
 }
+
+/**
+ * Placa: maiúsculas, sem hífen nem espaço, no padrão antigo (ABC1234) ou Mercosul (ABC1D23).
+ * As mesmas regras de backend/app/modulos/atendimentos/regras.py.
+ */
+const PLACA = /^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/
+
+/** Máscara progressiva: só aceita o caractere certo em cada posição (3 letras, número, letra ou número, 2 números). */
+export function mascararPlaca(valor: string): string {
+  const posicoes = [/[A-Z]/, /[A-Z]/, /[A-Z]/, /[0-9]/, /[A-Z0-9]/, /[0-9]/, /[0-9]/]
+  let placa = ''
+  for (const caractere of valor.toUpperCase().replace(/[^A-Z0-9]/g, '')) {
+    const regra = posicoes[placa.length]
+    if (!regra) break
+    if (regra.test(caractere)) placa += caractere
+  }
+  return placa
+}
+
+export function validarPlaca(valor: string): string | null {
+  const placa = valor.toUpperCase().replace(/[\s-]/g, '')
+  if (!placa) return 'Informe a placa'
+  if (!PLACA.test(placa)) return 'Informe uma placa válida, como ABC1D23 ou ABC1234'
+  return null
+}
+
+export function validarModelo(valor: string): string | null {
+  const modelo = valor.trim()
+  if (!modelo) return 'Informe o modelo do carro'
+  if (modelo.length < 2) return 'Informe o modelo do carro'
+  if (modelo.length > 60) return 'O modelo pode ter no máximo 60 caracteres'
+  return null
+}
