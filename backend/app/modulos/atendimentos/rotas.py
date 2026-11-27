@@ -30,6 +30,7 @@ from app.modulos.atendimentos.regras import horario_texto, trecho_de_placa
 from app.modulos.atendimentos.transicoes import (
     PRAZO_DESFAZER_CHECK_IN,
     PRAZO_DESFAZER_CONCLUIR,
+    PRAZO_DESFAZER_INICIO,
     Status,
     Veredito,
     avaliar,
@@ -381,6 +382,19 @@ _MENSAGEM_INVALIDA: dict[str, str] = {
 }
 
 
+def _conferir_desfazer_inicio(atual: Any, agora: datetime) -> None:
+    """`em_lavagem → aguardando` só para corrigir um "Iniciar lavagem" tocado por engano."""
+    if (
+        atual["iniciado_em"] is None
+        or agora - datetime.fromisoformat(atual["iniciado_em"]) > PRAZO_DESFAZER_INICIO
+    ):
+        raise ErroApp(
+            409,
+            "desfazer_indisponivel",
+            "Não dá mais para desfazer: já passaram 2 minutos desde o início da lavagem",
+        )
+
+
 def _conferir_desfazer_concluir(atual: Any, agora: datetime) -> None:
     """`concluido → em_lavagem` só para corrigir um "Concluir" tocado por engano (409 senão)."""
     motivo: str | None = None
@@ -416,7 +430,7 @@ def _conferir_desfazer_check_in(atual: Any, agora: datetime) -> None:
 @router.patch(
     "/{atendimento_id}/status",
     response_model=Atendimento,
-    summary="Mudar o status (cancelar, check-in, não compareceu, concluir e os desfazer)",
+    summary="Mudar o status (cancelar, check-in, não compareceu, concluir e os três desfazer)",
     responses={
         403: {"description": "O papel não faz essa ação"},
         404: {"description": "Não existe ou não é seu"},
@@ -446,6 +460,9 @@ def mudar_status(
     if dados.status == "agendado":
         # Desfazer o "Chegou": qualquer recusa tem o mesmo código, com o motivo na mensagem.
         _conferir_desfazer_check_in(atual, agora)
+    elif dados.status == "aguardando" and de == "em_lavagem":
+        # Desfazer o "Iniciar lavagem": volta para a fila na mesma posição (chegada mantida).
+        _conferir_desfazer_inicio(atual, agora)
     elif dados.status == "em_lavagem" and de in ("concluido", "entregue"):
         # Desfazer o "Concluir". De `aguardando` não: esse caminho é só o POST /fila/proximo (D9).
         _conferir_desfazer_concluir(atual, agora)
@@ -459,7 +476,12 @@ def mudar_status(
     extras: dict[str, Any] = {}
     detalhe: dict[str, Any] | None = None
     hoje = hoje_local(agora, settings.fuso).isoformat()
-    if dados.status in ("aguardando", "nao_compareceu") and atual["data_agendada"] != hoje:
+    desfaz_inicio = dados.status == "aguardando" and de == "em_lavagem"
+    if (
+        dados.status in ("aguardando", "nao_compareceu")
+        and not desfaz_inicio
+        and atual["data_agendada"] != hoje
+    ):
         raise ErroApp(409, "fora_do_dia", "Isso só pode ser feito no dia agendado")
     if (
         dados.status == "nao_compareceu"
@@ -469,7 +491,11 @@ def mudar_status(
         # P5 deixa marcar antes de acabar a tolerância, mas não antes do horário: o cliente
         # ainda nem está atrasado, e a ação não tem volta.
         raise ErroApp(409, "antes_do_horario", "Só dá para marcar depois do horário agendado")
-    if dados.status == "aguardando":
+    if desfaz_inicio:
+        # chegada_em e cliente_novo ficam: a posição na fila é a mesma de antes do toque.
+        extras["iniciado_em"] = None
+        detalhe = {"motivo": "início desfeito"}
+    elif dados.status == "aguardando":
         extras["chegada_em"] = iso(agora)
         extras["cliente_novo"] = int(
             repositorio.eh_cliente_novo(

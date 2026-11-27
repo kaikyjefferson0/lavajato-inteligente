@@ -619,3 +619,72 @@ def test_busca_sem_letra_nem_numero_da_422(cliente: TestClient, pessoas: dict[st
 
     assert resposta.status_code == 422
     assert resposta.json()["erro"]["detalhes"][0]["campo"] == "query.placa"
+
+
+# --- Desfazer o "Iniciar lavagem" --------------------------------------------------------
+
+
+def test_desfazer_iniciar_volta_para_a_fila_na_mesma_posicao(
+    cliente: TestClient,
+    pessoas: dict[str, int],
+    relogio: Relogio,
+    ja_veio: Callable[..., None],
+    consultar: Consultar,
+) -> None:
+    op = como(cliente, "operador")
+    montar_fila(op, relogio, ja_veio)
+    ordem_antes = [i["atendimento"]["id"] for i in op.get(f"{API}/fila").json()["ordem"]]
+    iniciado = iniciar(op).json()
+    relogio.avancar(2)  # exatamente 2 minutos: ainda vale
+
+    resposta = status(op, iniciado["id"], "aguardando", status_atual="em_lavagem")
+
+    assert resposta.status_code == 200, resposta.text
+    corpo = resposta.json()
+    assert (corpo["status"], corpo["iniciado_em"]) == ("aguardando", None)
+    assert corpo["chegada_em"] == iniciado["chegada_em"]
+    # A sequência de novos do dia não conta o início desfeito: a ordem volta a ser a mesma.
+    assert [i["atendimento"]["id"] for i in op.get(f"{API}/fila").json()["ordem"]] == ordem_antes
+    ultimo = consultar(
+        "SELECT * FROM atendimento_eventos WHERE atendimento_id = ? ORDER BY id DESC LIMIT 1",
+        iniciado["id"],
+    )[0]
+    assert (ultimo["status_de"], ultimo["status_para"]) == ("em_lavagem", "aguardando")
+    assert json.loads(ultimo["detalhe"]) == {"motivo": "início desfeito"}
+
+
+def test_desfazer_iniciar_depois_de_2_minutos_da_409(
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio
+) -> None:
+    lavando = _lavando(cliente)
+    relogio.ir_para("2027-03-10 09:02:01")
+
+    resposta = status(cliente, lavando["id"], "aguardando")
+
+    assert resposta.status_code == 409
+    assert erro(resposta) == "desfazer_indisponivel"
+    assert "2 minutos" in resposta.json()["erro"]["mensagem"]
+
+
+def test_cliente_nao_desfaz_o_inicio(cliente: TestClient, pessoas: dict[str, int]) -> None:
+    pedido = (
+        como(cliente, "ana")
+        .post(
+            f"{API}/atendimentos",
+            json={
+                "servico_id": 1,
+                "data": "2027-03-10",
+                "horario": "10:00",
+                "placa": "ABC1D23",
+                "modelo": "Gol",
+            },
+        )
+        .json()
+    )
+    op = como(cliente, "operador")
+    status(op, pedido["id"], "aguardando")
+    iniciar(op)
+
+    resposta = status(como(cliente, "ana"), pedido["id"], "aguardando")
+
+    assert resposta.status_code == 403

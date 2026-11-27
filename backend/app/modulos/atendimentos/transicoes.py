@@ -25,6 +25,8 @@ TRANSICOES: dict[tuple[Status, Status], frozenset[Papel]] = {
     # Desfazer o "Chegou": só app, antes de lavar e até PRAZO_DESFAZER_CHECK_IN (rotas.py confere)
     ("aguardando", "agendado"): EQUIPE,
     ("em_lavagem", "concluido"): EQUIPE,  # "Concluir"
+    # Desfazer o "Iniciar lavagem": até PRAZO_DESFAZER_INICIO, volta à fila na mesma posição
+    ("em_lavagem", "aguardando"): EQUIPE,
     ("em_lavagem", "cancelado"): EQUIPE,  # D7: "Cancelar lavagem", com confirmação na tela
     # Desfazer o "Concluir": só antes da entrega e até PRAZO_DESFAZER_CONCLUIR (rotas.py confere)
     ("concluido", "em_lavagem"): EQUIPE,
@@ -32,6 +34,8 @@ TRANSICOES: dict[tuple[Status, Status], frozenset[Papel]] = {
 
 # Janela para desfazer um check-in feito na linha errada.
 PRAZO_DESFAZER_CHECK_IN = timedelta(minutes=2)
+# Janela para desfazer um "Iniciar lavagem" tocado por engano (o carro errado foi para a vaga).
+PRAZO_DESFAZER_INICIO = timedelta(minutes=2)
 # Janela para desfazer um "Concluir" tocado por engano (o aviso ao cliente chega no PR do SSE).
 PRAZO_DESFAZER_CONCLUIR = timedelta(minutes=2)
 

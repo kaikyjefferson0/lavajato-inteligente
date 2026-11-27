@@ -303,6 +303,15 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         Object.assign(alvo, { status: 'em_lavagem', concluido_em: null })
         return respostaJson(200, alvo)
       }
+      if (para === 'aguardando' && alvo.status === 'em_lavagem') {
+        // Desfazer o "Iniciar lavagem", como a API: até 2 min, volta com a mesma chegada.
+        const passou = alvo.iniciado_em ? Date.now() - new Date(alvo.iniciado_em).getTime() : Infinity
+        if (passou > 2 * 60_000) {
+          return erro(409, 'desfazer_indisponivel', 'Não dá mais para desfazer: já passaram 2 minutos desde o início da lavagem')
+        }
+        Object.assign(alvo, { status: 'aguardando', iniciado_em: null })
+        return respostaJson(200, alvo)
+      }
       if (para === 'concluido' && alvo.status !== 'em_lavagem') {
         return erro(409, 'transicao_invalida', 'Só dá para concluir um carro que está sendo lavado')
       }

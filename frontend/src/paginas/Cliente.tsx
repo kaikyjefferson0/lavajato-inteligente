@@ -510,6 +510,8 @@ const ETAPAS: { status: StatusAtendimento; nome: string }[] = [
  */
 function Etapas({ status }: { status: StatusAtendimento }) {
   const atual = ETAPAS.findIndex((e) => e.status === status)
+  // "Pronto" é o fim: a última etapa já está cumprida, então ganha o check como as anteriores.
+  const terminou = status === 'concluido'
   return (
     <ol aria-label="Etapas da lavagem" className="grid grid-cols-4 gap-1">
       {ETAPAS.map((etapa, i) => {
@@ -537,7 +539,7 @@ function Etapas({ status }: { status: StatusAtendimento }) {
               )}
               aria-hidden="true"
             >
-              {feita ? <Check className="size-4" /> : i + 1}
+              {feita || (agora && terminou) ? <Check className="size-4" /> : i + 1}
             </span>
             <span className={cn('text-sm', agora ? 'font-bold text-foreground' : 'text-muted-foreground')}>
               {etapa.nome}
@@ -592,7 +594,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
       <Etapas status={atendimento.status} />
 
       {/* A frase de status é anunciada quando muda (a tela atualiza sozinha a cada 15 s). */}
-      <div aria-live="polite">
+      <div aria-live="polite" aria-atomic="true">
         {naFila ? (
           <Situacao
             icone={<Hourglass aria-hidden="true" className={icone} />}
@@ -601,7 +603,11 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
               atendimento.chegada_em && (
                 <>
                   Chegada registrada às <span className="numeros">{horaEmRecife(atendimento.chegada_em)}</span>.
-                  {posicao === 1 ? ' Você é o próximo a lavar.' : ' A posição atualiza sozinha.'}
+                  {lugar.isError
+                    ? ' Não deu para ver a sua posição agora; tentamos de novo em instantes.'
+                    : posicao === 1
+                      ? ' Você é o próximo a lavar.'
+                      : ' A posição atualiza sozinha.'}
                 </>
               )
             }
@@ -654,11 +660,13 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
 
       <dl className="mt-6 space-y-3 border-t pt-4">
         <Linha rotulo="Lavagem">
-          <span className="inline-flex items-center gap-2">
+          <span className="flex flex-wrap items-center gap-x-2">
             <Droplets aria-hidden="true" className="size-4 text-muted-foreground" />
             {atendimento.servico_nome}
             {atendimento.preco_centavos !== null && (
-              <span className="numeros font-normal text-muted-foreground">· {formatarPreco(atendimento.preco_centavos)}</span>
+              <span className="numeros font-normal whitespace-nowrap text-muted-foreground">
+                · {formatarPreco(atendimento.preco_centavos)}
+              </span>
             )}
           </span>
         </Linha>

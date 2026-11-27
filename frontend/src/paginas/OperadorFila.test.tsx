@@ -87,6 +87,24 @@ describe('Próximo da fila e Iniciar lavagem', () => {
     expect(screen.getByRole('tab', { name: /Em lavagem/ })).toHaveTextContent('5 de 5')
   })
 
+  it('"Desfazer" no aviso do Iniciar devolve o carro para a fila, na mesma posição', async () => {
+    const { enviados } = servidorFalso({
+      usuario: operador,
+      atendimentos: [naFila('Primeira', 'PPP1111', 10, true), naFila('Segunda', 'SSS2222', 5, true)],
+    })
+    const usuario = userEvent.setup()
+    const cartao = await abrir()
+
+    await usuario.click(within(cartao).getByRole('button', { name: 'Iniciar lavagem' }))
+    expect(await within(cartao).findByText('Segunda')).toBeInTheDocument()
+    await usuario.click(await screen.findByRole('button', { name: 'Desfazer' }))
+
+    expect(await screen.findByText('Início desfeito — Primeira voltou para a fila')).toBeInTheDocument()
+    expect(enviados('PATCH', /\/status$/)).toEqual([{ status: 'aguardando', status_atual: 'em_lavagem' }])
+    expect(await within(cartao).findByText('Primeira')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Em lavagem/ })).toHaveTextContent('0 de 2')
+  })
+
   it('com as vagas cheias, o botão fica desabilitado e diz o motivo', async () => {
     const { enviados } = servidorFalso({
       usuario: operador,
@@ -186,7 +204,7 @@ describe('Em lavagem e Prontos', () => {
 })
 
 describe('Buscar placa', () => {
-  it('filtra enquanto digita, diz em qual aba o carro está e leva até ela', async () => {
+  it('filtra enquanto digita, vai sozinha para a aba do carro e diz onde ele está', async () => {
     servidorFalso({
       usuario: operador,
       atendimentos: [
@@ -202,18 +220,31 @@ describe('Buscar placa', () => {
     await usuario.type(campo, 'lav-1d')
 
     expect(campo).toHaveAccessibleDescription('Encontrado em: Em lavagem')
+    // A aba aberta (Agenda do dia) não tinha o carro: a tela foi sozinha para Em lavagem.
+    expect(screen.getByRole('tab', { name: /Em lavagem/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('list', { name: 'Carros em lavagem' })).toHaveTextContent('LAV1D23')
+    // Os contadores passam a contar só o que combina com a placa.
+    expect(screen.getByRole('tab', { name: /Fila/ })).toHaveAccessibleName('Fila 0 com essa placa')
+    expect(screen.getByRole('tab', { name: /Em lavagem/ })).toHaveAccessibleName('Em lavagem 1 com essa placa')
+    // O link também leva até a aba.
+    await usuario.click(screen.getByRole('tab', { name: /Prontos/ }))
     expect(screen.getByText('Nenhum carro com LAV-1D nesta aba')).toBeInTheDocument()
     await usuario.click(screen.getByRole('button', { name: 'Em lavagem' }))
     expect(screen.getByRole('tab', { name: /Em lavagem/ })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('list', { name: 'Carros em lavagem' })).toHaveTextContent('LAV1D23')
 
     await usuario.clear(campo)
     await usuario.type(campo, 'zzz')
     expect(screen.getByText('Nenhum carro de hoje com essa placa.')).toBeInTheDocument()
 
+    // "Limpar busca" zera o filtro e devolve o foco ao campo.
+    await usuario.click(screen.getByRole('button', { name: 'Limpar busca' }))
+    expect(campo).toHaveValue('')
+    expect(campo).toHaveFocus()
+    expect(screen.getByRole('list', { name: 'Carros em lavagem' })).toHaveTextContent('LAV1D23')
+
     await usuario.clear(campo)
     await usuario.type(campo, '1234')
-    await usuario.click(screen.getByRole('tab', { name: /Agenda do dia/ }))
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAttribute('aria-selected', 'true')
     const agenda = screen.getByRole('list', { name: 'Agenda do dia' })
     expect(agenda).toHaveTextContent('Agendada')
     await waitFor(() => expect(campo).toHaveAccessibleDescription('Encontrado em: Agenda do dia'))

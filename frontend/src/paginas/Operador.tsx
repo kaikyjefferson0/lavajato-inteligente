@@ -53,6 +53,7 @@ import {
 import { errosDeCampo } from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
 import { useTituloDaPagina } from '@/lib/titulo'
+import { cn } from '@/lib/utils'
 import {
   digitosDoCelular,
   mascararCelular,
@@ -308,6 +309,8 @@ function focarProximo(lista: HTMLElement | null, acao: string, feito: number) {
 function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
   const id = useId()
   const iniciar = useIniciarProximo()
+  const mudar = useMudarStatus()
+  const cartao = useRef<HTMLDivElement>(null)
 
   if (fila.isPending) {
     return (
@@ -332,17 +335,43 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
   function aoIniciar() {
     // aria-disabled (não disabled) deixa o botão focável e o motivo é lido; o toque é ignorado aqui.
     if (iniciar.isPending || cheias) return
-    iniciar.mutateAsync().then(
-      (a) => toast(`Lavagem iniciada — ${a.nome_cliente} (${a.placa})`),
-      (erro: unknown) => toast.error(mensagemAmigavel(erro)),
-    )
+    iniciar
+      .mutateAsync()
+      .then(
+        (a) =>
+          // O carro errado na vaga é corrigível na hora: 10 s aqui, a API aceita até 2 min.
+          toast(`Lavagem iniciada — ${a.nome_cliente} (${a.placa})`, {
+            duration: 10_000,
+            action: {
+              label: 'Desfazer',
+              onClick: () =>
+                void mudar.mutateAsync({ id: a.id, status: 'aguardando', statusAtual: 'em_lavagem' }).then(
+                  () => toast(`Início desfeito — ${a.nome_cliente} voltou para a fila`),
+                  (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+                ),
+            },
+          }),
+        (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+      )
+      .finally(() =>
+        // Se era o último da fila, o botão some: o foco vai para o cartão, não para o <body>.
+        requestAnimationFrame(() => {
+          if (!cartao.current?.contains(document.activeElement)) cartao.current?.focus()
+        }),
+      )
   }
 
   return (
-    <Card role="region" aria-labelledby={`${id}-titulo`} className="gap-4 border-primary/40 p-4 sm:p-5">
+    <Card
+      ref={cartao}
+      tabIndex={-1}
+      role="region"
+      aria-labelledby={`${id}-titulo`}
+      className="gap-4 border-primary/40 p-4 focus:outline-none sm:p-5"
+    >
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 space-y-1">
-          <h2 id={`${id}-titulo`} className="text-sm font-semibold tracking-wide text-muted-foreground uppercase">
+          <h2 id={`${id}-titulo`} className="text-base font-semibold text-muted-foreground">
             Próximo da fila
           </h2>
           {proximo ? (
@@ -365,7 +394,7 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
           <div className="flex shrink-0 flex-col gap-2 sm:items-end">
             <Button
               size="lg"
-              className="h-14 w-full text-lg sm:w-56"
+              className={cn("h-14 w-full text-lg sm:w-56", cheias && "bg-muted text-muted-foreground hover:bg-muted")}
               aria-disabled={cheias || iniciar.isPending || undefined}
               aria-busy={iniciar.isPending || undefined}
               aria-describedby={cheias ? `${id}-vagas` : undefined}
@@ -871,11 +900,27 @@ function BuscaPlaca({
           spellCheck={false}
           enterKeyHint="search"
           maxLength={10}
-          className="numeros pl-10 uppercase"
+          // O "x" nativo do type=search não existe em todo navegador: o botão Limpar abaixo o substitui.
+          className="numeros pr-12 pl-10 uppercase [&::-webkit-search-cancel-button]:appearance-none"
           aria-describedby={`${id}-resultado`}
           value={valor}
           onChange={(e) => aoMudar(e.target.value)}
         />
+        {valor && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Limpar busca"
+            className="absolute top-0 right-0 text-muted-foreground"
+            onClick={() => {
+              aoMudar('')
+              document.getElementById(`${id}-placa`)?.focus()
+            }}
+          >
+            <X aria-hidden="true" className="size-5" />
+          </Button>
+        )}
       </div>
       <div id={`${id}-resultado`} aria-live="polite" className="min-h-6 text-sm">
         {encontrados === null ? (
@@ -883,7 +928,7 @@ function BuscaPlaca({
         ) : encontrados.length === 0 ? (
           <span className="font-medium">Nenhum carro de hoje com essa placa.</span>
         ) : (
-          <span className="flex flex-wrap items-center gap-x-1">
+          <span className="flex flex-wrap items-center gap-x-2">
             <span className="font-medium">Encontrado em:</span>
             {encontrados.map((aba) => (
               <Button key={aba} type="button" variant="link" className="h-11 px-2 text-sm" onClick={() => aoIrPara(aba)}>
@@ -897,12 +942,17 @@ function BuscaPlaca({
   )
 }
 
+/** Número da aba. Os espaços ficam fora dos spans: sem eles o leitor de tela lê "Fila4na fila". */
 function Contador({ children, rotulo }: { children: ReactNode; rotulo: string }) {
   return (
-    <Badge variant="outline" className="numeros bg-card">
-      {children}
-      <span className="sr-only"> {rotulo}</span>
-    </Badge>
+    <>
+      {' '}
+      <Badge variant="outline" className="numeros bg-card">
+        {children}
+        {' '}
+        <span className="sr-only">{rotulo}</span>
+      </Badge>
+    </>
   )
 }
 
@@ -927,18 +977,31 @@ export function Operador() {
   const lavando = (fila.data?.em_lavagem ?? []).filter(combina)
   const prontos = (fila.data?.concluidos ?? []).filter(combina)
   const naAgenda = (doDia.data ?? []).filter((a) => a.origem === 'app' && a.status === 'agendado').length
-  const encontrados: Aba[] | null = trecho
-    ? (
-        [
-          ['agenda', naAgendaFiltrada],
-          ['fila', ordem.length > 0],
-          ['lavagem', lavando.length > 0],
-          ['prontos', prontos.length > 0],
-        ] as const
-      )
-        .filter(([, achou]) => achou)
-        .map(([nome]) => nome)
-    : null
+  /** Em quais abas aparece uma placa (a mesma conta da tela, para a troca automática). */
+  function abasCom(t: string): Aba[] {
+    const tem = (a: Atendimento) => a.placa.includes(t)
+    return (
+      [
+        ['agenda', (doDia.data ?? []).some((a) => tem(a) && a.origem === 'app' && a.horario_agendado)],
+        ['fila', (fila.data?.ordem ?? []).some((i) => tem(i.atendimento))],
+        ['lavagem', (fila.data?.em_lavagem ?? []).some(tem)],
+        ['prontos', (fila.data?.concluidos ?? []).some(tem)],
+      ] as const
+    )
+      .filter(([, achou]) => achou)
+      .map(([nome]) => nome)
+  }
+  const encontrados: Aba[] | null = trecho ? abasCom(trecho) : null
+
+  /** Busca enquanto digita: se a aba aberta não tem o carro, vai para a primeira que tem. */
+  function buscar(valor: string) {
+    setBusca(valor)
+    const t = trechoDePlaca(valor)
+    if (!t) return
+    const achou = abasCom(t)
+    const primeira = achou[0]
+    if (primeira && !achou.includes(aba)) setAba(primeira)
+  }
   const buscaVisivel = trecho ? busca.trim().toUpperCase() : ''
 
   function conteudo(
@@ -981,29 +1044,45 @@ export function Operador() {
 
       <ProximoDaFila fila={fila} />
 
-      <BuscaPlaca valor={busca} aoMudar={setBusca} encontrados={encontrados} aoIrPara={setAba} />
+      <BuscaPlaca valor={busca} aoMudar={buscar} encontrados={encontrados} aoIrPara={setAba} />
 
       <Tabs value={aba} onValueChange={(v) => setAba(v as Aba)}>
         <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
           <TabsTrigger value="agenda">
             Agenda do dia
-            {doDia.data && <Contador rotulo="para chegar">{naAgenda}</Contador>}
+            {doDia.data &&
+              (trecho ? (
+                <Contador rotulo="com essa placa">{agenda.filter((a) => a.origem === 'app' && a.horario_agendado).length}</Contador>
+              ) : (
+                <Contador rotulo="para chegar">{naAgenda}</Contador>
+              ))}
           </TabsTrigger>
           <TabsTrigger value="fila">
             Fila
-            {fila.data && <Contador rotulo="na fila">{fila.data.ordem.length}</Contador>}
+            {fila.data && (
+              <Contador rotulo={trecho ? 'com essa placa' : 'na fila'}>{trecho ? ordem.length : fila.data.ordem.length}</Contador>
+            )}
           </TabsTrigger>
           <TabsTrigger value="lavagem">
             Em lavagem
-            {fila.data && (
-              <Contador rotulo="vagas ocupadas">
-                {fila.data.em_lavagem.length} de {fila.data.vagas}
-              </Contador>
-            )}
+            {fila.data &&
+              (trecho ? (
+                <Contador rotulo="com essa placa">{lavando.length}</Contador>
+              ) : (
+                <Contador rotulo="vagas ocupadas">
+                  {fila.data.em_lavagem.length} de {fila.data.vagas}
+                </Contador>
+              ))}
           </TabsTrigger>
           <TabsTrigger value="prontos">
             Prontos
-            {fila.data && <Contador rotulo="prontos">{fila.data.concluidos.length}</Contador>}
+            {fila.data && (
+              <Contador
+                rotulo={trecho ? 'com essa placa' : fila.data.concluidos.length === 1 ? 'pronto' : 'prontos'}
+              >
+                {trecho ? prontos.length : fila.data.concluidos.length}
+              </Contador>
+            )}
           </TabsTrigger>
         </TabsList>
         <TabsContent value="agenda" className="mt-4">
