@@ -132,8 +132,15 @@ describe('troca obrigatória (senha provisória)', () => {
   })
 
   it('mostra a conta, esconde o menu do usuário (a saída é do formulário) e deixa sair', async () => {
-    logadoComo(OPERADOR_PROVISORIO, {
-      'DELETE /sessoes/atual': () => new Response(null, { status: 204 }),
+    // Depois do DELETE, o servidor diz que não há sessão (como o real). Sem isso, a nova busca da
+    // sessão em /login ainda veria o operador com troca pendente e voltaria para /trocar-senha.
+    let logado = true
+    logadoComo(null, {
+      'GET /sessoes/atual': () => sessaoDe(logado ? OPERADOR_PROVISORIO : null),
+      'DELETE /sessoes/atual': () => {
+        logado = false
+        return new Response(null, { status: 204 })
+      },
     })
     const usuario = userEvent.setup()
     const { router } = renderizarEm('/trocar-senha')
