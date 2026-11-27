@@ -15,6 +15,8 @@ rota, tabela, status ou variável? Atualize o documento **no mesmo PR**.
 
 Regras:
 
+- Os PRs são abertos e mesclados pelo dono do repositório no GitHub. Ninguém mais (nem ferramentas
+  automáticas, como o Claude Code) abre PR com `gh pr create` ou faz merge: o trabalho termina no push da branch.
 - Nunca abra PR de `feature/*` para `main`.
 - A release sai de `develop` para `main`: `git checkout -b release/1.0.0 develop`, ajustes, PR para `main`,
   tag `v1.0.0` depois do merge e merge de volta em `develop`.
