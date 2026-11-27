@@ -9,13 +9,23 @@ import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
+import {
   Dialog,
   DialogClose,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
@@ -49,10 +59,15 @@ function DadosDoCarro({ atendimento }: { atendimento: Atendimento }) {
     <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
       <CarFront aria-hidden="true" className="size-4 shrink-0" />
       <span>{atendimento.modelo}</span>
-      <span aria-hidden="true">·</span>
-      <span className="numeros font-semibold text-foreground">{atendimento.placa}</span>
-      <span aria-hidden="true">·</span>
-      <span>{atendimento.servico_nome}</span>
+      {/* Cada "·" fica preso ao item seguinte: quando a linha quebra, ele não sobra no fim. */}
+      <span className="whitespace-nowrap">
+        <span aria-hidden="true">· </span>
+        <span className="numeros font-semibold text-foreground">{atendimento.placa}</span>
+      </span>
+      <span className="whitespace-nowrap">
+        <span aria-hidden="true">· </span>
+        {atendimento.servico_nome}
+      </span>
     </p>
   )
 }
@@ -64,7 +79,7 @@ function Item({ inicio, children, acoes }: { inicio: ReactNode; children: ReactN
         <div className="w-16 shrink-0 text-center">{inicio}</div>
         <div className="min-w-0 flex-1 space-y-1">{children}</div>
       </div>
-      {acoes && <div className="flex flex-col gap-2 sm:flex-row sm:items-center">{acoes}</div>}
+      {acoes && <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-2">{acoes}</div>}
     </li>
   )
 }
@@ -73,52 +88,69 @@ function ConfirmarNaoCompareceu({
   atendimento,
   aoConfirmar,
   enviando,
+  descritor,
 }: {
   atendimento: Atendimento
   aoConfirmar: (fechar: () => void) => void
   enviando: boolean
+  descritor: string
 }) {
   const [aberto, setAberto] = useState(false)
   return (
-    <Dialog open={aberto} onOpenChange={setAberto}>
-      <Button variant="ghost" onClick={() => setAberto(true)}>
-        <UserX aria-hidden="true" className="size-5" />
-        Não compareceu
-      </Button>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="text-xl leading-snug font-bold">
+    <AlertDialog open={aberto} onOpenChange={setAberto}>
+      <AlertDialogTrigger asChild>
+        <Button variant="ghost" className="text-muted-foreground" aria-describedby={descritor}>
+          <UserX aria-hidden="true" className="size-5" />
+          Não compareceu
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className="data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-md">
+        <AlertDialogHeader className="place-items-start text-left">
+          <AlertDialogTitle className="text-xl leading-snug font-bold">
             {atendimento.nome_cliente} não compareceu?
-          </DialogTitle>
-          <DialogDescription className="text-base">
-            O horário das {atendimento.horario_agendado} fica livre para outra pessoa. Isso não pode ser desfeito.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="outline" size="lg">
-              Voltar
-            </Button>
-          </DialogClose>
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-base">
+            {atendimento.modelo}, placa <span className="numeros font-semibold text-foreground">{atendimento.placa}</span>
+            , marcado para as {atendimento.horario_agendado}. O horário fica livre para outra pessoa e isso não pode
+            ser desfeito.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter className="flex-col">
+          <AlertDialogCancel size="lg">Voltar</AlertDialogCancel>
           <Button
+            variant="destructive"
             size="lg"
-            className="bg-destructive text-white hover:bg-destructive/90"
             aria-disabled={enviando || undefined}
             aria-busy={enviando || undefined}
             onClick={() => aoConfirmar(() => setAberto(false))}
           >
             {enviando ? 'Salvando…' : 'Marcar não compareceu'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 
+/**
+ * Foca o próximo "Chegou" da lista (ou a própria lista): o botão tocado some depois da ação.
+ * O do atendimento que acabou de mudar fica de fora, mesmo que a lista ainda não tenha atualizado.
+ */
+function focarProximaAcao(lista: HTMLElement | null, feito: number) {
+  requestAnimationFrame(() => {
+    const proximo = lista?.querySelector<HTMLElement>(`[data-acao="chegou"]:not([data-atendimento="${feito}"])`)
+    ;(proximo ?? lista)?.focus()
+  })
+}
+
 function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
+  const id = useId()
   const mudar = useMudarStatus()
+  const lista = useRef<HTMLUListElement>(null)
   const [emAndamento, setEmAndamento] = useState<number | null>(null)
   const agendados = itens.filter((a) => a.origem === 'app' && a.horario_agendado)
+  // "Não compareceu" só a partir do horário marcado (a API recusa antes): ninguém está atrasado ainda.
+  const agora = horaEmRecife(new Date())
 
   function acao(atendimento: Atendimento, status: 'aguardando' | 'nao_compareceu', depois?: () => void) {
     if (mudar.isPending) return
@@ -138,7 +170,10 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
           toast.error(mensagemAmigavel(erro))
           depois?.()
         },
-        onSettled: () => setEmAndamento(null),
+        onSettled: () => {
+          setEmAndamento(null)
+          focarProximaAcao(lista.current, atendimento.id)
+        },
       },
     )
   }
@@ -148,9 +183,11 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
   }
 
   return (
-    <ul className="space-y-3" aria-label="Agenda do dia">
+    <ul ref={lista} tabIndex={-1} className="space-y-3 focus:outline-none" aria-label="Agenda do dia">
       {agendados.map((a) => {
         const enviando = emAndamento === a.id
+        // Os botões repetem em toda linha: o nome e a hora dizem de quem é cada um.
+        const descritor = `${id}-${a.id}`
         return (
           <Item
             key={a.id}
@@ -161,6 +198,9 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
                   <Button
                     size="lg"
                     className="sm:min-w-36"
+                    data-acao="chegou"
+                    data-atendimento={a.id}
+                    aria-describedby={descritor}
                     aria-disabled={enviando || undefined}
                     aria-busy={enviando || undefined}
                     onClick={() => acao(a, 'aguardando')}
@@ -168,17 +208,23 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
                     <Check aria-hidden="true" className="size-5" />
                     {enviando ? 'Salvando…' : 'Chegou'}
                   </Button>
-                  <ConfirmarNaoCompareceu
-                    atendimento={a}
-                    enviando={enviando}
-                    aoConfirmar={(fechar) => acao(a, 'nao_compareceu', fechar)}
-                  />
+                  {a.horario_agendado !== null && agora >= a.horario_agendado && (
+                    <ConfirmarNaoCompareceu
+                      atendimento={a}
+                      enviando={enviando}
+                      descritor={descritor}
+                      aoConfirmar={(fechar) => acao(a, 'nao_compareceu', fechar)}
+                    />
+                  )}
                 </>
               ) : undefined
             }
           >
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-lg font-semibold">{a.nome_cliente}</p>
+              <p id={descritor} className="text-lg font-semibold">
+                {a.nome_cliente}
+                <span className="sr-only">, {a.horario_agendado}</span>
+              </p>
               <SeloDeStatus status={a.status} />
             </div>
             <DadosDoCarro atendimento={a} />
@@ -366,6 +412,7 @@ function FormBalcao({ aoTerminar }: { aoTerminar: (nome: string) => void }) {
         <CartoesDeServico
           id={`${id}-servico`}
           compacto
+          mostrarPreco={false}
           servicos={servicos.data}
           valor={servico}
           aoMudar={(v) => {
@@ -407,6 +454,11 @@ function FormBalcao({ aoTerminar }: { aoTerminar: (nome: string) => void }) {
           textoEnviando="Salvando…"
           aoPressionar={() => (pressionouEnviar.current = true)}
         />
+        <DialogClose asChild>
+          <Button type="button" variant="ghost" size="lg" className="w-full">
+            Cancelar
+          </Button>
+        </DialogClose>
       </div>
     </form>
   )
@@ -416,10 +468,12 @@ function ClienteNoBalcao({ aoCadastrar }: { aoCadastrar: () => void }) {
   const [aberto, setAberto] = useState(false)
   return (
     <Dialog open={aberto} onOpenChange={setAberto}>
-      <Button variant="outline" size="lg" onClick={() => setAberto(true)}>
-        <Plus aria-hidden="true" className="size-5" />
-        Cliente no balcão
-      </Button>
+      <DialogTrigger asChild>
+        <Button variant="outline" size="lg">
+          <Plus aria-hidden="true" className="size-5" />
+          Cliente no balcão
+        </Button>
+      </DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:max-w-lg sm:p-6">
         <DialogHeader className="pr-10">
           <DialogTitle className="text-xl leading-snug font-bold">Cliente no balcão</DialogTitle>
@@ -491,11 +545,21 @@ export function Operador() {
         <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
           <TabsTrigger value="agenda">
             Agenda do dia
-            {doDia.data && <Badge variant="secondary" className="numeros">{naAgenda}</Badge>}
+            {doDia.data && (
+              <Badge variant="outline" className="numeros bg-card">
+                {naAgenda}
+                <span className="sr-only"> para chegar</span>
+              </Badge>
+            )}
           </TabsTrigger>
           <TabsTrigger value="fila">
             Fila
-            {doDia.data && <Badge variant="secondary" className="numeros">{naFila}</Badge>}
+            {doDia.data && (
+              <Badge variant="outline" className="numeros bg-card">
+                {naFila}
+                <span className="sr-only"> na fila</span>
+              </Badge>
+            )}
           </TabsTrigger>
           <TabsTrigger value="lavagem">Em lavagem</TabsTrigger>
           <TabsTrigger value="prontos">Prontos</TabsTrigger>

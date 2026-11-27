@@ -1,4 +1,4 @@
-import { CircleAlert } from 'lucide-react'
+import { CircleAlert, CircleCheck } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
@@ -72,6 +72,11 @@ export function GrupoDeOpcoes({
               onChange={() => aoMudar(opcao.valor)}
               aria-describedby={erro ? idErro : undefined}
               className="peer sr-only"
+            />
+            {/* O escolhido não depende só da cor: ganha um check no canto. */}
+            <CircleCheck
+              aria-hidden="true"
+              className="absolute top-1 right-1 hidden size-4 fill-primary text-primary-foreground peer-checked:block"
             />
             {opcao.conteudo}
           </label>

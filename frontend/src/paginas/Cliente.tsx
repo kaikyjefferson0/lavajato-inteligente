@@ -1,5 +1,5 @@
 import { CalendarClock, CarFront, Droplets, Hourglass, X } from 'lucide-react'
-import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { CartoesDeServico, EscolhaDeData, EscolhaDeHorario, SeloDeStatus } from '@/components/agenda/Escolhas'
@@ -9,14 +9,15 @@ import { Campo } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import {
   diaPorExtenso,
   ehErroDeHorario,
@@ -48,6 +49,10 @@ function focarTitulo() {
     titulo.tabIndex = -1
     titulo.focus()
   })
+}
+
+function maiuscula(texto: string): string {
+  return texto.charAt(0).toUpperCase() + texto.slice(1)
 }
 
 function Titulo({ texto, apoio }: { texto: string; apoio?: string }) {
@@ -134,7 +139,9 @@ function Agendar({ ultimo }: { ultimo: Atendimento | undefined }) {
       return
     }
     if (servico === null || data === null || horario === null) return
-    agendar.mutate(
+    // mutateAsync (e não os callbacks do mutate): ao dar certo, a lista atualiza e este formulário
+    // desmonta antes dos callbacks do mutate rodarem; a promessa resolve mesmo assim.
+    agendar.mutateAsync(
       {
         servico_id: servico,
         data,
@@ -142,13 +149,12 @@ function Agendar({ ultimo }: { ultimo: Atendimento | undefined }) {
         placa,
         modelo: modelo.trim(),
         avisar_whatsapp: !jaConsentiu && avisar,
-      },
-      {
-        onSuccess: (criado) => {
+      }).then(
+        (criado) => {
           toast(`Lavagem agendada para ${diaPorExtenso(criado.data_agendada, hoje)} às ${criado.horario_agendado}`)
           focarTitulo()
         },
-        onError: (erro) => {
+        (erro: unknown) => {
           if (ehErroDeHorario(erro)) {
             setHorario(null)
             return
@@ -159,8 +165,7 @@ function Agendar({ ultimo }: { ultimo: Atendimento | undefined }) {
             focarPrimeiroErro(id, ['placa', 'modelo'] as const, doServidor)
           }
         },
-      },
-    )
+      )
   }
 
   if (servicos.isPending || config.isPending) {
@@ -192,6 +197,7 @@ function Agendar({ ultimo }: { ultimo: Atendimento | undefined }) {
     agendar.isError && Object.keys(errosDeCampo(agendar.error)).length === 0
       ? mensagemAmigavel(agendar.error)
       : null
+  const escolhido = servicos.data.find((s) => s.id === servico)
 
   return (
     <form noValidate onSubmit={enviar} className="space-y-8">
@@ -293,6 +299,19 @@ function Agendar({ ultimo }: { ultimo: Atendimento | undefined }) {
       />
 
       <div className="space-y-3">
+        {/* Resumo logo acima do botão: o tipo escolhido lá em cima não precisa ser lembrado. */}
+        <p aria-live="polite" className="rounded-lg bg-muted px-3 py-2.5 empty:hidden">
+          {escolhido && data && horario && (
+            <>
+              {/* Cada parte inteira numa linha: o "·" nunca sobra no fim quando quebra. */}
+              <span className="font-semibold">{escolhido.nome}</span>{' '}
+              <span className="whitespace-nowrap">
+                · {maiuscula(diaPorExtenso(data, hoje))} às <span className="numeros">{horario}</span>
+              </span>{' '}
+              <span className="numeros whitespace-nowrap">· {formatarPreco(escolhido.preco_centavos)}</span>
+            </>
+          )}
+        </p>
         <ErroDoEnvio mensagem={erroGeral} />
         <BotaoEnviar
           enviando={agendar.isPending}
@@ -316,6 +335,12 @@ function Remarcar({ atendimento, aoTerminar }: { atendimento: Atendimento; aoTer
   const [horario, setHorario] = useState<string | null>(null)
   const [erro, setErro] = useState<string | null>(null)
   const data = dataEscolhida ?? (dias.includes(atendimento.data_agendada) ? atendimento.data_agendada : dias[0]) ?? null
+  const titulo = useRef<HTMLHeadingElement>(null)
+
+  // Ao abrir, o foco vai para o título da escolha (o botão "Remarcar" some da tela).
+  useEffect(() => {
+    if (!config.isPending) titulo.current?.focus()
+  }, [config.isPending])
 
   function enviar(evento: FormEvent) {
     evento.preventDefault()
@@ -346,9 +371,13 @@ function Remarcar({ atendimento, aoTerminar }: { atendimento: Atendimento; aoTer
 
   return (
     <form noValidate onSubmit={enviar} aria-labelledby={`${id}-titulo`} className="space-y-6 border-t pt-6">
-      <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
+      <h3 id={`${id}-titulo`} ref={titulo} tabIndex={-1} className="text-xl font-bold tracking-tight focus:outline-none">
         Escolha a nova data
-      </h2>
+      </h3>
+      <p className="-mt-4 text-muted-foreground">
+        Seu horário atual: {diaPorExtenso(atendimento.data_agendada, hoje)} às{' '}
+        <span className="numeros">{atendimento.horario_agendado}</span>.
+      </p>
       <EscolhaDeData
         id={`${id}-data`}
         dias={dias}
@@ -363,6 +392,7 @@ function Remarcar({ atendimento, aoTerminar }: { atendimento: Atendimento; aoTer
         id={`${id}-horario`}
         data={data}
         valor={horario}
+        atual={{ data: atendimento.data_agendada, horario: atendimento.horario_agendado }}
         aoMudar={(h) => {
           setHorario(h)
           setErro(null)
@@ -393,56 +423,57 @@ function CancelarAgendamento({ atendimento, quando }: { atendimento: Atendimento
 
   function confirmar() {
     if (cancelar.isPending) return
-    cancelar.mutate(
-      { id: atendimento.id, status: 'cancelado', statusAtual: atendimento.status },
-      {
-        onSuccess: () => {
+    // Ao cancelar, o cartão some (a lista atualiza) antes dos callbacks do mutate: usa a promessa.
+    cancelar
+      .mutateAsync({ id: atendimento.id, status: 'cancelado', statusAtual: atendimento.status })
+      .then(
+        () => {
           setAberto(false)
           toast('Agendamento cancelado')
           focarTitulo()
         },
-      },
-    )
+        () => {}, // o erro aparece no próprio diálogo (cancelar.isError)
+      )
   }
 
   return (
-    <Dialog
+    <AlertDialog
       open={aberto}
       onOpenChange={(valor) => {
         setAberto(valor)
         if (!valor) cancelar.reset()
       }}
     >
-      <Button variant="ghost" size="lg" className="text-destructive hover:bg-destructive-soft hover:text-destructive" onClick={() => setAberto(true)}>
-        <X aria-hidden="true" className="size-5" />
-        Cancelar agendamento
-      </Button>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle className="text-xl leading-snug font-bold">Cancelar o agendamento?</DialogTitle>
-          <DialogDescription className="text-base">
+      <AlertDialogTrigger asChild>
+        <Button variant="ghost" size="lg" className="text-destructive hover:bg-destructive-soft hover:text-destructive">
+          <X aria-hidden="true" className="size-5" />
+          Cancelar agendamento
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className="data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-md">
+        <AlertDialogHeader className="place-items-start text-left">
+          <AlertDialogTitle className="text-xl leading-snug font-bold">Cancelar o agendamento?</AlertDialogTitle>
+          <AlertDialogDescription className="text-base">
             A lavagem de {quando} será cancelada e o horário fica livre para outra pessoa.
-          </DialogDescription>
-        </DialogHeader>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
         <ErroDoEnvio mensagem={cancelar.isError ? mensagemAmigavel(cancelar.error) : null} />
-        <DialogFooter>
-          <DialogClose asChild>
-            <Button variant="outline" size="lg">
-              Voltar
-            </Button>
-          </DialogClose>
+        {/* "Voltar" recebe o foco ao abrir e vem primeiro no celular: o caminho fácil não é o destrutivo. */}
+        <AlertDialogFooter className="flex-col">
+          <AlertDialogCancel size="lg">Voltar</AlertDialogCancel>
           <Button
+            variant="destructive"
             size="lg"
-            className="bg-destructive text-white hover:bg-destructive/90 aria-disabled:cursor-wait"
+            className="aria-disabled:cursor-wait"
             onClick={confirmar}
             aria-disabled={cancelar.isPending || undefined}
             aria-busy={cancelar.isPending || undefined}
           >
             {cancelar.isPending ? 'Cancelando…' : 'Sim, cancelar'}
           </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 
@@ -455,9 +486,26 @@ function Linha({ rotulo, children }: { rotulo: string; children: ReactNode }) {
   )
 }
 
+/** "16:00" + 15 min → "16:15". */
+function somarMinutos(horario: string, minutos: number): string {
+  const [h = 0, m = 0] = horario.split(':').map(Number)
+  const total = h * 60 + m + minutos
+  return `${String(Math.floor(total / 60) % 24).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+}
+
 function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
   const config = useConfiguracoes()
   const [remarcando, setRemarcando] = useState(false)
+  const botaoRemarcar = useRef<HTMLButtonElement>(null)
+  const voltando = useRef(false)
+
+  // Ao sair do Remarcar (Voltar ou remarcado), o foco volta ao botão que abriu, não ao <body>.
+  useEffect(() => {
+    if (!remarcando && voltando.current) {
+      voltando.current = false
+      botaoRemarcar.current?.focus()
+    }
+  }, [remarcando])
   const hoje = hojeEmRecife()
   const quando = `${diaPorExtenso(atendimento.data_agendada, hoje)} às ${atendimento.horario_agendado}`
   const agendado = atendimento.status === 'agendado'
@@ -490,9 +538,13 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
           <CalendarClock aria-hidden="true" className="mt-1 size-7 shrink-0 text-primary" />
           <div>
             <p className="text-2xl font-bold tracking-tight first-letter:uppercase">{quando}</p>
-            {config.data && (
+            {config.data && atendimento.horario_agendado && (
               <p className="mt-1 text-muted-foreground">
-                Chegue no horário. Depois de {config.data.tolerancia_min} minutos de atraso, o horário é liberado.
+                Chegue até{' '}
+                <span className="numeros font-semibold text-foreground">
+                  {somarMinutos(atendimento.horario_agendado, config.data.tolerancia_min)}
+                </span>
+                . Depois disso, o horário fica livre para outra pessoa.
               </p>
             )}
           </div>
@@ -522,11 +574,17 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
       {agendado &&
         (remarcando ? (
           <div className="mt-6">
-            <Remarcar atendimento={atendimento} aoTerminar={() => setRemarcando(false)} />
+            <Remarcar
+              atendimento={atendimento}
+              aoTerminar={() => {
+                voltando.current = true
+                setRemarcando(false)
+              }}
+            />
           </div>
         ) : (
           <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-            <Button variant="outline" size="lg" onClick={() => setRemarcando(true)}>
+            <Button ref={botaoRemarcar} variant="outline" size="lg" onClick={() => setRemarcando(true)}>
               <CalendarClock aria-hidden="true" className="size-5" />
               Remarcar
             </Button>

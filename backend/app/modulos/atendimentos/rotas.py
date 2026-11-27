@@ -4,7 +4,7 @@ Uma URL responde de acordo com o papel (A6): o cliente agenda e vê só os seus;
 cadastram o balcão e operam a agenda do dia. Toda escrita grava o evento na mesma transação.
 """
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Query, status
@@ -348,7 +348,7 @@ _MENSAGEM_INVALIDA: dict[str, str] = {
     responses={
         403: {"description": "O papel não faz essa ação"},
         404: {"description": "Não existe ou não é seu"},
-        409: {"description": "transicao_invalida, status_mudou ou fora_do_dia"},
+        409: {"description": "transicao_invalida, status_mudou, fora_do_dia ou antes_do_horario"},
     },
 )
 def mudar_status(
@@ -380,6 +380,14 @@ def mudar_status(
     hoje = hoje_local(agora, settings.fuso).isoformat()
     if dados.status in ("aguardando", "nao_compareceu") and atual["data_agendada"] != hoje:
         raise ErroApp(409, "fora_do_dia", "Isso só pode ser feito no dia agendado")
+    if (
+        dados.status == "nao_compareceu"
+        and atual["agendado_para"] is not None
+        and agora < datetime.fromisoformat(atual["agendado_para"])
+    ):
+        # P5 deixa marcar antes de acabar a tolerância, mas não antes do horário: o cliente
+        # ainda nem está atrasado, e a ação não tem volta.
+        raise ErroApp(409, "antes_do_horario", "Só dá para marcar depois do horário agendado")
     if dados.status == "aguardando":
         extras["chegada_em"] = iso(agora)
         extras["cliente_novo"] = int(

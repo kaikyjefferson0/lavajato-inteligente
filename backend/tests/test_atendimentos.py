@@ -611,17 +611,33 @@ def test_cliente_novo_no_balcao_e_pela_placa(
 
 
 def test_nao_compareceu_manual(
-    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio, consultar: Consultar
 ) -> None:
     criado = agendar(como(cliente, "ana"), data="2027-03-10", horario="10:00")
+    relogio.ir_para("2027-03-10 10:05")  # P5: antes de acabar a tolerância de 15 min
 
     resposta = status(como(cliente, "operador"), criado["id"], "nao_compareceu")
 
     assert resposta.status_code == 200
-    assert resposta.json()["nao_compareceu_em"] == "2027-03-10T12:00:00+00:00"
+    assert resposta.json()["nao_compareceu_em"] == "2027-03-10T13:05:00+00:00"
     ultimo = eventos(consultar, criado["id"])[-1]
     assert ultimo["usuario_id"] == pessoas["operador"]
     assert json.loads(ultimo["detalhe"]) == {"motivo": "manual"}
+
+
+def test_nao_compareceu_manual_nao_vale_antes_do_horario(
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio
+) -> None:
+    criado = agendar(como(cliente, "ana"), data="2027-03-10", horario="10:00")
+    op = como(cliente, "operador")
+
+    relogio.ir_para("2027-03-10 09:59")
+    antes = status(op, criado["id"], "nao_compareceu")
+    relogio.ir_para("2027-03-10 10:00")
+    na_hora = status(op, criado["id"], "nao_compareceu")
+
+    assert (antes.status_code, erro(antes)) == (409, "antes_do_horario")
+    assert na_hora.status_code == 200
 
 
 def test_nao_compareceu_manual_so_no_dia(cliente: TestClient, pessoas: dict[str, int]) -> None:

@@ -85,6 +85,10 @@ describe('Agendar lavagem', () => {
     await usuario.click(radio(/Lavagem simples/))
     await usuario.click(radio('Amanhã'))
     await usuario.click(await screen.findByRole('radio', { name: /^11:00/ }))
+    // O resumo junta as escolhas logo acima do botão.
+    expect(screen.getByText('Lavagem simples', { selector: 'p > span' }).parentElement).toHaveTextContent(
+      'Lavagem simples · Amanhã, 11/03 às 11:00 · R$ 30,00',
+    )
     await usuario.type(screen.getByLabelText('Placa'), 'abc-1d23')
     await usuario.type(screen.getByLabelText('Modelo'), 'Onix prata')
     await usuario.click(screen.getByRole('button', { name: 'Confirmar agendamento' }))
@@ -92,6 +96,9 @@ describe('Agendar lavagem', () => {
     expect(await screen.findByRole('heading', { name: 'Minha lavagem' })).toBeInTheDocument()
     expect(screen.getByText('Agendado')).toBeInTheDocument()
     expect(screen.getByText('amanhã, 11/03 às 11:00')).toBeInTheDocument()
+    // O formulário desmonta ao virar o cartão: o aviso e o foco ainda precisam acontecer.
+    expect(await screen.findByText('Lavagem agendada para amanhã, 11/03 às 11:00')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Minha lavagem', level: 1 })).toHaveFocus())
     expect(enviados('POST', '/atendimentos')).toEqual([
       { servico_id: 1, data: AMANHA, horario: '11:00', placa: 'ABC1D23', modelo: 'Onix prata', avisar_whatsapp: false },
     ])
@@ -177,6 +184,14 @@ describe('Agendar lavagem', () => {
 })
 
 describe('Pedido ativo', () => {
+  it('diz até que horas dá para chegar (horário + tolerância)', async () => {
+    servidorFalso({ atendimentos: [atendimentoFalso({ horario_agendado: '16:00' })] })
+    renderizarEm('/cliente')
+
+    expect(await screen.findByText('16:15')).toBeInTheDocument()
+    expect(screen.getByText(/Chegue até/)).toHaveTextContent('Chegue até 16:15. Depois disso, o horário fica livre para outra pessoa.')
+  })
+
   it('mostra o status, a data, o serviço e a placa, com Remarcar e Cancelar', async () => {
     servidorFalso({ atendimentos: [atendimentoFalso({ placa: 'ABC1D23', modelo: 'Gol' })] })
     renderizarEm('/cliente')
@@ -196,11 +211,14 @@ describe('Pedido ativo', () => {
     renderizarEm('/cliente')
 
     await usuario.click(await screen.findByRole('button', { name: 'Cancelar agendamento' }))
-    const dialogo = screen.getByRole('dialog', { name: 'Cancelar o agendamento?' })
+    const dialogo = screen.getByRole('alertdialog', { name: 'Cancelar o agendamento?' })
     expect(dialogo).toHaveAccessibleDescription(/amanhã, 11\/03 às 10:00/)
-    // "Voltar" fecha sem cancelar.
-    await usuario.click(within(dialogo).getByRole('button', { name: 'Voltar' }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // "Voltar" já vem com o foco e fecha sem cancelar; o foco volta ao botão que abriu.
+    const voltar = within(dialogo).getByRole('button', { name: 'Voltar' })
+    expect(voltar).toHaveFocus()
+    await usuario.click(voltar)
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancelar agendamento' })).toHaveFocus())
     expect(enviados('PATCH', '/atendimentos/7/status')).toEqual([])
 
     await usuario.click(screen.getByRole('button', { name: 'Cancelar agendamento' }))
@@ -209,6 +227,7 @@ describe('Pedido ativo', () => {
     expect(await screen.findByRole('heading', { name: 'Agendar lavagem' })).toBeInTheDocument()
     expect(enviados('PATCH', '/atendimentos/7/status')).toEqual([{ status: 'cancelado', status_atual: 'agendado' }])
     expect(await screen.findByText('Agendamento cancelado')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Agendar lavagem', level: 1 })).toHaveFocus())
   })
 
   it('remarca reaproveitando a escolha de data e horário', async () => {
@@ -217,8 +236,10 @@ describe('Pedido ativo', () => {
     renderizarEm('/cliente')
 
     await usuario.click(await screen.findByRole('button', { name: 'Remarcar' }))
-    // Já vem no dia marcado.
+    // Já vem no dia marcado, com o foco no título e o horário atual identificado.
+    expect(screen.getByRole('heading', { name: 'Escolha a nova data', level: 3 })).toHaveFocus()
     expect(radio('Amanhã')).toBeChecked()
+    expect(await screen.findByRole('radio', { name: '10:00 Seu horário' })).toBeDisabled()
     await usuario.click(radio('sex 12/03'))
     await usuario.click(await screen.findByRole('radio', { name: /^15:30/ }))
     await usuario.click(screen.getByRole('button', { name: 'Confirmar nova data' }))
@@ -226,6 +247,7 @@ describe('Pedido ativo', () => {
     expect(await screen.findByText('sexta-feira, 12/03 às 15:30')).toBeInTheDocument()
     expect(enviados('PATCH', '/atendimentos/8')).toEqual([{ data: '2027-03-12', horario: '15:30' }])
     expect(screen.queryByRole('button', { name: 'Confirmar nova data' })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remarcar' })).toHaveFocus())
   })
 
   it('depois do check-in mostra só "Você está na fila", sem remarcar nem cancelar', async () => {

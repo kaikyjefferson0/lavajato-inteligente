@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderizarEm, usuarioFalso } from '@/test/renderizar'
@@ -32,7 +32,7 @@ describe('Agenda do dia', () => {
     const [ana, bia] = within(lista).getAllByRole('listitem')
     expect(ana).toHaveTextContent('10:00')
     expect(ana).toHaveTextContent('Ana Souza')
-    expect(ana).toHaveTextContent('Gol·ABC1D23·Lavagem simples')
+    expect(ana).toHaveTextContent('Gol· ABC1D23· Lavagem simples')
     expect(within(ana!).getByText('Agendado')).toBeInTheDocument()
     expect(within(ana!).getByRole('button', { name: 'Chegou' })).toBeInTheDocument()
     // Cancelado só mostra o selo, sem ações.
@@ -48,6 +48,8 @@ describe('Agenda do dia', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
 
     expect(await screen.findByText('Ana Souza entrou na fila')).toBeInTheDocument()
+    // O botão tocado some; o foco vai para a lista, não para o <body>.
+    await waitFor(() => expect(lista).toHaveFocus())
     expect(enviados('PATCH', '/atendimentos/5/status')).toEqual([{ status: 'aguardando', status_atual: 'agendado' }])
     expect(await within(lista).findByText('Na fila')).toBeInTheDocument()
     expect(within(lista).queryByRole('button', { name: 'Chegou' })).not.toBeInTheDocument()
@@ -60,13 +62,56 @@ describe('Agenda do dia', () => {
     expect(within(fila).getByText('09:00')).toBeInTheDocument()
   })
 
-  it('"Não compareceu" pede confirmação num Dialog', async () => {
-    const { enviados } = servidorFalso({ usuario: operador, atendimentos: [agendadoHoje({ id: 6, nome_cliente: 'Ana Souza' })] })
+  it('depois do "Chegou", o foco vai para o "Chegou" do próximo cliente', async () => {
+    servidorFalso({
+      usuario: operador,
+      atendimentos: [
+        agendadoHoje({ id: 11, nome_cliente: 'Ana Souza', placa: 'AAA1111' }),
+        agendadoHoje({ id: 12, nome_cliente: 'Bia Lima', placa: 'BBB2222', horario_agendado: '10:30' }),
+      ],
+    })
+    const usuario = userEvent.setup()
+    const lista = await abrir()
+
+    await usuario.click(within(lista).getAllByRole('button', { name: 'Chegou' })[0]!)
+
+    await screen.findByText('Ana Souza entrou na fila')
+    await waitFor(() => expect(within(lista).getByRole('button', { name: 'Chegou' })).toHaveFocus())
+    expect(document.activeElement).toHaveAccessibleDescription('Bia Lima, 10:30')
+  })
+
+  it('"Não compareceu" só aparece a partir do horário marcado', async () => {
+    servidorFalso({
+      usuario: operador,
+      atendimentos: [
+        agendadoHoje({ nome_cliente: 'Já passou', horario_agendado: '08:30', placa: 'AAA1111' }),
+        agendadoHoje({ nome_cliente: 'Agora', horario_agendado: '09:00', placa: 'BBB2222' }),
+        agendadoHoje({ nome_cliente: 'Mais tarde', horario_agendado: '10:00', placa: 'CCC3333' }),
+      ],
+    })
+    const lista = await abrir()
+
+    const [passou, agora, depois] = within(lista).getAllByRole('listitem')
+    expect(within(passou!).getByRole('button', { name: 'Não compareceu' })).toBeInTheDocument()
+    expect(within(agora!).getByRole('button', { name: 'Não compareceu' })).toBeInTheDocument()
+    expect(within(depois!).queryByRole('button', { name: 'Não compareceu' })).not.toBeInTheDocument()
+    // Cada botão diz de quem é: o nome e a hora entram na descrição.
+    expect(within(depois!).getByRole('button', { name: 'Chegou' })).toHaveAccessibleDescription('Mais tarde, 10:00')
+  })
+
+  it('"Não compareceu" pede confirmação num AlertDialog com a placa', async () => {
+    const { enviados } = servidorFalso({
+      usuario: operador,
+      atendimentos: [agendadoHoje({ id: 6, nome_cliente: 'Ana Souza', horario_agendado: '08:30' })],
+    })
     const usuario = userEvent.setup()
     const lista = await abrir()
 
     await usuario.click(within(lista).getByRole('button', { name: 'Não compareceu' }))
-    const dialogo = screen.getByRole('dialog', { name: 'Ana Souza não compareceu?' })
+    const dialogo = screen.getByRole('alertdialog', { name: 'Ana Souza não compareceu?' })
+    expect(dialogo).toHaveAccessibleDescription(/placa ABC1D23/)
+    // O foco começa em "Voltar", não na ação destrutiva.
+    expect(within(dialogo).getByRole('button', { name: 'Voltar' })).toHaveFocus()
     await usuario.click(within(dialogo).getByRole('button', { name: 'Voltar' }))
     expect(enviados('PATCH', '/atendimentos/6/status')).toEqual([])
 
@@ -74,7 +119,7 @@ describe('Agenda do dia', () => {
     await usuario.click(screen.getByRole('button', { name: 'Marcar não compareceu' }))
 
     expect(await within(lista).findByText('Não compareceu')).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(enviados('PATCH', '/atendimentos/6/status')).toEqual([{ status: 'nao_compareceu', status_atual: 'agendado' }])
   })
 
@@ -104,6 +149,19 @@ describe('Agenda do dia', () => {
 })
 
 describe('Cliente no balcão', () => {
+  it('"Cancelar" fecha o Dialog e devolve o foco ao botão que abriu', async () => {
+    servidorFalso({ usuario: operador })
+    const usuario = userEvent.setup()
+    renderizarEm('/operador')
+
+    const abrirBalcao = await screen.findByRole('button', { name: 'Cliente no balcão' })
+    await usuario.click(abrirBalcao)
+    await usuario.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancelar' }))
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(abrirBalcao).toHaveFocus())
+  })
+
   it('abre o Dialog, valida, cadastra sem consentimento por padrão e mostra na Fila', async () => {
     const { enviados } = servidorFalso({ usuario: operador })
     const usuario = userEvent.setup()
@@ -111,6 +169,8 @@ describe('Cliente no balcão', () => {
 
     await usuario.click(await screen.findByRole('button', { name: 'Cliente no balcão' }))
     const dialogo = screen.getByRole('dialog', { name: 'Cliente no balcão' })
+    // D16: o operador não vê o preço ao escolher a lavagem.
+    expect(within(dialogo).queryByText(/R\$/)).not.toBeInTheDocument()
     const caixa = within(dialogo).getByRole('checkbox', { name: 'Cliente autorizou receber avisos pelo WhatsApp' })
     expect(caixa).not.toBeChecked()
 

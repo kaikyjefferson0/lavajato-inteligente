@@ -38,6 +38,7 @@ export function CartoesDeServico({
   aoMudar,
   erro,
   compacto = false,
+  mostrarPreco = true,
 }: {
   id: string
   servicos: Servico[]
@@ -46,6 +47,8 @@ export function CartoesDeServico({
   erro?: string | null
   /** No Dialog do balcão: uma coluna, sem a descrição. */
   compacto?: boolean
+  /** D16: o operador só vê o valor na entrega. */
+  mostrarPreco?: boolean
 }) {
   return (
     <GrupoDeOpcoes
@@ -60,15 +63,17 @@ export function CartoesDeServico({
       opcoes={servicos.map((s) => ({
         valor: String(s.id),
         conteudo: (
-          <span className={cn('flex w-full gap-1', compacto ? 'items-center justify-between gap-3' : 'flex-col')}>
+          <span className={cn('flex w-full gap-1', compacto ? 'items-center justify-between gap-3 pr-5' : 'h-full flex-col')}>
             <span className={cn('font-semibold', !compacto && 'text-lg')}>{s.nome}</span>{' '}
             {!compacto && s.descricao && (
               <span className="text-sm text-muted-foreground">{s.descricao}</span>
             )}{' '}
-            <span className={cn('flex items-baseline gap-3', !compacto && 'mt-2')}>
-              <span className={cn('numeros font-bold', !compacto && 'text-xl')}>
-                {formatarPreco(s.preco_centavos)}
-              </span>{' '}
+            <span className={cn('flex items-baseline gap-3 whitespace-nowrap', !compacto && 'mt-auto pt-2')}>
+              {mostrarPreco && (
+                <span className={cn('numeros font-bold', !compacto && 'text-xl')}>
+                  {formatarPreco(s.preco_centavos)}
+                </span>
+              )}{' '}
               {formatarDuracao(s.duracao_min) && (
                 <span className="inline-flex items-center gap-1 text-sm text-muted-foreground">
                   <Clock aria-hidden="true" className="size-4" />
@@ -109,7 +114,7 @@ export function EscolhaDeData({
       aoMudar={aoMudar}
       erro={erro}
       className="grid-cols-3 sm:grid-cols-7"
-      classeDaOpcao="items-center justify-center text-center font-semibold"
+      classeDaOpcao="items-center justify-center px-2 text-center font-semibold whitespace-nowrap"
       opcoes={dias.map((dia) => ({ valor: dia, conteudo: rotuloDoDia(dia, hoje) }))}
     />
   )
@@ -122,12 +127,15 @@ export function EscolhaDeHorario({
   valor,
   aoMudar,
   erro,
+  atual,
 }: {
   id: string
   data: string | null
   valor: string | null
   aoMudar: (horario: string) => void
   erro?: string | null
+  /** No remarcar: o horário que a pessoa já tem, marcado como "Seu horário". */
+  atual?: { data: string; horario: string | null }
 }) {
   const grade = useGrade(data)
 
@@ -177,17 +185,21 @@ export function EscolhaDeHorario({
         erro={erro}
         className="grid-cols-3 sm:grid-cols-5 lg:grid-cols-6"
         classeDaOpcao="flex-col items-center justify-center py-2 text-center"
-        opcoes={grade.data.horarios.map((h) => ({
-          valor: h.horario,
-          desabilitada: h.vagas_livres <= 0,
-          conteudo: (
-            <>
-              <span className="numeros text-lg font-bold">{h.horario}</span>{' '}
-              {/* O espaço acima separa as duas partes no nome acessível ("10:00 2 vagas"). */}
-              <span className="text-sm">{vagasLivres(h.vagas_livres)}</span>
-            </>
-          ),
-        }))}
+        opcoes={grade.data.horarios.map((h) => {
+          const meu = atual?.data === data && atual.horario === h.horario
+          return {
+            valor: h.horario,
+            // O próprio horário não é escolha de remarcação (seria a mesma coisa).
+            desabilitada: meu || h.vagas_livres <= 0,
+            conteudo: (
+              <>
+                <span className="numeros text-lg font-bold">{h.horario}</span>{' '}
+                {/* O espaço acima separa as duas partes no nome acessível ("10:00 2 vagas"). */}
+                <span className="text-sm">{meu ? 'Seu horário' : vagasLivres(h.vagas_livres)}</span>
+              </>
+            ),
+          }
+        })}
       />
       {todosLotados && (
         <p className="text-muted-foreground">Todos os horários deste dia estão lotados. Escolha outro dia.</p>
