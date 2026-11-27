@@ -12,6 +12,15 @@ if (!('ResizeObserver' in globalThis)) {
   }
 }
 
+// O jsdom não tem pointer capture; o toast do sonner usa ao tocar nele (ex.: no botão "Desfazer").
+const prototipo: Partial<Pick<Element, 'setPointerCapture' | 'releasePointerCapture' | 'hasPointerCapture'>> =
+  Element.prototype
+if (!prototipo.setPointerCapture) {
+  prototipo.setPointerCapture = () => {}
+  prototipo.releasePointerCapture = () => {}
+  prototipo.hasPointerCapture = () => false
+}
+
 afterEach(() => {
   // O sonner guarda os toasts no módulo: sem isso, o toast de um teste aparece no seguinte.
   toast.dismiss()

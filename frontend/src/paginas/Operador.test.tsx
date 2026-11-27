@@ -47,7 +47,7 @@ describe('Agenda do dia', () => {
 
     await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
 
-    expect(await screen.findByText('Ana Souza entrou na fila')).toBeInTheDocument()
+    expect(await screen.findByText('Chegada registrada — Ana Souza')).toBeInTheDocument()
     // O botão tocado some; o foco vai para a lista, não para o <body>.
     await waitFor(() => expect(lista).toHaveFocus())
     expect(enviados('PATCH', '/atendimentos/5/status')).toEqual([{ status: 'aguardando', status_atual: 'agendado' }])
@@ -75,9 +75,44 @@ describe('Agenda do dia', () => {
 
     await usuario.click(within(lista).getAllByRole('button', { name: 'Chegou' })[0]!)
 
-    await screen.findByText('Ana Souza entrou na fila')
+    await screen.findByText('Chegada registrada — Ana Souza')
     await waitFor(() => expect(within(lista).getByRole('button', { name: 'Chegou' })).toHaveFocus())
     expect(document.activeElement).toHaveAccessibleDescription('Bia Lima, 10:30')
+  })
+
+  it('"Desfazer" no aviso da chegada chama a API e o cliente volta para a agenda', async () => {
+    const { enviados } = servidorFalso({ usuario: operador, atendimentos: [agendadoHoje({ id: 21, nome_cliente: 'Ana Souza' })] })
+    const usuario = userEvent.setup()
+    const lista = await abrir()
+
+    await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
+    await within(lista).findByText('Na fila')
+    await usuario.click(await screen.findByRole('button', { name: 'Desfazer' }))
+
+    expect(await screen.findByText('Chegada desfeita — Ana Souza voltou para a agenda')).toBeInTheDocument()
+    expect(enviados('PATCH', '/atendimentos/21/status')).toEqual([
+      { status: 'aguardando', status_atual: 'agendado' },
+      { status: 'agendado', status_atual: 'aguardando' },
+    ])
+    expect(await within(lista).findByRole('button', { name: 'Chegou' })).toBeInTheDocument()
+    expect(within(lista).getByText('Agendado')).toBeInTheDocument()
+    await usuario.click(screen.getByRole('tab', { name: /Fila/ }))
+    expect(screen.getByText('Ninguém na fila')).toBeInTheDocument()
+  })
+
+  it('se já não dá para desfazer (409), explica no aviso', async () => {
+    const { estado } = servidorFalso({ usuario: operador, atendimentos: [agendadoHoje({ id: 22, nome_cliente: 'Ana Souza' })] })
+    const usuario = userEvent.setup()
+    const lista = await abrir()
+
+    await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
+    const desfazer = await screen.findByRole('button', { name: 'Desfazer' })
+    // O check-in "ficou velho" no servidor (mais de 2 minutos).
+    estado.atendimentos[0]!.chegada_em = '2027-03-10T11:50:00+00:00'
+    await usuario.click(desfazer)
+
+    expect(await screen.findByText('Não dá mais para desfazer: já passaram 2 minutos desde a chegada')).toBeInTheDocument()
+    expect(within(lista).getByText('Na fila')).toBeInTheDocument()
   })
 
   it('"Não compareceu" só aparece a partir do horário marcado', async () => {

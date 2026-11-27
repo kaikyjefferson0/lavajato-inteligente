@@ -818,6 +818,7 @@ def test_tabela_de_transicoes_deste_pr() -> None:
         ("agendado", "aguardando"),
         ("agendado", "nao_compareceu"),
         ("aguardando", "cancelado"),
+        ("aguardando", "agendado"),
     }
     assert avaliar("agendado", "cancelado", "cliente") is Veredito.PERMITIDA
     assert avaliar("aguardando", "cancelado", "cliente") is Veredito.INVALIDA
@@ -825,3 +826,92 @@ def test_tabela_de_transicoes_deste_pr() -> None:
     assert avaliar("agendado", "aguardando", "admin") is Veredito.PERMITIDA
     assert avaliar("agendado", "concluido", "operador") is Veredito.INVALIDA
     assert avaliar("agendado", "concluido", "cliente") is Veredito.INVALIDA
+
+
+# --- Desfazer o "Chegou" (aguardando → agendado) -----------------------------------------
+
+
+def _check_in_agora(http: TestClient, relogio: Relogio) -> dict[str, Any]:
+    """Ana agendada hoje às 10:00; o operador faz o check-in às 09:50."""
+    criado = agendar(como(http, "ana"), data="2027-03-10", horario="10:00")
+    relogio.ir_para("2027-03-10 09:50")
+    resposta = status(como(http, "operador"), criado["id"], "aguardando")
+    assert resposta.status_code == 200, resposta.text
+    return resposta.json()
+
+
+def test_desfazer_check_in_dentro_do_prazo(
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio, consultar: Consultar
+) -> None:
+    na_fila = _check_in_agora(cliente, relogio)
+    relogio.ir_para("2027-03-10 09:52")  # exatamente 2 minutos: ainda vale
+
+    resposta = status(cliente, na_fila["id"], "agendado", status_atual="aguardando")
+
+    assert resposta.status_code == 200, resposta.text
+    corpo = resposta.json()
+    assert corpo["status"] == "agendado"
+    assert (corpo["chegada_em"], corpo["cliente_novo"]) == (None, None)
+    ultimo = eventos(consultar, na_fila["id"])[-1]
+    assert (ultimo["status_de"], ultimo["status_para"], ultimo["usuario_id"]) == (
+        "aguardando",
+        "agendado",
+        pessoas["operador"],
+    )
+    assert json.loads(ultimo["detalhe"]) == {"motivo": "check-in desfeito"}
+    # Volta para a agenda e pode fazer o check-in de novo.
+    assert status(cliente, na_fila["id"], "aguardando").status_code == 200
+
+
+def test_desfazer_depois_de_2_minutos_da_409(
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio
+) -> None:
+    na_fila = _check_in_agora(cliente, relogio)
+    relogio.ir_para("2027-03-10 09:52:01")  # 2 min e 1 s depois do check-in
+
+    resposta = status(cliente, na_fila["id"], "agendado")
+
+    assert resposta.status_code == 409
+    assert erro(resposta) == "desfazer_indisponivel"
+    assert "2 minutos" in resposta.json()["erro"]["mensagem"]
+
+
+def test_desfazer_depois_de_iniciar_da_409(
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio, banco_temporario: Path
+) -> None:
+    na_fila = _check_in_agora(cliente, relogio)
+    # "Iniciar próximo" entra no PR da fila; aqui é simulado direto no banco.
+    con = sqlite3.connect(banco_temporario)
+    with con:
+        con.execute(
+            "UPDATE atendimentos SET status = 'em_lavagem', iniciado_em = chegada_em WHERE id = ?",
+            (na_fila["id"],),
+        )
+    con.close()
+
+    resposta = status(cliente, na_fila["id"], "agendado")
+
+    assert resposta.status_code == 409
+    assert erro(resposta) == "desfazer_indisponivel"
+
+
+def test_desfazer_no_balcao_da_409(cliente: TestClient, pessoas: dict[str, int]) -> None:
+    op = como(cliente, "operador")
+    no_balcao = op.post(API, json=balcao()).json()
+
+    resposta = status(op, no_balcao["id"], "agendado")
+
+    assert resposta.status_code == 409
+    assert erro(resposta) == "desfazer_indisponivel"
+    assert "balcão" in resposta.json()["erro"]["mensagem"]
+
+
+def test_cliente_nao_desfaz_check_in(
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio
+) -> None:
+    na_fila = _check_in_agora(cliente, relogio)
+
+    resposta = status(como(cliente, "ana"), na_fila["id"], "agendado")
+
+    assert resposta.status_code == 403
+    assert erro(resposta) == "sem_permissao"

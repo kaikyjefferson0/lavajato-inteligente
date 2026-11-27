@@ -184,12 +184,14 @@ describe('Agendar lavagem', () => {
 })
 
 describe('Pedido ativo', () => {
-  it('diz até que horas dá para chegar (horário + tolerância)', async () => {
+  it('diz o horário de chegar e até quando vai a tolerância', async () => {
     servidorFalso({ atendimentos: [atendimentoFalso({ horario_agendado: '16:00' })] })
     renderizarEm('/cliente')
 
     expect(await screen.findByText('16:15')).toBeInTheDocument()
-    expect(screen.getByText(/Chegue até/)).toHaveTextContent('Chegue até 16:15. Depois disso, o horário fica livre para outra pessoa.')
+    expect(screen.getByText(/Chegue às/)).toHaveTextContent(
+      'Chegue às 16:00 (tolerância até 16:15). Depois disso, o horário fica livre para outra pessoa.',
+    )
   })
 
   it('mostra o status, a data, o serviço e a placa, com Remarcar e Cancelar', async () => {

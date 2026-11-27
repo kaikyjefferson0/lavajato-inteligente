@@ -27,7 +27,12 @@ from app.modulos.atendimentos.esquemas import (
     Remarcacao,
 )
 from app.modulos.atendimentos.regras import horario_texto
-from app.modulos.atendimentos.transicoes import Status, Veredito, avaliar
+from app.modulos.atendimentos.transicoes import (
+    PRAZO_DESFAZER_CHECK_IN,
+    Status,
+    Veredito,
+    avaliar,
+)
 from app.modulos.atendimentos.varredura import varrer_nao_compareceu
 from app.modulos.autenticacao.dependencias import (
     ConexaoDep,
@@ -341,14 +346,33 @@ _MENSAGEM_INVALIDA: dict[str, str] = {
 }
 
 
+def _conferir_desfazer_check_in(atual: Any, agora: datetime) -> None:
+    """`aguardando → agendado` só para corrigir um "Chegou" na linha errada (409 senão)."""
+    motivo: str | None = None
+    if atual["status"] != "aguardando" or atual["iniciado_em"] is not None:
+        motivo = "A lavagem já começou ou o cliente não está na fila"
+    elif atual["origem"] != "app":
+        motivo = "Cliente de balcão não tem agendamento para onde voltar"
+    elif (
+        atual["chegada_em"] is None
+        or agora - datetime.fromisoformat(atual["chegada_em"]) > PRAZO_DESFAZER_CHECK_IN
+    ):
+        motivo = "Já passaram 2 minutos desde a chegada"
+    if motivo is not None:
+        raise ErroApp(409, "desfazer_indisponivel", f"Não dá mais para desfazer: {motivo.lower()}")
+
+
 @router.patch(
     "/{atendimento_id}/status",
     response_model=Atendimento,
-    summary="Mudar o status (cancelar, check-in, não compareceu)",
+    summary="Mudar o status (cancelar, check-in, desfazer check-in, não compareceu)",
     responses={
         403: {"description": "O papel não faz essa ação"},
         404: {"description": "Não existe ou não é seu"},
-        409: {"description": "transicao_invalida, status_mudou, fora_do_dia ou antes_do_horario"},
+        409: {
+            "description": "transicao_invalida, status_mudou, fora_do_dia, antes_do_horario "
+            "ou desfazer_indisponivel"
+        },
     },
 )
 def mudar_status(
@@ -368,7 +392,10 @@ def mudar_status(
     veredito = avaliar(de, dados.status, usuario.papel)  # type: ignore[arg-type]
     if veredito is Veredito.SEM_PERMISSAO:
         raise ErroApp(403, "sem_permissao", "Você não tem permissão para isso")
-    if veredito is Veredito.INVALIDA:
+    if dados.status == "agendado":
+        # Desfazer o "Chegou": qualquer recusa tem o mesmo código, com o motivo na mensagem.
+        _conferir_desfazer_check_in(atual, agora)
+    elif veredito is Veredito.INVALIDA:
         raise ErroApp(
             409,
             "transicao_invalida",
@@ -400,6 +427,10 @@ def mudar_status(
         detalhe = {"motivo": "manual"}
     elif dados.status == "cancelado":
         extras["cancelado_em"] = iso(agora)
+    elif dados.status == "agendado":
+        extras["chegada_em"] = None
+        extras["cliente_novo"] = None
+        detalhe = {"motivo": "check-in desfeito"}
 
     with transacao_imediata(conexao):
         if not repositorio.mudar_status(

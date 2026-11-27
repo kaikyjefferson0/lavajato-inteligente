@@ -214,6 +214,15 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         return erro(409, 'status_mudou', 'Outra pessoa já mudou este atendimento')
       }
       const para = corpo.status as StatusAtendimento
+      if (para === 'agendado') {
+        // Desfazer o "Chegou": como a API, só agendamento do app e até 2 min depois da chegada.
+        const passou = alvo.chegada_em ? Date.now() - new Date(alvo.chegada_em).getTime() : Infinity
+        if (alvo.origem !== 'app' || alvo.status !== 'aguardando' || passou > 2 * 60_000) {
+          return erro(409, 'desfazer_indisponivel', 'Não dá mais para desfazer: já passaram 2 minutos desde a chegada')
+        }
+        Object.assign(alvo, { status: 'agendado', chegada_em: null, cliente_novo: null })
+        return respostaJson(200, alvo)
+      }
       alvo.status = para
       if (para === 'aguardando') Object.assign(alvo, { chegada_em: agora, cliente_novo: true })
       if (para === 'cancelado') alvo.cancelado_em = agora

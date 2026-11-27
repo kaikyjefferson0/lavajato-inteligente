@@ -152,6 +152,16 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
   // "Não compareceu" só a partir do horário marcado (a API recusa antes): ninguém está atrasado ainda.
   const agora = horaEmRecife(new Date())
 
+  /** aguardando → agendado. Usa a promessa: o toast pode ser tocado depois de trocar de aba. */
+  function desfazerChegada(atendimento: Atendimento) {
+    mudar
+      .mutateAsync({ id: atendimento.id, status: 'agendado', statusAtual: 'aguardando' })
+      .then(
+        () => toast(`Chegada desfeita — ${atendimento.nome_cliente} voltou para a agenda`),
+        (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+      )
+  }
+
   function acao(atendimento: Atendimento, status: 'aguardando' | 'nao_compareceu', depois?: () => void) {
     if (mudar.isPending) return
     setEmAndamento(atendimento.id)
@@ -159,11 +169,16 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
       { id: atendimento.id, status, statusAtual: atendimento.status },
       {
         onSuccess: () => {
-          toast(
-            status === 'aguardando'
-              ? `${atendimento.nome_cliente} entrou na fila`
-              : `${atendimento.nome_cliente} marcado como não compareceu`,
-          )
+          if (status === 'aguardando') {
+            // "Chegou" na linha errada é o engano mais comum do balcão: 10 s para desfazer
+            // (a API aceita até 2 min depois do check-in).
+            toast(`Chegada registrada — ${atendimento.nome_cliente}`, {
+              duration: 10_000,
+              action: { label: 'Desfazer', onClick: () => desfazerChegada(atendimento) },
+            })
+          } else {
+            toast(`${atendimento.nome_cliente} marcado como não compareceu`)
+          }
           depois?.()
         },
         onError: (erro) => {

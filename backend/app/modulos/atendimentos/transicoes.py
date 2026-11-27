@@ -1,10 +1,11 @@
 """Máquina de status do atendimento (seção 6.2): dicionário puro, lido pelas rotas e pelos testes.
 
-Neste PR entram só as transições de agendamento e check-in. `aguardando → em_lavagem` (só por
-POST /fila/proximo), `em_lavagem → concluido/cancelado` e `concluido → entregue` chegam nos PRs
-da fila e da entrega, acrescentando linhas aqui.
+Neste PR entram só as transições de agendamento, check-in e desfazer o check-in.
+`aguardando → em_lavagem` (só por POST /fila/proximo), `em_lavagem → concluido/cancelado` e
+`concluido → entregue` chegam nos PRs da fila e da entrega, acrescentando linhas aqui.
 """
 
+from datetime import timedelta
 from enum import StrEnum
 from typing import Literal
 
@@ -21,7 +22,12 @@ TRANSICOES: dict[tuple[Status, Status], frozenset[Papel]] = {
     ("agendado", "aguardando"): EQUIPE,  # check-in "Chegou", só no dia agendado
     ("agendado", "nao_compareceu"): EQUIPE,  # P5: manual; o automático é a varredura
     ("aguardando", "cancelado"): EQUIPE,
+    # Desfazer o "Chegou": só app, antes de lavar e até PRAZO_DESFAZER_CHECK_IN (rotas.py confere)
+    ("aguardando", "agendado"): EQUIPE,
 }
+
+# Janela para desfazer um check-in feito na linha errada.
+PRAZO_DESFAZER_CHECK_IN = timedelta(minutes=2)
 
 # Ocupam a vaga do horário (6.5) e, os quatro primeiros, a conta e a placa (P2).
 STATUS_QUE_OCUPAM_VAGA: tuple[Status, ...] = (

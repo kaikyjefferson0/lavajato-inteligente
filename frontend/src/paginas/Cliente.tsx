@@ -540,11 +540,12 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
             <p className="text-2xl font-bold tracking-tight first-letter:uppercase">{quando}</p>
             {config.data && atendimento.horario_agendado && (
               <p className="mt-1 text-muted-foreground">
-                Chegue até{' '}
-                <span className="numeros font-semibold text-foreground">
-                  {somarMinutos(atendimento.horario_agendado, config.data.tolerancia_min)}
-                </span>
-                . Depois disso, o horário fica livre para outra pessoa.
+                {/* O horário marcado é o combinado; a tolerância é a margem (o operador pode marcar
+                    "Não compareceu" a partir do horário, P5, e o sistema marca sozinho no fim dela). */}
+                Chegue às <span className="numeros font-semibold text-foreground">{atendimento.horario_agendado}</span>{' '}
+                (tolerância até{' '}
+                <span className="numeros">{somarMinutos(atendimento.horario_agendado, config.data.tolerancia_min)}</span>).
+                Depois disso, o horário fica livre para outra pessoa.
               </p>
             )}
           </div>
