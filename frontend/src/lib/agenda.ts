@@ -488,8 +488,12 @@ export function vagasLivres(n: number): string {
   return n === 1 ? '1 vaga' : `${n} vagas`
 }
 
-/** "cerca de 25 min", "cerca de 1 h", "cerca de 1 h 20 min": a estimativa não promete exatidão. */
-export function cercaDe(minutos: number): string {
+/**
+ * "cerca de 25 min", "cerca de 1 h", "cerca de 1 h 20 min": a estimativa não promete exatidão, então
+ * os minutos também vão em blocos de 5 (o horário já vem arredondado para cima em 5 min).
+ */
+export function cercaDe(total: number): string {
+  const minutos = Math.max(5, Math.round(total / 5) * 5)
   if (minutos < 60) return `cerca de ${minutos} min`
   const horas = Math.floor(minutos / 60)
   const resto = minutos % 60

@@ -509,9 +509,11 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
             )}
           </p>
           {previsto && (
-            <p className="inline-flex items-center gap-1.5 text-sm font-medium">
-              <Clock aria-hidden="true" className="size-4 text-muted-foreground" />
-              previsão <span className="numeros">{horaEmRecife(previsto)}</span>
+            <p className="flex items-center gap-1.5 text-sm font-medium">
+              <Clock aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <span>
+                previsão<span className="sr-only"> de término</span> <span className="numeros">{horaEmRecife(previsto)}</span>
+              </span>
             </p>
           )}
         </Item>
@@ -661,7 +663,12 @@ function EmLavagem({
                   <span className="sr-only">, {a.nome_cliente}</span>
                 </p>
                 {a.iniciado_em && (
-                  <p className="inline-flex items-center gap-1.5 font-medium text-primary">
+                  <p
+                    className={cn(
+                      'inline-flex items-center gap-1.5 font-medium',
+                      a.atrasado ? 'text-warning' : 'text-primary',
+                    )}
+                  >
                     <Timer aria-hidden="true" className="size-4" />
                     Lavando {haQuantoTempo(minutosDesde(a.iniciado_em, agora))}
                   </p>

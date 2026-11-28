@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Construction, Info, Wrench } from 'lucide-react'
+import { CircleAlert, Construction, Info, Wrench } from 'lucide-react'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -60,7 +60,10 @@ function validarTempo(texto: string, tinha: boolean): string | null {
 /** O que falta para ligar, calculado com o que está digitado (a API confere de novo). */
 function pendenciasLocais(vagas: string, servicos: Servico[], tempos: Record<number, string>): Pendencia[] {
   const lista: Pendencia[] = []
-  if (validarVagas(vagas)) lista.push({ campo: 'vagas', mensagem: 'Informe quantos carros são lavados ao mesmo tempo' })
+  if (!vagas.trim()) lista.push({ campo: 'vagas', mensagem: 'Informe quantos carros são lavados ao mesmo tempo' })
+  else if (validarVagas(vagas)) {
+    lista.push({ campo: 'vagas', mensagem: `Carros lavados ao mesmo tempo: de ${VAGAS.min} a ${VAGAS.max}` })
+  }
   for (const s of servicos) {
     if (s.ativo && numero(tempos[s.id] ?? '') === null) {
       lista.push({ campo: `servicos.${s.id}.duracao_min`, mensagem: `Informe o tempo da ${s.nome}` })
@@ -142,10 +145,16 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
   const pressionouEnviar = useRef(false)
 
   const pendencias = pendenciasLocais(vagas, servicos, tempos)
-  const bloqueado = pendencias.length > 0
+  // O bloqueio só impede LIGAR. Ligado, um erro de digitação não "desliga" o interruptor: o campo
+  // mostra o erro e o Salvar não envia (validação abaixo).
+  const bloqueado = pendencias.length > 0 && !ligada
   const idMotivo = `${id}-motivo`
   const idDicaInterruptor = `${id}-interruptor-dica`
   const original = new Map(servicos.map((s) => [s.id, s.duracao_min]))
+  const alterado =
+    vagas !== String(config.vagas) ||
+    ligada !== config.previsao_ativa ||
+    servicos.some((s) => (tempos[s.id] ?? '') !== (s.duracao_min === null ? '' : String(s.duracao_min)))
 
   function mudarTempo(servicoId: number, valor: string) {
     const limpo = valor.replace(/\D/g, '').slice(0, 3)
@@ -158,7 +167,8 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
   function aoSairDoTempo(servicoId: number) {
     if (pressionouEnviar.current) return
     const valor = tempos[servicoId] ?? ''
-    if (valor) setErrosTempo((e) => ({ ...e, [servicoId]: validarTempo(valor, original.get(servicoId) != null) }))
+    const tinha = original.get(servicoId) != null
+    if (valor || tinha) setErrosTempo((e) => ({ ...e, [servicoId]: validarTempo(valor, tinha) }))
   }
 
   function mudarInterruptor(valor: boolean) {
@@ -169,6 +179,12 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
 
   function focar(campo: 'vagas' | number) {
     document.getElementById(campo === 'vagas' ? `${id}-vagas` : `${id}-tempo-${campo}`)?.focus()
+  }
+
+  /** "vagas" ou "servicos.{id}.duracao_min" → o campo da tela. */
+  function focarPendencia(campo: string) {
+    const tipo = campo.match(/^servicos\.(\d+)\.duracao_min$/)
+    focar(tipo ? Number(tipo[1]) : 'vagas')
   }
 
   function enviar(evento: FormEvent) {
@@ -190,7 +206,7 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
       .map((s) => ({ id: s.id, duracao_min: numero(tempos[s.id] ?? '') }))
       .filter((t): t is { id: number; duracao_min: number } => t.duracao_min !== null && t.duracao_min !== original.get(t.id))
     // Com pendência, a previsão não liga (o interruptor já está bloqueado).
-    const previsao_ativa = ligada && !bloqueado
+    const previsao_ativa = ligada
 
     salvar.mutateAsync({ vagas: Number(vagas), previsao_ativa, tempos: mudados }).then(
       (salvo) => {
@@ -256,15 +272,15 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
 
       <fieldset className="space-y-3">
         <legend className="text-base font-semibold">Tempo de cada tipo de lavagem</legend>
-        <p className="text-sm text-muted-foreground">
+        <p id={`${id}-tempo-dica`} className="text-sm text-muted-foreground">
           Quanto leva, em média, do início ao fim. De {TEMPO.min} a {TEMPO.max} minutos.
         </p>
-        <ul className="divide-y rounded-lg border">
+        <ul className="divide-y border-t">
           {servicos.map((s) => {
             const campo = `${id}-tempo-${s.id}`
             const erro = errosTempo[s.id]
             return (
-              <li key={s.id} className="grid gap-2 p-3 sm:grid-cols-[1fr_11rem] sm:items-start sm:gap-4">
+              <li key={s.id} className="grid gap-2 py-3 sm:grid-cols-[1fr_11rem] sm:items-start sm:gap-4">
                 <div className="pt-0.5">
                   <p className="font-semibold">{s.nome}</p>
                   {!s.ativo && (
@@ -277,21 +293,35 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
                   <Label htmlFor={campo} className="text-sm font-medium">
                     <span className="sr-only">{s.nome}: </span>Tempo (minutos)
                   </Label>
-                  <Input
-                    id={campo}
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    autoComplete="off"
-                    enterKeyHint="next"
-                    value={tempos[s.id] ?? ''}
-                    onChange={(e) => mudarTempo(s.id, e.target.value)}
-                    onBlur={() => aoSairDoTempo(s.id)}
-                    aria-invalid={erro ? true : undefined}
-                    aria-describedby={erro ? `${campo}-erro` : undefined}
-                    className="numeros"
-                  />
+                  {/* A unidade dentro do campo (referência: "number input with unit"); o rótulo já diz "minutos". */}
+                  <div className="relative">
+                    <Input
+                      id={campo}
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      autoComplete="off"
+                      enterKeyHint="next"
+                      value={tempos[s.id] ?? ''}
+                      onChange={(e) => mudarTempo(s.id, e.target.value)}
+                      onBlur={() => aoSairDoTempo(s.id)}
+                      aria-invalid={erro ? true : undefined}
+                      aria-describedby={erro ? `${id}-tempo-dica ${campo}-erro` : `${id}-tempo-dica`}
+                      className="numeros pr-12"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-muted-foreground"
+                    >
+                      min
+                    </span>
+                  </div>
                   <p id={`${campo}-erro`} aria-live="polite" className="text-sm font-medium text-destructive empty:hidden">
-                    {erro}
+                    {erro && (
+                      <span className="flex items-start gap-1.5">
+                        <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                        {erro}
+                      </span>
+                    )}
                   </p>
                 </div>
               </li>
@@ -300,19 +330,20 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
         </ul>
       </fieldset>
 
-      <div className="space-y-2 rounded-lg border p-3 sm:p-4">
+      <div className="space-y-2 border-t pt-5">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
             <Label htmlFor={`${id}-interruptor`} className="text-base font-semibold">
               Mostrar tempo previsto para o cliente
             </Label>
             <p id={idDicaInterruptor} className="text-sm text-muted-foreground">
-              É uma estimativa: a tela diz &quot;por volta de&quot; e arredonda para cima em 5 minutos.
+              Liga a previsão para o cliente e para o operador. É uma estimativa: a tela diz &quot;por volta
+              de&quot; e arredonda para cima em 5 minutos.
             </p>
           </div>
           <Switch
             id={`${id}-interruptor`}
-            checked={ligada && !bloqueado}
+            checked={ligada}
             onCheckedChange={mudarInterruptor}
             aria-disabled={bloqueado || undefined}
             aria-describedby={bloqueado ? `${idDicaInterruptor} ${idMotivo}` : idDicaInterruptor}
@@ -326,7 +357,15 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
               <p className="font-medium">Para ligar, falta:</p>
               <ul className="mt-0.5 list-disc pl-5">
                 {pendencias.map((p) => (
-                  <li key={p.campo}>{p.mensagem}</li>
+                  <li key={p.campo}>
+                    <button
+                      type="button"
+                      onClick={() => focarPendencia(p.campo)}
+                      className="text-left font-medium text-primary underline underline-offset-2 hover:no-underline"
+                    >
+                      {p.mensagem}
+                    </button>
+                  </li>
                 ))}
               </ul>
             </div>
@@ -336,6 +375,9 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
 
       <div className="space-y-3">
         <ErroDoEnvio mensagem={erroGeral} />
+        <p aria-live="polite" className="text-sm text-muted-foreground empty:hidden">
+          {alterado && !salvar.isPending ? 'Há alterações ainda não salvas.' : ''}
+        </p>
         <div className="sm:max-w-xs">
           <BotaoEnviar
             enviando={salvar.isPending}
@@ -418,7 +460,11 @@ export function Admin() {
         <TabsContent value="financas" className="mt-4">
           <EmConstrucao />
         </TabsContent>
-        <TabsContent value="configuracoes" className="mt-4 max-w-conteudo">
+        <TabsContent
+          value="configuracoes"
+          forceMount
+          className="mt-4 max-w-conteudo data-[state=inactive]:hidden"
+        >
           <AbaConfiguracoes />
         </TabsContent>
       </Tabs>

@@ -593,8 +593,13 @@ function textoDaPrevisao(lugar: MeuLugar | null): ReactNode {
   return (
     <>
       Pronto por volta de {hora}
+      {/* Os minutos mudam a cada atualização: fora da leitura automática (a frase está numa região
+          aria-live), para o leitor de tela não repetir tudo a cada minuto. O horário já diz o mesmo. */}
       {lugar.minutos_restantes !== null && (
-        <span className="font-normal text-muted-foreground"> ({cercaDe(lugar.minutos_restantes)})</span>
+        <span aria-hidden="true" className="font-normal whitespace-nowrap text-muted-foreground">
+          {' '}
+          ({cercaDe(lugar.minutos_restantes)})
+        </span>
       )}
     </>
   )

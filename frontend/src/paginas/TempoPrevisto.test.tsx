@@ -96,6 +96,41 @@ describe('/admin: Configurações > Tempo previsto', () => {
     expect(screen.getByLabelText('Carros lavados ao mesmo tempo')).toHaveValue('3')
   })
 
+  it('ligado, um erro de digitação não desliga o interruptor; desligado, a pendência diz a faixa', async () => {
+    servidorFalso({ usuario: admin, config: { previsao_ativa: true } })
+    const usuario = userEvent.setup()
+    await abrir()
+    const vagas = screen.getByLabelText('Carros lavados ao mesmo tempo')
+    const interruptor = screen.getByRole('switch', { name: 'Mostrar tempo previsto para o cliente' })
+
+    await usuario.clear(vagas)
+    await usuario.type(vagas, '25')
+    expect(interruptor).toHaveAttribute('aria-checked', 'true')
+    expect(interruptor).not.toHaveAttribute('aria-disabled')
+
+    await usuario.click(interruptor)
+    expect(interruptor).toHaveAttribute('aria-checked', 'false')
+    expect(interruptor).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByText('Carros lavados ao mesmo tempo: de 1 a 20')).toBeInTheDocument()
+  })
+
+  it('trocar de aba não perde o que foi digitado, e a pendência leva ao campo', async () => {
+    servidorFalso({ usuario: admin, servicos: semTempo })
+    const usuario = userEvent.setup()
+    await abrir()
+    const vagas = screen.getByLabelText('Carros lavados ao mesmo tempo')
+    await usuario.clear(vagas)
+    await usuario.type(vagas, '4')
+    expect(screen.getByText('Há alterações ainda não salvas.')).toBeInTheDocument()
+
+    await usuario.click(screen.getByRole('tab', { name: 'Ao vivo' }))
+    await usuario.click(screen.getByRole('tab', { name: 'Configurações' }))
+
+    expect(screen.getByLabelText('Carros lavados ao mesmo tempo')).toHaveValue('4')
+    await usuario.click(screen.getByRole('button', { name: 'Informe o tempo da Lavagem completa' }))
+    expect(screen.getByLabelText('Lavagem completa: Tempo (minutos)')).toHaveFocus()
+  })
+
   it('valor fora da faixa: erro no próprio campo, foco nele e nada vai para a API', async () => {
     const { enviados } = servidorFalso({ usuario: admin })
     const usuario = userEvent.setup()
@@ -127,7 +162,7 @@ describe('/admin: Configurações > Tempo previsto', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Não deu para ligar o tempo previsto')
     const campo = screen.getByLabelText('Completa com cera: Tempo (minutos)')
     expect(campo).toHaveAttribute('aria-invalid', 'true')
-    expect(campo).toHaveAccessibleDescription('Informe o tempo da Completa com cera')
+    expect(campo).toHaveAccessibleDescription(/Informe o tempo da Completa com cera/)
     expect(campo).toHaveFocus()
     expect(screen.getByRole('switch', { name: 'Mostrar tempo previsto para o cliente' })).toHaveAttribute(
       'aria-checked',
@@ -220,8 +255,8 @@ describe('/operador: previsão na fila e em lavagem', () => {
 
     // Alfa lava (faltam 30): Beto 30 ÷ 2 + 30 = 45 → 09:45; Caio (30 + 30) ÷ 2 + 30 = 60 → 10:00.
     const [beto, caio] = within(fila).getAllByRole('listitem')
-    expect(beto).toHaveTextContent('previsão 09:45')
-    expect(caio).toHaveTextContent('previsão 10:00')
+    expect(beto).toHaveTextContent('previsão de término 09:45')
+    expect(caio).toHaveTextContent('previsão de término 10:00')
 
     await usuario.click(screen.getByRole('tab', { name: /Em lavagem/ }))
     const lavando = await screen.findByRole('list', { name: 'Carros em lavagem' })
@@ -232,8 +267,8 @@ describe('/operador: previsão na fila e em lavagem', () => {
     // Vaga livre: Beto 0 + 30 → 09:30; Caio 15 + 30 → 09:45.
     await usuario.click(screen.getByRole('tab', { name: /Fila/ }))
     const depois = await screen.findByRole('list', { name: 'Fila na ordem de atendimento' })
-    await waitFor(() => expect(within(depois).getAllByRole('listitem')[0]).toHaveTextContent('previsão 09:30'))
-    expect(within(depois).getAllByRole('listitem')[1]).toHaveTextContent('previsão 09:45')
+    await waitFor(() => expect(within(depois).getAllByRole('listitem')[0]).toHaveTextContent('previsão de término 09:30'))
+    expect(within(depois).getAllByRole('listitem')[1]).toHaveTextContent('previsão de término 09:45')
   })
 
   it('carro que passou do tempo ganha o selo "Passou do tempo", com texto', async () => {
