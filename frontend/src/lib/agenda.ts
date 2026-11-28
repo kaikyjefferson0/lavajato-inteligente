@@ -69,6 +69,8 @@ export type Atendimento = {
   status: StatusAtendimento
   cliente_novo: boolean | null
   chegada_em: string | null
+  iniciado_em: string | null
+  concluido_em: string | null
   cancelado_em: string | null
   nao_compareceu_em: string | null
   criado_em: string
@@ -93,6 +95,41 @@ export type DadosBalcao = {
 }
 
 type Lista<T> = { itens: T[] }
+
+/** Por que o cliente está nesta posição (seção 7). */
+export type MotivoDaFila = 'primeira_visita' | 'vez_dos_antigos' | 'ordem_de_chegada'
+
+export type ItemDaOrdem = { posicao: number; motivo: MotivoDaFila; atendimento: Atendimento }
+
+/** GET /fila para operador e admin. */
+export type FilaDaEquipe = {
+  visao: 'equipe'
+  ordem: ItemDaOrdem[]
+  em_lavagem: Atendimento[]
+  concluidos: Atendimento[]
+  vagas: number
+  prioridade_n: number
+}
+
+/** GET /fila para o cliente: só o próprio pedido ativo, sem dado de outra pessoa. */
+export type FilaDoCliente = {
+  visao: 'cliente'
+  meu: { atendimento_id: number; status: StatusAtendimento; posicao: number | null } | null
+}
+
+/** O motivo em linguagem simples, como aparece para o operador. */
+export const MOTIVO_DA_FILA: Record<MotivoDaFila, string> = {
+  primeira_visita: 'Prioridade: primeira visita',
+  vez_dos_antigos: 'Vez dos clientes que já vieram',
+  ordem_de_chegada: 'Ordem de chegada',
+}
+
+/**
+ * Sem tempo real ainda (o SSE do PR 7 vai substituir isto): as telas de operação e de
+ * acompanhamento buscam de novo a cada 15 s. O TanStack Query só faz isso com a aba do navegador
+ * visível (`refetchIntervalInBackground` fica false) e busca na hora quando a aba volta.
+ */
+export const ATUALIZAR_A_CADA = 15_000
 
 /** Ativos = ocupam a conta e a placa (P2). */
 export const STATUS_ATIVOS: readonly StatusAtendimento[] = [
@@ -121,6 +158,7 @@ export const CHAVES = {
   horarios: (data: string) => ['horarios', data] as const,
   meus: ['atendimentos', 'meus'] as const,
   doDia: (data: string) => ['atendimentos', 'dia', data] as const,
+  fila: ['fila'] as const,
 }
 
 export function useServicos() {
@@ -149,21 +187,45 @@ export function useGrade(data: string | null) {
   })
 }
 
-/** Atendimentos do cliente logado, o mais recente primeiro (a API recorta pela sessão). */
+/**
+ * Atendimentos do cliente logado, o mais recente primeiro (a API recorta pela sessão).
+ * Com um pedido ativo, acompanha o status a cada 15 s (o operador muda do outro lado).
+ */
 export function useMeusAtendimentos() {
   return useQuery({
     queryKey: CHAVES.meus,
     queryFn: async () => (await api.get<Lista<Atendimento>>('/atendimentos')).itens,
+    refetchInterval: (query) =>
+      query.state.data?.some((a) => STATUS_ATIVOS.includes(a.status)) ? ATUALIZAR_A_CADA : false,
   })
 }
 
-/** Agenda e fila do dia para o operador. Sem tempo real ainda (PR do SSE): atualiza a cada 30 s. */
+/** Agenda do dia para o operador, atualizada a cada 15 s com a aba visível. */
 export function useAtendimentosDoDia(data: string) {
   return useQuery({
     queryKey: CHAVES.doDia(data),
     queryFn: async () =>
       (await api.get<Lista<Atendimento>>(`/atendimentos?data=${data}`)).itens,
-    refetchInterval: 30_000,
+    refetchInterval: ATUALIZAR_A_CADA,
+  })
+}
+
+/** A fila na ordem calculada, os carros em lavagem e os prontos do dia (operador e admin). */
+export function useFilaDaEquipe() {
+  return useQuery({
+    queryKey: CHAVES.fila,
+    queryFn: () => api.get<FilaDaEquipe>('/fila'),
+    refetchInterval: ATUALIZAR_A_CADA,
+  })
+}
+
+/** A posição do próprio pedido na fila (cliente). */
+export function useMinhaPosicao(ativo: boolean) {
+  return useQuery({
+    queryKey: CHAVES.fila,
+    queryFn: () => api.get<FilaDoCliente>('/fila'),
+    enabled: ativo,
+    refetchInterval: ATUALIZAR_A_CADA,
   })
 }
 
@@ -173,7 +235,18 @@ function useAoMudarAtendimentos() {
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ['atendimentos'] }),
       queryClient.invalidateQueries({ queryKey: ['horarios'] }),
+      queryClient.invalidateQueries({ queryKey: CHAVES.fila }),
     ])
+}
+
+/** "Iniciar lavagem": a API escolhe o carro pela ordem da fila (D9). */
+export function useIniciarProximo() {
+  const atualizar = useAoMudarAtendimentos()
+  return useMutation({
+    mutationFn: () => api.post<Atendimento>('/fila/proximo', {}),
+    // Também no erro: vagas_cheias e fila_vazia dizem que a tela estava velha.
+    onSettled: atualizar,
+  })
 }
 
 /** Erros que dizem que a grade da tela ficou velha: atualiza os horários para a pessoa escolher outro. */
@@ -247,6 +320,7 @@ const MENSAGENS: Record<string, string> = {
   placa_ativa: 'Essa placa já tem uma lavagem marcada ou em andamento.',
   status_mudou: 'Outra pessoa já mudou este atendimento. A lista foi atualizada.',
   fora_do_dia: 'Isso só pode ser feito no dia agendado.',
+  fila_vazia: 'Ninguém está esperando na fila. A lista foi atualizada.',
   sem_conexao: 'Sem conexão com o servidor. Confira a internet e tente de novo.',
 }
 
@@ -354,6 +428,29 @@ export function proximosDiasAbertos(config: Configuracoes, agora: Date, quantos 
     dias.push(dia)
   }
   return dias
+}
+
+/** "3º" (posição na fila). */
+export function ordinal(n: number): string {
+  return `${n}º`
+}
+
+/** Minutos inteiros entre um instante ISO e agora ("há quanto tempo está lavando"). */
+export function minutosDesde(instante: string, agora: Date = new Date()): number {
+  return Math.max(0, Math.floor((agora.getTime() - new Date(instante).getTime()) / 60_000))
+}
+
+/** "agora há pouco", "há 1 min", "há 1 h 05 min". */
+export function haQuantoTempo(minutos: number): string {
+  if (minutos < 1) return 'agora há pouco'
+  if (minutos < 60) return `há ${minutos} min`
+  const resto = minutos % 60
+  return `há ${Math.floor(minutos / 60)} h${resto ? ` ${String(resto).padStart(2, '0')} min` : ''}`
+}
+
+/** Placa só com letras e números, em maiúsculas: a mesma normalização da busca da API. */
+export function trechoDePlaca(texto: string): string {
+  return texto.toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
 
 export function formatarPreco(centavos: number): string {

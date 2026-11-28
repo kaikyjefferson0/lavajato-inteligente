@@ -161,7 +161,7 @@ lavajato-inteligente/
 │   │       ├── servicos/        tipos de lavagem (GET /servicos)
 │   │       ├── agenda/          grade do dia (P1), janela (P3), capacidade e GET /horarios-disponiveis
 │   │       ├── atendimentos/    agendamento, check-in, balcão, transições e a varredura do não compareceu
-│   │       ├── fila/            calcular_ordem_da_fila, POST /fila/proximo
+│   │       ├── fila/            ordem.py (calcular_ordem_da_fila, pura), servico.py, GET /fila e POST /fila/proximo
 │   │       ├── previsao/        calcular_previsao
 │   │       ├── tempo_real/      hub e SSE
 │   │       ├── mensagens/       chat do bot e textos de config/
@@ -338,13 +338,31 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
 | `aguardando` | `em_lavagem` | operador, admin | **Só** `POST /fila/proximo` |
 | `aguardando` | `cancelado` | operador, admin | `PATCH .../status` |
 | `aguardando` | `agendado` | operador, admin | Desfazer o check-in: `PATCH .../status` (só app, antes de lavar, até 2 min) |
-| `em_lavagem` | `concluido` | operador, admin | `PATCH .../status` |
-| `em_lavagem` | `cancelado` | operador, admin | `PATCH .../status` |
+| `em_lavagem` | `concluido` | operador, admin | "Concluir": `PATCH .../status` (grava `concluido_em`) |
+| `em_lavagem` | `aguardando` | operador, admin | Desfazer o "Iniciar lavagem": `PATCH .../status` (até 2 min; volta na mesma posição) |
+| `em_lavagem` | `cancelado` | operador, admin | "Cancelar lavagem" (D7, AlertDialog na tela): `PATCH .../status` |
+| `concluido` | `em_lavagem` | operador, admin | Desfazer o "Concluir": `PATCH .../status` (antes da entrega, até 2 min) |
 | `concluido` | `entregue` | operador, admin | `PATCH .../status` com `forma_pagamento` (`pix`, `dinheiro`, `debito`, `credito`) |
 
 A tabela de transições é **um dicionário puro** em `modulos/atendimentos/transicoes.py`; rotas e testes leem dela.
-No PR "agendamento e check-in" ela tem cinco transições de status (cancelar, check-in, não compareceu manual,
-cancelar quem está na fila e desfazer o check-in); as de lavagem e entrega entram nos PRs 5 e 9.
+Ela tem nove transições: as cinco do PR 4 (cancelar, check-in, não compareceu manual, cancelar quem está na fila e
+desfazer o check-in) e as quatro da lavagem do PR "fila com prioridade" (concluir, cancelar em lavagem, desfazer o
+iniciar e desfazer o concluir). `aguardando → em_lavagem` **não** está nela: só acontece por `POST /fila/proximo` (D9), e o `PATCH .../status`
+para `em_lavagem` a partir de `aguardando` dá **409** `transicao_invalida` ("use Iniciar lavagem"). A entrega entra no PR 9.
+
+**Desfazer o "Concluir"** (`concluido → em_lavagem`, só operador e admin): no PR do tempo real, "Concluir" vai avisar o
+cliente (chat e WhatsApp), então o engano precisa ser corrigível na hora. Mesmo padrão do desfazer o check-in: só se o
+carro ainda não foi entregue e se a conclusão foi há no máximo **2 minutos** (`PRAZO_DESFAZER_CONCLUIR`). Limpa
+`concluido_em` (o `iniciado_em` fica: a lavagem continua de onde estava) e grava o evento com
+`detalhe = {"motivo": "conclusão desfeita"}`. Fora disso → **409** `desfazer_indisponivel`, com o motivo na mensagem.
+Na tela, o aviso "Pronto — <nome> (<placa>)" traz **Desfazer** por 10 segundos.
+
+**Desfazer o "Iniciar lavagem"** (`em_lavagem → aguardando`, só operador e admin; entrou na auditoria de UX deste PR:
+era a ação principal da tela, de um toque, e a única sem volta). Só até **2 minutos** depois do início
+(`PRAZO_DESFAZER_INICIO`). Limpa `iniciado_em` e mantém `chegada_em` e `cliente_novo`, então o carro volta exatamente
+para a posição de antes e o início desfeito não conta na sequência de novos do dia. Evento com
+`detalhe = {"motivo": "início desfeito"}`. Fora do prazo → **409** `desfazer_indisponivel`. Na tela, o aviso
+"Lavagem iniciada — <nome> (<placa>)" traz **Desfazer** por 10 s.
 
 **Desfazer o check-in** (`aguardando → agendado`, só operador e admin): corrige um "Chegou" tocado na linha
 errada, o engano mais comum no balcão (auditoria de UX do PR 4). Só vale se o atendimento veio de agendamento
@@ -367,7 +385,8 @@ Recusa de `PATCH .../status`:
   dá para marcar antes de acabar a tolerância, mas não antes de o cliente estar atrasado. Motivo (auditoria de UX do
   PR 4): às 11h dava para marcar o cliente das 16h, sem volta. A tela só mostra o botão a partir do horário;
 - **409** `desfazer_indisponivel` ao desfazer um check-in fora das condições acima (balcão, lavagem iniciada ou
-  mais de 2 minutos). Para o cliente, `→ agendado` é ação de outro papel: **403**.
+  mais de 2 minutos), um "Iniciar lavagem" ou um "Concluir" (já entregue ou mais de 2 minutos). Para o cliente, `→ agendado`,
+  `→ em_lavagem` e `→ concluido` são ações de outro papel: **403**.
 
 ### 6.3 Cada mudança de status, numa transação
 
@@ -427,7 +446,7 @@ cliente entendia que 16:01 ainda era pontual.
 
 ## 7. Fila com prioridade
 
-**Função pura** em `modulos/fila/ordem.py`:
+**Função pura** em `modulos/fila/ordem.py` (sem banco e sem relógio):
 
 ```python
 @dataclass(frozen=True)
@@ -436,11 +455,25 @@ class ItemFila:
     chegada_em: datetime      # check-in
     cliente_novo: bool        # cópia gravada no check-in
 
+@dataclass(frozen=True)
+class Iniciado:               # quem já foi para a vaga (iniciado_em preenchido)
+    id: int
+    iniciado_em: datetime
+    cliente_novo: bool
+
+@dataclass(frozen=True)
+class Posicao:
+    posicao: int              # 1 = o próximo
+    item: ItemFila
+    motivo: Literal["primeira_visita", "vez_dos_antigos", "ordem_de_chegada"]
+
 def calcular_ordem_da_fila(
     aguardando: Sequence[ItemFila],
-    ultimos_iniciados_hoje_novos: Sequence[bool],   # do mais recente para o mais antigo
-    n: int,                                         # 1 a 10, padrão 2
-) -> list[ItemFila]: ...
+    iniciados: Sequence[Iniciado],   # de qualquer dia: a função filtra o "hoje"
+    n: int,                          # prioridade_n, 1 a 10, padrão 2
+    agora: datetime,
+    fuso: ZoneInfo,                  # America/Recife
+) -> list[Posicao]: ...
 ```
 
 Regras:
@@ -449,15 +482,33 @@ Regras:
 2. **Cliente novo** = conta sem nenhum atendimento com `concluido_em` preenchido. No balcão (sem conta): **placa** sem atendimento concluído.
    O valor é calculado **no check-in** e gravado em `atendimentos.cliente_novo` (cópia: o histórico não muda depois).
 3. Novos têm prioridade sobre antigos.
-4. Se os **últimos N iniciados hoje** foram todos de clientes novos, o próximo é o **antigo** com o check-in mais antigo.
+4. Se os **últimos N iniciados hoje** (fuso de Recife, D6) foram todos de clientes novos, o próximo é o **antigo** com o
+   check-in mais antigo. A sequência é contada do início mais recente para o mais antigo e para no primeiro antigo; os
+   iniciados de outro dia não contam (a virada do dia zera a sequência).
 5. Sem antigos esperando, os novos continuam. Sem novos, os antigos seguem por chegada.
 
-A função **simula** as próximas escolhas para a fila inteira, então a posição mostrada a cada cliente
-é a mesma que o "Iniciar próximo" vai seguir. `POST /fila/proximo` inicia o primeiro da ordem, se houver
-vaga (`em_lavagem < vagas`); senão, **409** `vagas_cheias`. Fila vazia → **409** `fila_vazia`.
+A função **simula** as próximas escolhas para a fila inteira: cada escolha simulada entra na sequência, como se o
+operador tivesse tocado "Iniciar lavagem". Assim a posição mostrada a cada cliente é a mesma que o
+`POST /fila/proximo` vai seguir, se ninguém novo chegar (há um teste que compara a simulação com iniciar um por um).
 
-Testes em tabela: só antigos, só novos, N=2 dá a vez ao antigo, N=1 alterna, sequência herdada do dia,
-sem antigos, empate de horário, lista vazia, virada do dia.
+O motivo de cada posição, mostrado ao operador em linguagem simples:
+
+| `motivo` | Quando | Na tela |
+|---|---|---|
+| `primeira_visita` | Novo que passou na frente de um antigo que chegou antes | "Prioridade: primeira visita" |
+| `vez_dos_antigos` | Antigo chamado porque os últimos N foram novos | "Vez dos clientes que já vieram" |
+| `ordem_de_chegada` | Ninguém foi passado para trás (só novos, só antigos, ou o novo já era o primeiro a chegar) | "Ordem de chegada" |
+
+**`POST /fila/proximo`** (operador e admin): numa transação `BEGIN IMMEDIATE`, lê as configurações, recalcula a ordem,
+conta os `em_lavagem` e faz `aguardando → em_lavagem` do primeiro com `iniciado_em = agora`. O evento guarda
+`detalhe = {"motivo", "posicao"}`. Fila vazia → **409** `fila_vazia`; `em_lavagem ≥ vagas` → **409** `vagas_cheias`
+(D8, "Todas as vagas estão ocupadas (2 de 2)"). Dois operadores tocando juntos ficam em fila na trava: o segundo já
+vê o carro iniciado pelo primeiro, então nunca iniciam o mesmo carro nem passam do limite (teste com duas requisições
+simultâneas).
+
+Testes em tabela (`tests/test_fila_ordem.py`): só antigos, só novos, novo antes do antigo, N=2 dá a vez ao antigo,
+N=1 alterna, sem antigos esperando, sequência herdada do dia (inteira e pela metade), antigo no meio do histórico,
+empate de horário, fila vazia, virada do dia e o dia de Recife diferente do dia UTC.
 
 ---
 
@@ -760,13 +811,13 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | POST | `/servicos` | — | ❌ | ❌ | ✅ | |
 | PATCH | `/servicos/{id}` | — | ❌ | ❌ | ✅ | Nome, preço, minutos, ativo, ordem |
 | GET | `/horarios-disponiveis` | — | ✅ | ✅ | ✅ | `?data=AAAA-MM-DD` → `{data, capacidade, horarios, motivo}` (6.5); roda a varredura |
-| GET | `/atendimentos` | — | 🔸 só os próprios, o mais recente primeiro | ✅ | ✅ | Equipe: `?data=&status=` (`status` repetível), na ordem da agenda; `?ativo=` nos dois. Roda a varredura |
+| GET | `/atendimentos` | — | 🔸 só os próprios, o mais recente primeiro | ✅ | ✅ | Equipe: `?data=&status=` (`status` repetível), na ordem da agenda; `?ativo=` nos dois; `?placa=` (só equipe; cliente → 403) busca parte da placa nos atendimentos **de hoje**, ignorando maiúsculas, hífen e espaço (sem letra nem número → 422 no campo `query.placa`). Roda a varredura |
 | POST | `/atendimentos` | — | 🔸 agendamento → `agendado` | 🔸 balcão → `aguardando` | 🔸 balcão | Cliente: `{servico_id, data, horario, placa, modelo, avisar_whatsapp}`. Equipe: `{nome, placa, modelo, servico_id, celular?, consentimento_whatsapp?}`. Corpo do outro papel → 403. 409 `pedido_ativo`, `placa_ativa`, `horario_lotado`; 422 `fora_da_janela`, `fora_do_funcionamento` |
 | GET | `/atendimentos/{id}` | — | 🔸 só o próprio | ✅ | ✅ | Outro cliente → 404. Roda a varredura |
 | PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ❌ | ❌ | `{data, horario}`; mesmas validações do agendamento; fora de `agendado` → 409 `transicao_invalida` |
-| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?}` (`forma_pagamento` no PR 9); 403/409 conforme 6.2; `→ em_lavagem` dá 409 (use `/fila/proximo`) |
-| GET | `/fila` | — | 🔸 só a própria posição e previsão | ✅ fila, em lavagem, prontos, previsões | ✅ | Ordem de `calcular_ordem_da_fila` |
-| POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | Inicia o 1º da ordem; 409 `fila_vazia` / `vagas_cheias` |
+| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?}` (`forma_pagamento` no PR 9); 403/409 conforme 6.2; `aguardando → em_lavagem` dá 409 (use `/fila/proximo`); `em_lavagem → aguardando` e `concluido → em_lavagem` são os desfazer do Iniciar e do Concluir |
+| GET | `/fila` | — | 🔸 `{visao: "cliente", meu: {atendimento_id, status, posicao} \| null}`: só o próprio pedido ativo (`posicao` só em `aguardando`), nada de outro cliente | ✅ `{visao: "equipe", ordem: [{posicao, motivo, atendimento}], em_lavagem, concluidos (de hoje), vagas, prioridade_n}` | ✅ | Ordem de `calcular_ordem_da_fila` (seção 7). A previsão entra no PR 6 |
+| POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | "Iniciar lavagem": inicia o 1º da ordem (`BEGIN IMMEDIATE`) e devolve o atendimento; 409 `fila_vazia` / `vagas_cheias` |
 | GET | `/mensagens` | — | 🔸 só as próprias (chat) | ✅ `?atendimento_id=` | ✅ | Inclui o texto de entrega para "Copiar mensagem" |
 | GET | `/eventos` | — | 🔸 visão do cliente | ✅ visão da operação | ✅ | SSE (seção 11) |
 | GET | `/eventos-atendimento` | — | ❌ | ❌ | ✅ | Histórico: `?dia=&operador_id=&placa=`, inclui envios de WhatsApp |
@@ -805,6 +856,17 @@ nunca vem do corpo.
 | — | `aguardando → agendado` e **409** `desfazer_indisponivel` | Desfazer o "Chegou" na linha errada (só app, antes de lavar, até 2 min; 6.2) |
 | — | `GET /configuracoes` (só leitura) | A tela do cliente monta os botões de data com `dias_semana`, `antecedencia_min` e `horizonte_dias`; a escrita continua no PR 10 |
 | Tarefa `asyncio` a cada 60 s para o não compareceu | Varredura nas leituras (6.4) | Sem tarefa em segundo plano: o Render free dorme e o teste com relógio fixo fica simples |
+
+**O que mudou no PR "fila com prioridade", e por quê:**
+
+| Antes | Agora | Motivo |
+|---|---|---|
+| `calcular_ordem_da_fila(aguardando, ultimos_iniciados_hoje_novos, n)` | `calcular_ordem_da_fila(aguardando, iniciados, n, agora, fuso)` devolvendo `Posicao` com o motivo | A função filtra o "hoje" de Recife: a virada do dia fica testável sem banco, e a tela mostra por que cada um está na posição |
+| — | `concluido → em_lavagem` (desfazer o Concluir) | O "Concluir" vai avisar o cliente no PR do SSE: o engano precisa ter volta (2 min) |
+| — | `em_lavagem → aguardando` (desfazer o Iniciar) | Auditoria de UX: a ação principal da tela não tinha volta; o carro errado na vaga é corrigível em 2 min, na mesma posição |
+| — | `GET /atendimentos?placa=` | Busca por placa na operação (estava na seção 19) |
+| — | `iniciado_em` e `concluido_em` na resposta do atendimento | "Lavando há 12 min" e "Pronto às 10:45" |
+| Front atualizava a cada 30 s | 15 s, só com a aba do navegador visível | Até o SSE do PR 7, que vai substituir o polling |
 
 ### 10.3 Relatórios (admin)
 
@@ -904,9 +966,9 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 | `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar); em tela larga (≥ 768 px) o e-mail recebe o foco ao abrir a tela, no celular não (o teclado não abre sozinho cobrindo a tela). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (**desmarcado**: consentimento explícito, seção 5.1), com a dica "Você pode mudar isso quando quiser no seu perfil.". Abaixo do botão Entrar: "Esqueceu a senha? Peça ao lava-jato para redefinir" (a redefinição pelo admin já existe). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
 | `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória do operador novo ou redefinida pelo admin): "Crie sua nova senha", diz por quê conforme o papel (operador: "a senha que você recebeu do lava-jato é provisória"; cliente: "sua senha foi redefinida pelo lava-jato") e para onde vai depois, mostra a conta (e-mail), **só Senha nova (checklist ao vivo) e Confirme a senha nova** (não pede a provisória de novo); as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu do usuário fica escondido (a saída é a do formulário). Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
 | `/cliente` sem pedido | cliente | **Confirmar agendamento** | "Agendar lavagem": (1) tipo de lavagem em cartões grandes (nome, preço, tempo); (2) dia em botões dos próximos 7 dias abertos ("Hoje", "Amanhã", "sex 28/11"; o primeiro já vem escolhido; "Hoje" some quando não sobra horário); (3) horários com as vagas livres, os lotados desabilitados com "Lotado" (o cartão escolhido ganha um ícone de check, não só cor); (4) placa (máscara por posição, `inputmode=text`, `autocapitalize=characters`, `autocomplete=off`) e modelo, pré-preenchidos com os do último atendimento; (5) "Me avise no WhatsApp quando meu carro ficar pronto" (5.1); (6) resumo da escolha ("Lavagem completa · hoje, 27/11 às 13:00 · R$ 50,00") logo acima de "Confirmar agendamento". Depois de agendar: aviso "Lavagem agendada para…" e foco no título. Tipo, dia e horário são rádios nativos em cartões (Tab entra no grupo, setas escolhem, lotado fica fora). Erro de horário (409/422) explica em linguagem simples, atualiza a grade e limpa o horário escolhido |
-| `/cliente` com pedido | cliente | acompanhar | Cartão com o status em linguagem simples (Agendado / Na fila), dia e hora por extenso, lavagem e preço, carro e placa. Em `agendado`: horário e tolerância ("Chegue às 16:00 (tolerância até 16:15)", ver 6.4), **Remarcar** (reaproveita dia e horário, foco no título "Escolha a nova data", o horário atual aparece como "Seu horário" e desabilitado) e **Cancelar agendamento** (AlertDialog: "Voltar" vem primeiro e com o foco, a confirmação é vermelha suave). Depois do check-in: só "Você está na fila" e a hora da chegada; posição, previsão, etapas e chat entram nos PRs 5 a 7 |
+| `/cliente` com pedido | cliente | acompanhar | Cartão com o status em linguagem simples (Agendado / Na fila), dia e hora por extenso, lavagem e preço, carro e placa. Em `agendado`: horário e tolerância ("Chegue às 16:00 (tolerância até 16:15)", ver 6.4), **Remarcar** (reaproveita dia e horário, foco no título "Escolha a nova data", o horário atual aparece como "Seu horário" e desabilitado) e **Cancelar agendamento** (AlertDialog: "Voltar" vem primeiro e com o foco, a confirmação é vermelha suave). Com pedido ativo, as **etapas** Agendado → Na fila → Lavando → Pronto (`ol` com `aria-current="step"` na atual; as anteriores com ícone de check e "(feito)" para o leitor de tela). Na fila: "Posição na fila: 3º" (`GET /fila`, só a própria posição; texto sem gênero, pedido do dono do produto; o 1º lê também "Você é o próximo a lavar"), sem Remarcar nem Cancelar. Lavando: "Seu carro está sendo lavado" e a hora do início. Pronto: "Seu carro está pronto para retirada" e a hora, com a última etapa também marcada com check. A frase fica numa região `aria-live`. Sem SSE ainda: o pedido e a posição atualizam a cada 15 s com a aba visível. Previsão e chat entram nos PRs 6 e 7 |
 | `/perfil` | cliente | **Salvar** | "Meu perfil" (item do menu do usuário): nome, celular (máscara do cadastro) e "Quero receber avisos da minha lavagem pelo WhatsApp", com `PATCH /usuarios/eu` e o aviso "Perfil salvo". O e-mail aparece, sem edição |
-| `/operador` | operador, admin | **Iniciar próximo** (PR 5) | Abas **Agenda do dia** (por horário: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s), **Fila** (aguardando por ordem de chegada, posição, selo Novo/Retorno e Balcão), **Em lavagem** e **Prontos** ("Disponível em breve" até os PRs 5 e 9). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Sem SSE ainda: a lista atualiza a cada 30 s e depois de cada ação. O operador não vê o preço (D16: `preco_centavos` vem `null` para ele) |
+| `/operador` | operador, admin | **Iniciar lavagem** | No topo, sempre visível, o cartão **Próximo da fila** (região própria): nome, placa, modelo, serviço, selo Novo/Retorno (texto + ícone, não só cor) e Balcão, o motivo em linguagem simples ("Prioridade: primeira visita", "Vez dos clientes que já vieram", "Ordem de chegada") e o botão grande **Iniciar lavagem** (`POST /fila/proximo`: a API escolhe o carro pela ordem; o aviso diz quem começou e traz **Desfazer** por 10 s; se a fila esvaziar, o foco vai para o cartão). Sem ninguém: "Ninguém esperando". Vagas cheias: botão com `aria-disabled` (continua focável, com o visual esmaecido) e "Todas as vagas estão ocupadas (2 de 2)" na descrição. Abaixo, **Buscar placa** (`type=search`, com o botão **Limpar busca** de 44 px, que devolve o foco ao campo): filtra todas as abas enquanto digita (parte da placa basta; maiúsculas, hífen e espaço não importam), **vai sozinha para a primeira aba que tem o carro** quando a aberta não tem, os contadores passam a contar "com essa placa" e uma região `aria-live` diz em quais abas o carro está, com um link para cada uma. Abas com contadores **Agenda do dia (n) · Fila (n) · Em lavagem (n de vagas) · Prontos (n)**; o da Agenda conta **só quem ainda falta chegar** (status `agendado`, nome acessível "n para chegar"). **Aba inicial:** a tela abre na **Fila** quando ninguém agendado falta chegar hoje e na **Agenda do dia** quando falta alguém; a escolha é feita uma vez, quando a agenda carrega, e não muda sozinha depois (o último "Chegou" não tira o operador da aba). **Agenda do dia** (por horário, só quem falta chegar: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou" e, sem nenhum, para o resumo "Já passaram"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s). Quem já chegou, faltou ou cancelou vai para a seção recolhida **Já passaram (n)** no fim da lista (`details`/`summary` nativos, resumo de 44 px, só nome, horário, carro e selo, sem ações); com a busca ativa ela abre sozinha, porque o carro procurado pode estar só ali. Sem ninguém para chegar, a lista dá lugar a "Ninguém para chegar", **Fila** (a ordem calculada, com posição, selo e motivo de cada um e a hora da chegada), **Em lavagem** (cartões com a placa em destaque, modelo, serviço, nome e "Lavando há 12 min", que atualiza a cada minuto; botão grande **Concluir**, com o aviso "Pronto — <nome>" e **Desfazer** por 10 s; ação secundária **Cancelar lavagem** com AlertDialog, "Voltar" com o foco) e **Prontos** (os concluídos do dia, "Pronto às HH:MM · Entrega disponível em breve"; a entrega entra no PR 9). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Sem SSE ainda: agenda e fila atualizam a cada 15 s com a aba do navegador visível (o TanStack Query para em segundo plano e busca na hora quando a aba volta) e depois de cada ação. O operador não vê o preço (D16: `preco_centavos` vem `null` para ele) |
 | `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores: criar, ativar/desativar e **redefinir a senha**, com `PATCH /usuarios/{id}/senha`) |
 
 `/` é a página inicial pública (status da API e atalho para entrar); quem está logado vai direto para a sua tela. Depois do login, cada papel cai na sua tela
@@ -950,6 +1012,9 @@ apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido n
 | Diálogos com gatilho | Todo Dialog/AlertDialog abre por `DialogTrigger`/`AlertDialogTrigger` (`asChild`): o botão ganha `aria-haspopup`/`aria-expanded` e o foco volta para ele ao fechar |
 | Efeitos depois de uma ação que troca a tela | Aviso e foco ficam na promessa (`mutateAsync().then`), não nos callbacks do `mutate`: o TanStack Query não chama esses callbacks se o componente desmontou (ex.: o formulário vira o cartão do pedido) |
 | Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
+| Ação dos avisos (sonner) | O botão "Desfazer" do toast tem 44×44 (`[data-sonner-toast] [data-button]` em `index.css`); o padrão do sonner tinha ~24 px de altura |
+| Botão com `aria-disabled` | O `Button` só esmaece com `disabled`; quem usa `aria-disabled` para manter o foco (vagas cheias) aplica o visual esmaecido na própria tela |
+| Números dentro de abas e botões | Espaços explícitos fora dos `span` (`{' '}`): sem eles o nome acessível sai grudado ("Fila4na fila") |
 
 Componentes base (shadcn/ui, estilo `radix-nova`, ajustados aos tokens): Button, Card, Input, Label,
 Tabs, Checkbox, DropdownMenu, Dialog, AlertDialog (confirmação de ação destrutiva: `role=alertdialog`, foco
@@ -1027,7 +1092,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | 2 | `feature/banco-e-migracoes` | Migrações v1–v5 da seção 9, dados iniciais e `/health/db` conferindo as tabelas |
 | 3 | `feature/autenticacao-e-perfis` | Usuários, sessões, scrypt, `exigir_papel`, admin inicial, teste "toda rota protegida", `/login` e `RotaProtegida` |
 | 4 | `feature/agendamento-e-checkin` | Serviços, horários disponíveis, agendar/remarcar/cancelar, check-in, balcão, transições, eventos, não compareceu, perfil do cliente |
-| 5 | `feature/fila-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo` |
+| 5 | `feature/fila-com-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo`, concluir/cancelar em lavagem, busca por placa |
 | 6 | `feature/tempo-previsto` | `calcular_previsao` e o interruptor validado |
 | 7 | `feature/tempo-real-chatbot` | Hub, SSE, `mensagens-bot.json`, chat na tela do cliente |
 | 8 | `feature/whatsapp` | Notificador, Cloud API, `notificacoes`, novas tentativas, avisos escolhidos pelo admin |
@@ -1045,9 +1110,9 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Esqueci minha senha | Esqueci minha senha por código no WhatsApp: entra no PR da notificação por WhatsApp. A redefinição pelo admin já existe. |
 | Coluna das telas de acesso no desktop | **Resolvido** no PR "agendamento e check-in": duas colunas na largura do painel a partir de 1024 px (seção 14) |
 | Auditoria de UX do PR 4: o que ficou para depois | Nota do Impeccable: 25/40 antes do polish (detector sem achados nas 4 telas, em 360 e 1280 px). Ficaram de fora, em ordem de impacto: **"próximo a chegar"** em destaque (a busca está na linha seguinte); **recolher cancelados e não compareceu** em "Mostrar encerrados"; **"Atualizado às HH:MM"** perto das abas (até o SSE); **endereço e "como chegar"** no cartão do cliente; **resumo fixo no rodapé** do agendamento no celular (hoje fica acima do botão, no fim da rolagem); o balcão **começar pela placa** e preencher um cliente de retorno; abas "Em lavagem" e "Prontos" clicáveis só para mostrar "Disponível em breve"; "Salvar" do perfil sem noção de alteração pendente; escassez de vaga ("1 vaga") sem destaque. Depois do polish a nota foi a **29/40**; a reavaliação ainda apontou: "Seu horário" com o mesmo visual de "Lotado" (merece a cor da marca); o resumo sem o carro; no operador, a hora lida duas vezes pelo leitor de tela e linhas repetidas da mesma placa (uma cancelada) com o mesmo peso |
-| Busca na tela do operador | Busca por placa na tela do operador: entra no PR da fila com prioridade. |
+| Auditoria de UX do PR 5 (fila com prioridade): o que ficou para depois | Nota do Impeccable (crítica com os dois subagentes, em /operador com fila, em lavagem e prontos, e /cliente nos estados na fila, lavando e pronto): **27/40** antes do polish e **28/40** depois; detector sem achados nas duas telas e em 7 estados no navegador. Polish feito: Desfazer no Iniciar lavagem, busca que troca de aba sozinha com contadores filtrados, Limpar busca, botão desabilitado com visual esmaecido, "Desfazer" do aviso com 44 px, última etapa do cliente com check, preço sem quebrar, foco no cartão quando a fila esvazia e nome acessível das abas sem palavras grudadas. Resolvido depois, no mesmo PR (decisão do dono do produto): o contador da Agenda conta só quem falta chegar e quem já passou fica em "Já passaram (n)", recolhido (antes o "0" aparecia com 3 cartões); a aba inicial é a Fila quando ninguém falta chegar; "Você é o 3º da fila" virou "Posição na fila: 3º" (o texto assumia o gênero). Ficou, em ordem de impacto: as duas ações principais separadas (**Iniciar** no topo e **Concluir** atrás de uma aba; em 1280 px, Fila e Em lavagem lado a lado); a **busca não trata O e 0** (BETO não acha BET0R12) nem busca por nome; o cartão "Próximo" repete o 1º da Fila; o motivo em azul no cartão parece link; o "·" fica sozinho no começo da linha quando ela quebra; ordem dos dados muda entre as abas (Em lavagem abre pela placa); o cliente **não sabe por que** novos passam na frente (explicar a prioridade) e não tem previsão (PR 6); o "Pronto" do cliente sem destaque nem valor a pagar |
 | Tamanho do pacote do front | Pacote JavaScript acima de 500 kB: code splitting por tela (React.lazy nas rotas /cliente, /operador e /admin) no PR do deploy. |
-| Operação sem tempo real | Até o PR 7 (SSE), a agenda do operador atualiza a cada 30 s e depois de cada ação, e o cliente vê o check-in ao recarregar |
+| Operação sem tempo real | Até o PR 7 (SSE), `/operador` e `/cliente` com pedido buscam de novo a cada 15 s com a aba do navegador visível (e depois de cada ação). O SSE vai substituir esse polling |
 | Escrita de serviços e configurações | `GET /servicos` e `GET /configuracoes` existem; criar e editar (com histórico) entram no PR 10 |
 | Identidade visual genérica | Continua (Impeccable, PR 4: "correto, acessível e disciplinado, mas sem autoria"; serviria a uma clínica trocando as palavras). O login ganhou a coluna "o que o app faz" em tela larga. Proposta: a placa como objeto (componente `Placa` com borda e números tabulares, estilo Mercosul) no cartão do cliente e na linha do operador, onde ela é a chave de busca |
 | Ajustes menores da auditoria | Subtítulo do login fala só com o cliente; erro de senha repete o checklist; o 409 do cadastro confirma que o e-mail existe (troca consciente pela recuperação "Entrar com este e-mail") |

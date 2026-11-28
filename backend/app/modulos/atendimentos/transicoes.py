@@ -1,8 +1,8 @@
 """Máquina de status do atendimento (seção 6.2): dicionário puro, lido pelas rotas e pelos testes.
 
-Neste PR entram só as transições de agendamento, check-in e desfazer o check-in.
-`aguardando → em_lavagem` (só por POST /fila/proximo), `em_lavagem → concluido/cancelado` e
-`concluido → entregue` chegam nos PRs da fila e da entrega, acrescentando linhas aqui.
+`aguardando → em_lavagem` NÃO está aqui: só acontece por POST /fila/proximo (D9), que escolhe o
+carro pela ordem da fila. Por isso o PATCH /status recusa esse destino a partir de `aguardando`.
+`concluido → entregue` chega no PR da entrega, acrescentando uma linha aqui.
 """
 
 from datetime import timedelta
@@ -24,10 +24,20 @@ TRANSICOES: dict[tuple[Status, Status], frozenset[Papel]] = {
     ("aguardando", "cancelado"): EQUIPE,
     # Desfazer o "Chegou": só app, antes de lavar e até PRAZO_DESFAZER_CHECK_IN (rotas.py confere)
     ("aguardando", "agendado"): EQUIPE,
+    ("em_lavagem", "concluido"): EQUIPE,  # "Concluir"
+    # Desfazer o "Iniciar lavagem": até PRAZO_DESFAZER_INICIO, volta à fila na mesma posição
+    ("em_lavagem", "aguardando"): EQUIPE,
+    ("em_lavagem", "cancelado"): EQUIPE,  # D7: "Cancelar lavagem", com confirmação na tela
+    # Desfazer o "Concluir": só antes da entrega e até PRAZO_DESFAZER_CONCLUIR (rotas.py confere)
+    ("concluido", "em_lavagem"): EQUIPE,
 }
 
 # Janela para desfazer um check-in feito na linha errada.
 PRAZO_DESFAZER_CHECK_IN = timedelta(minutes=2)
+# Janela para desfazer um "Iniciar lavagem" tocado por engano (o carro errado foi para a vaga).
+PRAZO_DESFAZER_INICIO = timedelta(minutes=2)
+# Janela para desfazer um "Concluir" tocado por engano (o aviso ao cliente chega no PR do SSE).
+PRAZO_DESFAZER_CONCLUIR = timedelta(minutes=2)
 
 # Ocupam a vaga do horário (6.5) e, os quatro primeiros, a conta e a placa (P2).
 STATUS_QUE_OCUPAM_VAGA: tuple[Status, ...] = (

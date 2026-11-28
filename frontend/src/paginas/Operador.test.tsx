@@ -18,6 +18,18 @@ async function abrir() {
   return screen.findByRole('list', { name: 'Agenda do dia' })
 }
 
+function resumoJaPassaram() {
+  return screen.getByText((_, el) => el?.tagName === 'SUMMARY')
+}
+
+/** Abre a seção recolhida "Já passaram (n)" e devolve a lista dela. */
+async function jaPassaram(usuario: ReturnType<typeof userEvent.setup>, n: number) {
+  await waitFor(() => expect(resumoJaPassaram()).toHaveTextContent(`Já passaram (${n})`))
+  const resumo = resumoJaPassaram()
+  if (!resumo.closest('details')!.open) await usuario.click(resumo)
+  return screen.getByRole('list', { name: 'Já passaram' })
+}
+
 describe('Agenda do dia', () => {
   it('lista por horário com nome, placa, modelo, serviço e o selo de status', async () => {
     servidorFalso({
@@ -27,15 +39,25 @@ describe('Agenda do dia', () => {
         agendadoHoje({ nome_cliente: 'Bia Lima', placa: 'BIA2B22', modelo: 'Uno', horario_agendado: '11:30', status: 'cancelado' }),
       ],
     })
+    const usuario = userEvent.setup()
     const lista = await abrir()
 
-    const [ana, bia] = within(lista).getAllByRole('listitem')
+    // Na lista de cima, só quem falta chegar.
+    const [ana, outro] = within(lista).getAllByRole('listitem')
+    expect(outro).toBeUndefined()
     expect(ana).toHaveTextContent('10:00')
     expect(ana).toHaveTextContent('Ana Souza')
     expect(ana).toHaveTextContent('Gol· ABC1D23· Lavagem simples')
     expect(within(ana!).getByText('Agendado')).toBeInTheDocument()
     expect(within(ana!).getByRole('button', { name: 'Chegou' })).toBeInTheDocument()
-    // Cancelado só mostra o selo, sem ações.
+    // Cancelado vai para "Já passaram", recolhido no fim, só com o selo e sem ações.
+    expect(resumoJaPassaram()).toHaveTextContent('Já passaram (1)')
+    expect(resumoJaPassaram().closest('details')).not.toHaveAttribute('open')
+    const passaram = await jaPassaram(usuario, 1)
+    expect(passaram.closest('details')).toHaveAttribute('open')
+    const [bia] = within(passaram).getAllByRole('listitem')
+    expect(bia).toHaveTextContent('11:30')
+    expect(bia).toHaveTextContent('Bia Lima')
     expect(within(bia!).getByText('Cancelado')).toBeInTheDocument()
     expect(within(bia!).queryByRole('button')).not.toBeInTheDocument()
   })
@@ -48,14 +70,18 @@ describe('Agenda do dia', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
 
     expect(await screen.findByText('Chegada registrada — Ana Souza')).toBeInTheDocument()
-    // O botão tocado some; o foco vai para a lista, não para o <body>.
-    await waitFor(() => expect(lista).toHaveFocus())
     expect(enviados('PATCH', '/atendimentos/5/status')).toEqual([{ status: 'aguardando', status_atual: 'agendado' }])
-    expect(await within(lista).findByText('Na fila')).toBeInTheDocument()
-    expect(within(lista).queryByRole('button', { name: 'Chegou' })).not.toBeInTheDocument()
+    // Ninguém mais para chegar: Ana vai para "Já passaram" e o foco vai para o resumo, não para o <body>.
+    expect(await screen.findByText('Ninguém para chegar')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Agenda do dia' })).not.toBeInTheDocument()
+    await waitFor(() => expect(resumoJaPassaram()).toHaveFocus())
+    const passaram = await jaPassaram(usuario, 1)
+    expect(within(passaram).getByText('Na fila')).toBeInTheDocument()
+    expect(within(passaram).queryByRole('button', { name: 'Chegou' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAccessibleName('Agenda do dia 0 para chegar')
 
     await usuario.click(screen.getByRole('tab', { name: /Fila/ }))
-    const fila = screen.getByRole('list', { name: 'Fila por ordem de chegada' })
+    const fila = screen.getByRole('list', { name: 'Fila na ordem de atendimento' })
     expect(within(fila).getByText('Ana Souza')).toBeInTheDocument()
     expect(within(fila).getByText('Posição')).toBeInTheDocument()
     expect(within(fila).getByText('Novo')).toBeInTheDocument()
@@ -86,7 +112,7 @@ describe('Agenda do dia', () => {
     const lista = await abrir()
 
     await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
-    await within(lista).findByText('Na fila')
+    expect(within(await jaPassaram(usuario, 1)).getByText('Na fila')).toBeInTheDocument()
     await usuario.click(await screen.findByRole('button', { name: 'Desfazer' }))
 
     expect(await screen.findByText('Chegada desfeita — Ana Souza voltou para a agenda')).toBeInTheDocument()
@@ -94,8 +120,11 @@ describe('Agenda do dia', () => {
       { status: 'aguardando', status_atual: 'agendado' },
       { status: 'agendado', status_atual: 'aguardando' },
     ])
-    expect(await within(lista).findByRole('button', { name: 'Chegou' })).toBeInTheDocument()
-    expect(within(lista).getByText('Agendado')).toBeInTheDocument()
+    // Volta para a lista de quem falta chegar, e "Já passaram" some.
+    const deVolta = await screen.findByRole('list', { name: 'Agenda do dia' })
+    expect(within(deVolta).getByRole('button', { name: 'Chegou' })).toBeInTheDocument()
+    expect(within(deVolta).getByText('Agendado')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Já passaram' })).not.toBeInTheDocument()
     await usuario.click(screen.getByRole('tab', { name: /Fila/ }))
     expect(screen.getByText('Ninguém na fila')).toBeInTheDocument()
   })
@@ -112,7 +141,7 @@ describe('Agenda do dia', () => {
     await usuario.click(desfazer)
 
     expect(await screen.findByText('Não dá mais para desfazer: já passaram 2 minutos desde a chegada')).toBeInTheDocument()
-    expect(within(lista).getByText('Na fila')).toBeInTheDocument()
+    expect(within(await jaPassaram(usuario, 1)).getByText('Na fila')).toBeInTheDocument()
   })
 
   it('"Não compareceu" só aparece a partir do horário marcado', async () => {
@@ -153,7 +182,7 @@ describe('Agenda do dia', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Não compareceu' }))
     await usuario.click(screen.getByRole('button', { name: 'Marcar não compareceu' }))
 
-    expect(await within(lista).findByText('Não compareceu')).toBeInTheDocument()
+    expect(within(await jaPassaram(usuario, 1)).getByText('Não compareceu')).toBeInTheDocument()
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(enviados('PATCH', '/atendimentos/6/status')).toEqual([{ status: 'nao_compareceu', status_atual: 'agendado' }])
   })
@@ -168,18 +197,87 @@ describe('Agenda do dia', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
 
     expect(await screen.findByText('Outra pessoa já mudou este atendimento. A lista foi atualizada.')).toBeInTheDocument()
-    expect(await within(lista).findByText('Na fila')).toBeInTheDocument()
+    expect(within(await jaPassaram(usuario, 1)).getByText('Na fila')).toBeInTheDocument()
   })
 
-  it('"Em lavagem" e "Prontos" ficam para os próximos PRs', async () => {
-    servidorFalso({ usuario: operador })
+  it('o contador conta só quem falta chegar; "Já passaram" junta quem chegou, faltou e cancelou', async () => {
+    servidorFalso({
+      usuario: operador,
+      atendimentos: [
+        agendadoHoje({ nome_cliente: 'Falta', placa: 'AAA1111', horario_agendado: '11:00' }),
+        agendadoHoje({ nome_cliente: 'Chegou cedo', placa: 'BBB2222', horario_agendado: '08:00', status: 'aguardando' }),
+        agendadoHoje({ nome_cliente: 'Faltou', placa: 'CCC3333', horario_agendado: '08:30', status: 'nao_compareceu' }),
+        agendadoHoje({ nome_cliente: 'Cancelou', placa: 'DDD4444', horario_agendado: '10:30', status: 'cancelado' }),
+      ],
+    })
     const usuario = userEvent.setup()
+    const lista = await abrir()
+
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAccessibleName('Agenda do dia 1 para chegar')
+    const [unico, outro] = within(lista).getAllByRole('listitem')
+    expect(unico).toHaveTextContent('Falta')
+    expect(outro).toBeUndefined()
+    const passaram = await jaPassaram(usuario, 3)
+    const [chegou, faltou, cancelou] = within(passaram).getAllByRole('listitem')
+    expect(chegou).toHaveTextContent('Chegou cedo')
+    expect(within(chegou!).getByText('Na fila')).toBeInTheDocument()
+    expect(within(faltou!).getByText('Não compareceu')).toBeInTheDocument()
+    expect(within(cancelou!).getByText('Cancelado')).toBeInTheDocument()
+    // O próprio resumo recolhe de novo.
+    await usuario.click(resumoJaPassaram())
+    expect(passaram.closest('details')).not.toHaveAttribute('open')
+  })
+
+  it('com a busca, "Já passaram" abre sozinho para mostrar o carro', async () => {
+    servidorFalso({
+      usuario: operador,
+      atendimentos: [
+        agendadoHoje({ nome_cliente: 'Falta', placa: 'AAA1111' }),
+        agendadoHoje({ nome_cliente: 'Cancelou', placa: 'DDD4444', horario_agendado: '10:30', status: 'cancelado' }),
+      ],
+    })
+    const usuario = userEvent.setup()
+    await abrir()
+
+    await usuario.type(screen.getByRole('searchbox', { name: 'Buscar placa' }), 'DDD4')
+
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('Ninguém para chegar')).toBeInTheDocument()
+    const passaram = screen.getByRole('list', { name: 'Já passaram' })
+    expect(passaram.closest('details')).toHaveAttribute('open')
+    expect(within(passaram).getByText('Cancelou')).toBeInTheDocument()
+  })
+})
+
+describe('Aba inicial', () => {
+  it('abre na Agenda do dia quando alguém agendado ainda vai chegar', async () => {
+    servidorFalso({ usuario: operador, atendimentos: [agendadoHoje({ nome_cliente: 'Ana Souza' })] })
+    await abrir()
+
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('abre na Fila quando ninguém agendado falta chegar, e não muda sozinha depois', async () => {
+    servidorFalso({
+      usuario: operador,
+      atendimentos: [agendadoHoje({ nome_cliente: 'Já veio', status: 'cancelado' })],
+    })
     renderizarEm('/operador')
 
-    await usuario.click(await screen.findByRole('tab', { name: 'Em lavagem' }))
-    expect(screen.getByText('Disponível em breve')).toBeInTheDocument()
-    await usuario.click(screen.getByRole('tab', { name: 'Prontos' }))
-    expect(screen.getByText('Disponível em breve')).toBeInTheDocument()
+    expect(await screen.findByText('Ninguém na fila')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /^Fila/ })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAccessibleName('Agenda do dia 0 para chegar')
+  })
+
+  it('depois de aberta, a aba não muda sozinha quando o último cliente chega', async () => {
+    servidorFalso({ usuario: operador, atendimentos: [agendadoHoje({ nome_cliente: 'Ana Souza' })] })
+    const usuario = userEvent.setup()
+    const lista = await abrir()
+
+    await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
+
+    expect(await screen.findByText('Ninguém para chegar')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Agenda do dia/ })).toHaveAttribute('aria-selected', 'true')
   })
 })
 
@@ -225,7 +323,7 @@ describe('Cliente no balcão', () => {
     expect(enviados('POST', '/atendimentos')).toEqual([
       { nome: 'Carlos Balcão', placa: 'XYZ9876', modelo: 'Uno', servico_id: 2, consentimento_whatsapp: false },
     ])
-    const fila = await screen.findByRole('list', { name: 'Fila por ordem de chegada' })
+    const fila = await screen.findByRole('list', { name: 'Fila na ordem de atendimento' })
     expect(within(fila).getByText('Carlos Balcão')).toBeInTheDocument()
     expect(within(fila).getByText('Balcão')).toBeInTheDocument()
   })

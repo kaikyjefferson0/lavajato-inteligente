@@ -718,7 +718,7 @@ def test_varredura_nao_mexe_em_quem_fez_check_in(
         ("cancelado", "cancelado"),
         ("aguardando", "aguardando"),
         ("aguardando", "nao_compareceu"),
-        ("aguardando", "em_lavagem"),  # só por POST /fila/proximo (próximo PR)
+        ("aguardando", "em_lavagem"),  # só por POST /fila/proximo (D9)
         ("agendado", "concluido"),
         ("agendado", "entregue"),
     ],
@@ -812,20 +812,28 @@ def test_atendimentos_exigem_sessao(cliente: TestClient) -> None:
     assert cliente.post(API, json=agendamento()).status_code == 401
 
 
-def test_tabela_de_transicoes_deste_pr() -> None:
+def test_tabela_de_transicoes() -> None:
     assert set(TRANSICOES) == {
         ("agendado", "cancelado"),
         ("agendado", "aguardando"),
         ("agendado", "nao_compareceu"),
         ("aguardando", "cancelado"),
         ("aguardando", "agendado"),
+        ("em_lavagem", "concluido"),
+        ("em_lavagem", "aguardando"),
+        ("em_lavagem", "cancelado"),
+        ("concluido", "em_lavagem"),
     }
+    # D9: iniciar a lavagem só pelo POST /fila/proximo, nunca pela tabela.
+    assert ("aguardando", "em_lavagem") not in TRANSICOES
+    assert avaliar("aguardando", "em_lavagem", "operador") is Veredito.INVALIDA
     assert avaliar("agendado", "cancelado", "cliente") is Veredito.PERMITIDA
     assert avaliar("aguardando", "cancelado", "cliente") is Veredito.INVALIDA
     assert avaliar("agendado", "aguardando", "cliente") is Veredito.SEM_PERMISSAO
     assert avaliar("agendado", "aguardando", "admin") is Veredito.PERMITIDA
     assert avaliar("agendado", "concluido", "operador") is Veredito.INVALIDA
-    assert avaliar("agendado", "concluido", "cliente") is Veredito.INVALIDA
+    # Concluir é ação da equipe: para o cliente, 403 (antes deste PR ninguém concluía: 409).
+    assert avaliar("agendado", "concluido", "cliente") is Veredito.SEM_PERMISSAO
 
 
 # --- Desfazer o "Chegou" (aguardando → agendado) -----------------------------------------
@@ -877,17 +885,10 @@ def test_desfazer_depois_de_2_minutos_da_409(
 
 
 def test_desfazer_depois_de_iniciar_da_409(
-    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio, banco_temporario: Path
+    cliente: TestClient, pessoas: dict[str, int], relogio: Relogio
 ) -> None:
     na_fila = _check_in_agora(cliente, relogio)
-    # "Iniciar próximo" entra no PR da fila; aqui é simulado direto no banco.
-    con = sqlite3.connect(banco_temporario)
-    with con:
-        con.execute(
-            "UPDATE atendimentos SET status = 'em_lavagem', iniciado_em = chegada_em WHERE id = ?",
-            (na_fila["id"],),
-        )
-    con.close()
+    assert cliente.post("/api/v1/fila/proximo", json={}).status_code == 200
 
     resposta = status(cliente, na_fila["id"], "agendado")
 

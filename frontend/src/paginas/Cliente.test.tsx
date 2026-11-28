@@ -251,19 +251,127 @@ describe('Pedido ativo', () => {
     expect(screen.queryByRole('button', { name: 'Confirmar nova data' })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Remarcar' })).toHaveFocus())
   })
+})
 
-  it('depois do check-in mostra só "Você está na fila", sem remarcar nem cancelar', async () => {
-    servidorFalso({
+describe('Acompanhar a lavagem', () => {
+  function balcao(nome: string, placa: string, chegada: string) {
+    return atendimentoFalso({
+      origem: 'balcao',
+      nome_cliente: nome,
+      placa,
+      data_agendada: HOJE,
+      horario_agendado: null,
+      status: 'aguardando',
+      chegada_em: chegada,
+      cliente_novo: true,
+    })
+  }
+
+  function etapaAtual() {
+    const etapas = screen.getByRole('list', { name: 'Etapas da lavagem' })
+    return within(etapas)
+      .getAllByRole('listitem')
+      .find((e) => e.getAttribute('aria-current') === 'step')
+  }
+
+  it('na fila: "Posição na fila: 3º", na etapa Na fila, sem remarcar nem cancelar e sem dado dos outros', async () => {
+    const { enviados } = servidorFalso({
       atendimentos: [
-        atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: '2027-03-10T12:58:00+00:00', cliente_novo: true }),
+        // Ana já veio antes (Retorno): os dois novos passam na frente (N=2).
+        atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: '2027-03-10T11:58:00+00:00', cliente_novo: false }),
+        balcao('Bruno', 'BBB1111', '2027-03-10T11:59:00+00:00'),
+        balcao('Caio', 'CCC1111', '2027-03-10T12:00:00+00:00'),
       ],
     })
     renderizarEm('/cliente')
 
-    expect(await screen.findByText('Você está na fila')).toBeInTheDocument()
-    expect(screen.getByText('Na fila')).toBeInTheDocument()
-    expect(screen.getByText('09:58')).toBeInTheDocument()
+    expect(await screen.findByText('Posição na fila: 3º')).toBeInTheDocument()
+    expect(etapaAtual()).toHaveTextContent('Na fila (agora)')
+    expect(screen.getByText('Agendado')).toHaveTextContent('Agendado (feito)')
+    expect(screen.getByText('08:58')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remarcar' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancelar agendamento' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Bruno|Caio|BBB1111/)).not.toBeInTheDocument()
+    expect(enviados('GET', '/fila').length).toBeGreaterThan(0)
+  })
+
+  it('o primeiro da fila sabe que é o próximo', async () => {
+    servidorFalso({
+      atendimentos: [atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: '2027-03-10T11:58:00+00:00', cliente_novo: true })],
+    })
+    renderizarEm('/cliente')
+
+    expect(await screen.findByText('Posição na fila: 1º')).toBeInTheDocument()
+    expect(screen.getByText(/Você é o próximo a lavar/)).toBeInTheDocument()
+  })
+
+  it('lavando: "Seu carro está sendo lavado", na etapa Lavando', async () => {
+    servidorFalso({
+      atendimentos: [
+        atendimentoFalso({
+          status: 'em_lavagem',
+          data_agendada: HOJE,
+          chegada_em: '2027-03-10T11:40:00+00:00',
+          iniciado_em: '2027-03-10T11:50:00+00:00',
+          cliente_novo: true,
+        }),
+      ],
+    })
+    renderizarEm('/cliente')
+
+    expect(await screen.findByText('Seu carro está sendo lavado')).toBeInTheDocument()
+    expect(etapaAtual()).toHaveTextContent('Lavando (agora)')
+    expect(screen.getByText('08:50')).toBeInTheDocument()
+  })
+
+  it('pronto: "Seu carro está pronto para retirada", na última etapa', async () => {
+    servidorFalso({
+      atendimentos: [
+        atendimentoFalso({
+          status: 'concluido',
+          data_agendada: HOJE,
+          chegada_em: '2027-03-10T11:00:00+00:00',
+          iniciado_em: '2027-03-10T11:10:00+00:00',
+          concluido_em: '2027-03-10T11:45:00+00:00',
+          cliente_novo: true,
+        }),
+      ],
+    })
+    renderizarEm('/cliente')
+
+    expect(await screen.findByText('Seu carro está pronto para retirada')).toBeInTheDocument()
+    expect(etapaAtual()).toHaveTextContent('Pronto (agora)')
+    expect(screen.getByText('Lavando')).toHaveTextContent('Lavando (feito)')
+  })
+
+  it('quando o operador conclui, a tela muda para Pronto na próxima atualização', async () => {
+    const { estado } = servidorFalso({
+      atendimentos: [
+        atendimentoFalso({ id: 50, status: 'em_lavagem', data_agendada: HOJE, chegada_em: '2027-03-10T11:40:00+00:00', iniciado_em: '2027-03-10T11:50:00+00:00', cliente_novo: true }),
+      ],
+    })
+    const { queryClient } = renderizarEm('/cliente')
+    await screen.findByText('Seu carro está sendo lavado')
+
+    // Do outro lado, o operador toca "Concluir"; o polling de 15 s busca de novo.
+    Object.assign(estado.atendimentos[0]!, { status: 'concluido', concluido_em: '2027-03-10T12:00:00+00:00' })
+    await queryClient.refetchQueries({ queryKey: ['atendimentos'] })
+
+    expect(await screen.findByText('Seu carro está pronto para retirada')).toBeInTheDocument()
+  })
+
+  it('a consulta do pedido ativo repete a cada 15 s', async () => {
+    servidorFalso({
+      atendimentos: [atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: '2027-03-10T11:58:00+00:00', cliente_novo: true })],
+    })
+    const { queryClient } = renderizarEm('/cliente')
+    await screen.findByText('Posição na fila: 1º')
+
+    const opcoes = queryClient.getQueryCache().find({ queryKey: ['atendimentos', 'meus'] })!.options as {
+      refetchInterval: (q: unknown) => number | false
+    }
+    const consulta = queryClient.getQueryCache().find({ queryKey: ['atendimentos', 'meus'] })!
+    expect(opcoes.refetchInterval(consulta)).toBe(15_000)
+    expect(queryClient.getQueryCache().find({ queryKey: ['fila'] })!.options).toMatchObject({ refetchInterval: 15_000 })
   })
 })
