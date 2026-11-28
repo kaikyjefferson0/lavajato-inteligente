@@ -65,7 +65,7 @@ describe('/admin: Configurações > Tempo previsto', () => {
     expect(interruptor).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('preenche o tempo, liga e salva: os tempos vão antes, e a tela mostra o que o servidor gravou', async () => {
+  it('preenche o tempo, liga e salva numa chamada só, e a tela mostra o que o servidor gravou', async () => {
     const { estado, enviados } = servidorFalso({ usuario: admin, servicos: semTempo })
     const usuario = userEvent.setup()
     await abrir()
@@ -82,9 +82,9 @@ describe('/admin: Configurações > Tempo previsto', () => {
     await usuario.click(screen.getByRole('button', { name: 'Salvar' }))
 
     expect(await screen.findByText('Configurações salvas')).toBeInTheDocument()
-    expect(enviados('PATCH', '/servicos/2')).toEqual([{ duracao_min: 75 }])
-    expect(enviados('PATCH', /^\/servicos\/[13]$/)).toEqual([]) // só o que mudou
-    expect(enviados('PATCH', '/configuracoes')).toEqual([{ vagas: 3, previsao_ativa: true }])
+    // Uma chamada: vagas, interruptor e só os tempos que mudaram.
+    expect(enviados('PATCH', '/configuracoes')).toEqual([{ vagas: 3, previsao_ativa: true, duracoes: { '2': 75 } }])
+    expect(enviados('PATCH', /^\/servicos\//)).toEqual([])
     expect(estado.servicos.find((s) => s.id === 2)?.duracao_min).toBe(75)
     expect(estado.config).toMatchObject({ vagas: 3, previsao_ativa: true })
     await waitFor(() =>
@@ -129,6 +129,52 @@ describe('/admin: Configurações > Tempo previsto', () => {
     expect(screen.getByLabelText('Carros lavados ao mesmo tempo')).toHaveValue('4')
     await usuario.click(screen.getByRole('button', { name: 'Informe o tempo da Lavagem completa' }))
     expect(screen.getByLabelText('Lavagem completa: Tempo (minutos)')).toHaveFocus()
+  })
+
+  it('sair com alteração não salva pergunta; "Continuar editando" fica, "Sair sem salvar" sai', async () => {
+    const { enviados } = servidorFalso({ usuario: admin })
+    const usuario = userEvent.setup()
+    const { router } = renderizarEm('/admin')
+    await screen.findByRole('form', { name: 'Tempo previsto' })
+    const vagas = screen.getByLabelText('Carros lavados ao mesmo tempo')
+    await usuario.clear(vagas)
+    await usuario.type(vagas, '5')
+
+    await usuario.click(screen.getByRole('link', { name: 'Abrir operação' }))
+    const pergunta = await screen.findByRole('alertdialog', { name: 'Sair sem salvar?' })
+    expect(within(pergunta).getByRole('button', { name: 'Continuar editando' })).toHaveFocus()
+    await usuario.click(within(pergunta).getByRole('button', { name: 'Continuar editando' }))
+    expect(router.state.location.pathname).toBe('/admin')
+    // O foco volta ao link usado, não cai no <body>.
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Abrir operação' })).toHaveFocus())
+    expect(screen.getByLabelText('Carros lavados ao mesmo tempo')).toHaveValue('5')
+
+    await usuario.click(screen.getByRole('link', { name: 'Abrir operação' }))
+    await usuario.click(await screen.findByRole('button', { name: 'Sair sem salvar' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/operador'))
+    expect(enviados('PATCH', '/configuracoes')).toEqual([])
+  })
+
+  it('sem alteração, sai direto; o "Sair" do menu também pergunta', async () => {
+    servidorFalso({ usuario: admin })
+    const usuario = userEvent.setup()
+    const { router } = renderizarEm('/admin')
+    await screen.findByRole('form', { name: 'Tempo previsto' })
+    const vagas = screen.getByLabelText('Carros lavados ao mesmo tempo')
+    await usuario.clear(vagas)
+    await usuario.type(vagas, '5')
+
+    await usuario.click(screen.getByRole('button', { name: /Dona/ }))
+    await usuario.click(await screen.findByRole('menuitem', { name: 'Sair' }))
+    expect(await screen.findByRole('alertdialog', { name: 'Sair sem salvar?' })).toBeInTheDocument()
+    await usuario.click(screen.getByRole('button', { name: 'Continuar editando' }))
+    expect(router.state.location.pathname).toBe('/admin')
+
+    await usuario.clear(vagas)
+    await usuario.type(vagas, '2') // volta ao salvo: nada pendente
+    await usuario.click(screen.getByRole('link', { name: 'Abrir operação' }))
+    await waitFor(() => expect(router.state.location.pathname).toBe('/operador'))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   })
 
   it('valor fora da faixa: erro no próprio campo, foco nele e nada vai para a API', async () => {
@@ -177,11 +223,11 @@ describe('/admin: Configurações > Tempo previsto', () => {
 describe('/cliente: previsão do próprio atendimento', () => {
   const ligada = { previsao_ativa: true }
 
-  it('na fila: posição e "Pronto por volta de ... (cerca de ... min)"', async () => {
+  it('na fila: posição, "Pronto por volta de ..." e "(cerca de ... min)" embaixo', async () => {
     servidorFalso({
       config: ligada,
       atendimentos: [
-        // Ana já veio antes: Bruno (novo) passa na frente. 2 vagas: 30 ÷ 2 + 30 = 45 min.
+        // Ana já veio antes: Bruno (novo) passa na frente. 2 vagas livres: os dois começam já.
         atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: em(-2), cliente_novo: false }),
         naFila('Bruno', 'BBB1111', 1),
       ],
@@ -189,11 +235,12 @@ describe('/cliente: previsão do próprio atendimento', () => {
     renderizarEm('/cliente')
 
     expect(await screen.findByText('Posição na fila: 2º')).toBeInTheDocument()
-    expect(await paragrafo('Pronto por volta de 09:45 (cerca de 45 min)')).toBeInTheDocument()
+    expect(await paragrafo('Pronto por volta de 09:30(cerca de 30 min)')).toBeInTheDocument()
+    expect(screen.getByText('(cerca de 30 min)')).toHaveAttribute('aria-hidden', 'true')
     expect(screen.queryByText(/Bruno|BBB1111/)).not.toBeInTheDocument()
   })
 
-  it('lavando: "Previsão de término"', async () => {
+  it('lavando: o mesmo "Pronto por volta de"', async () => {
     servidorFalso({
       config: ligada,
       atendimentos: [
@@ -203,7 +250,8 @@ describe('/cliente: previsão do próprio atendimento', () => {
     renderizarEm('/cliente')
 
     expect(await screen.findByText('Seu carro está sendo lavado')).toBeInTheDocument()
-    expect(await paragrafo('Previsão de término: 09:20')).toBeInTheDocument()
+    expect(await paragrafo('Pronto por volta de 09:20')).toBeInTheDocument()
+    expect(screen.queryByText(/cerca de/)).not.toBeInTheDocument()
   })
 
   it('atrasado: diz que está levando mais, sem horário no passado', async () => {
@@ -216,7 +264,7 @@ describe('/cliente: previsão do próprio atendimento', () => {
     renderizarEm('/cliente')
 
     expect(await screen.findByText('Está levando um pouco mais que o previsto')).toBeInTheDocument()
-    expect(screen.queryByText(/Previsão de término/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Pronto por volta de/)).not.toBeInTheDocument()
   })
 
   it('com a previsão desligada, nada aparece', async () => {
@@ -253,22 +301,26 @@ describe('/operador: previsão na fila e em lavagem', () => {
     const usuario = userEvent.setup()
     const fila = await abrirNaFila()
 
-    // Alfa lava (faltam 30): Beto 30 ÷ 2 + 30 = 45 → 09:45; Caio (30 + 30) ÷ 2 + 30 = 60 → 10:00.
+    // Alfa lava até 09:30; a outra vaga está livre: Beto 09:00 → 09:30; Caio espera a primeira
+    // vaga que liberar (09:30) → 10:00.
     const [beto, caio] = within(fila).getAllByRole('listitem')
-    expect(beto).toHaveTextContent('previsão de término 09:45')
-    expect(caio).toHaveTextContent('previsão de término 10:00')
+    expect(beto).toHaveTextContent('Termina ~por volta das 09:30')
+    expect(caio).toHaveTextContent('Termina ~por volta das 10:00')
+    expect(screen.getByRole('region', { name: 'Próximo da fila' })).toHaveTextContent('Termina ~por volta das 09:30')
 
     await usuario.click(screen.getByRole('tab', { name: /Em lavagem/ }))
     const lavando = await screen.findByRole('list', { name: 'Carros em lavagem' })
-    expect(lavando).toHaveTextContent('termina ~por volta das 09:30')
+    expect(lavando).toHaveTextContent('Termina ~por volta das 09:30')
     await usuario.click(within(lavando).getByRole('button', { name: /Concluir/ }))
     await screen.findByText('Pronto — Alfa (AAA1111)')
 
-    // Vaga livre: Beto 0 + 30 → 09:30; Caio 15 + 30 → 09:45.
+    // As duas vagas livres: Beto e Caio começam já → 09:30.
     await usuario.click(screen.getByRole('tab', { name: /Fila/ }))
     const depois = await screen.findByRole('list', { name: 'Fila na ordem de atendimento' })
-    await waitFor(() => expect(within(depois).getAllByRole('listitem')[0]).toHaveTextContent('previsão de término 09:30'))
-    expect(within(depois).getAllByRole('listitem')[1]).toHaveTextContent('previsão de término 09:45')
+    await waitFor(() =>
+      expect(within(depois).getAllByRole('listitem')[1]).toHaveTextContent('Termina ~por volta das 09:30'),
+    )
+    expect(within(depois).getAllByRole('listitem')[0]).toHaveTextContent('Termina ~por volta das 09:30')
   })
 
   it('carro que passou do tempo ganha o selo "Passou do tempo", com texto', async () => {
@@ -284,7 +336,24 @@ describe('/operador: previsão na fila e em lavagem', () => {
     await usuario.click(screen.getByRole('tab', { name: /Em lavagem/ }))
     const lavando = await screen.findByRole('list', { name: 'Carros em lavagem' })
     expect(within(lavando).getByText('Passou do tempo')).toBeInTheDocument()
-    expect(lavando).not.toHaveTextContent('termina')
+    expect(lavando).not.toHaveTextContent('Termina')
+  })
+
+  it('o atraso aparece no contador da aba "Em lavagem", com texto, de qualquer aba', async () => {
+    servidorFalso({
+      usuario: operador,
+      config: { previsao_ativa: true },
+      atendimentos: [
+        naFila('Alfa', 'AAA1111', 50, { status: 'em_lavagem', iniciado_em: em(-40) }),
+        naFila('Beto', 'BBB2222', 5),
+      ],
+    })
+    await abrirNaFila()
+
+    const aba = screen.getByRole('tab', { name: /Em lavagem/ })
+    expect(aba).toHaveAccessibleName(/1 passou do tempo/)
+    expect(within(aba).getByText('1 passou do tempo')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /Fila/ })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('com a previsão desligada, nada aparece', async () => {
@@ -295,9 +364,9 @@ describe('/operador: previsão na fila e em lavagem', () => {
     const usuario = userEvent.setup()
     const fila = await abrirNaFila()
 
-    expect(fila).not.toHaveTextContent('previsão')
+    expect(fila).not.toHaveTextContent('Termina')
     await usuario.click(screen.getByRole('tab', { name: /Em lavagem/ }))
     const lavando = await screen.findByRole('list', { name: 'Carros em lavagem' })
-    expect(lavando).not.toHaveTextContent(/termina|Passou do tempo/)
+    expect(lavando).not.toHaveTextContent(/Termina|Passou do tempo/)
   })
 })

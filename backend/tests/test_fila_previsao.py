@@ -1,4 +1,7 @@
-"""Testes em tabela de `calcular_previsao` (seção 8). Relógio fixo: 10/03/2027, 12:00 UTC."""
+"""Testes em tabela de `calcular_previsao` (seção 8, simulação das vagas).
+
+Relógio fixo: 10/03/2027, 12:00 UTC.
+"""
 
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -25,6 +28,13 @@ def m(minutos: float) -> datetime:
 CASOS = [
     pytest.param([], [], 2, {}, id="fila vazia"),
     pytest.param(
+        [NaFila(1, 70)],
+        [],
+        1,
+        {1: Previsao(1, m(70), False)},
+        id="1 vaga livre: o 1º da fila termina em agora + a própria duração",
+    ),
+    pytest.param(
         [NaFila(1, 30), NaFila(2, 30), NaFila(3, 30)],
         [],
         1,
@@ -32,18 +42,25 @@ CASOS = [
         id="1 vaga: um depois do outro",
     ),
     pytest.param(
-        [NaFila(1, 30), NaFila(2, 30), NaFila(3, 30)],
+        [NaFila(1, 30), NaFila(2, 30)],
+        [Lavando(9, m(-20), 60)],
+        2,
+        # vagas livres às 0 e às 40: o 1º usa a vazia (0 → 30); o 2º, a que libera às 30
+        {9: Previsao(9, m(40), False), 1: Previsao(1, m(30), False), 2: Previsao(2, m(60), False)},
+        id="2 vagas com 1 ocupada",
+    ),
+    pytest.param(
+        [NaFila(1, 30), NaFila(2, 60), NaFila(3, 90)],
         [],
         2,
-        # espera = frente ÷ 2: 0, 15, 30 → +30 de cada um
-        {1: Previsao(1, m(30), False), 2: Previsao(2, m(45), False), 3: Previsao(3, m(60), False)},
-        id="2 vagas: a frente se divide",
+        # 1: 0 → 30; 2: 0 → 60; 3 espera a vaga do 1 (30) → 120
+        {1: Previsao(1, m(30), False), 2: Previsao(2, m(60), False), 3: Previsao(3, m(120), False)},
+        id="3 carros em 2 vagas com durações diferentes",
     ),
     pytest.param(
         [NaFila(1, 30)],
         [Lavando(9, m(-30), 60)],
         1,
-        # restante 30 → espera 30 + 30 do próprio
         {9: Previsao(9, m(30), False), 1: Previsao(1, m(60), False)},
         id="carro em lavagem pela metade",
     ),
@@ -51,15 +68,15 @@ CASOS = [
         [NaFila(1, 30)],
         [Lavando(9, m(-90), 60)],
         1,
-        # passou 30 min do previsto: restante 0, atrasado e sem horário no passado
-        {9: Previsao(9, None, True), 1: Previsao(1, m(30), False)},
-        id="carro em lavagem atrasado",
+        # passou 30 min do previsto: sem horário no passado; a vaga fica ocupada até agora + 5
+        {9: Previsao(9, None, True), 1: Previsao(1, m(35), False)},
+        id="carro atrasado ocupando a vaga: o de trás NÃO fica mais cedo",
     ),
     pytest.param(
         [NaFila(1, 30)],
         [Lavando(9, m(-60), 60)],
         1,
-        # termina exatamente agora: ainda não está atrasado
+        # termina exatamente agora: ainda não está atrasado, a vaga libera agora
         {9: Previsao(9, AGORA, False), 1: Previsao(1, m(30), False)},
         id="termina exatamente agora",
     ),
@@ -67,21 +84,29 @@ CASOS = [
         [NaFila(1, 30), NaFila(2, 90)],
         [Lavando(9, m(-20), 60), Lavando(8, m(-50), 60)],
         2,
-        # restante 40 + 10 = 50; item 1: 50/2 + 30 = 55; item 2: (50 + 30)/2 + 90 = 130
+        # vagas livres às 40 e às 10: 1 começa às 10 → 40; 2 começa às 40 → 130
         {
             9: Previsao(9, m(40), False),
             8: Previsao(8, m(10), False),
-            1: Previsao(1, m(55), False),
+            1: Previsao(1, m(40), False),
             2: Previsao(2, m(130), False),
         },
-        id="durações diferentes com 2 vagas",
+        id="2 vagas ocupadas e durações diferentes",
+    ),
+    pytest.param(
+        [NaFila(1, 30)],
+        [Lavando(9, m(-50), 60), Lavando(8, m(-40), 60)],
+        1,
+        # 2 lavando e só 1 vaga (o admin diminuiu): a fila anda quando o segundo terminar (20)
+        {9: Previsao(9, m(10), False), 8: Previsao(8, m(20), False), 1: Previsao(1, m(50), False)},
+        id="mais carros lavando que vagas",
     ),
     pytest.param(
         [NaFila(1, 30), NaFila(2, 60)],
         [Lavando(9, m(-7), 30)],
         2,
-        # restante 23: item 1 = 11,5 + 30 = 41,5 → 45; item 2 = (23+30)/2 + 60 = 86,5 → 90
-        {9: Previsao(9, m(25), False), 1: Previsao(1, m(45), False), 2: Previsao(2, m(90), False)},
+        # 9 termina às 23 ↑ 25; 1: 0 → 30; 2 começa às 23 → 83 ↑ 85
+        {9: Previsao(9, m(25), False), 1: Previsao(1, m(30), False), 2: Previsao(2, m(85), False)},
         id="arredonda para cima em blocos de 5 min",
     ),
 ]
@@ -106,6 +131,16 @@ def test_calcular_previsao(
 )
 def test_arredondar_para_cima(momento: datetime, esperado: datetime) -> None:
     assert arredondar_para_cima(momento) == esperado
+
+
+def test_atrasado_nao_adianta_quem_esta_atras() -> None:
+    """Quanto mais o carro passa do tempo, a fila não "anda para trás": o de trás nunca fica
+    mais cedo do que ficaria com o carro terminando agora."""
+    no_tempo = calcular_previsao([NaFila(1, 30)], [Lavando(9, m(-60), 60)], AGORA, 1)
+    atrasado = calcular_previsao([NaFila(1, 30)], [Lavando(9, m(-120), 60)], AGORA, 1)
+
+    assert atrasado[1].previsto is not None and no_tempo[1].previsto is not None
+    assert atrasado[1].previsto >= no_tempo[1].previsto
 
 
 def test_a_prioridade_muda_a_previsao() -> None:

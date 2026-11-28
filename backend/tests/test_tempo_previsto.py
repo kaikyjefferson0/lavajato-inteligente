@@ -304,12 +304,12 @@ def test_equipe_ve_a_previsao_de_cada_carro_e_ela_se_recalcula(
         relogio.avancar(1)
     relogio.ir_para("2027-03-10 09:02")
 
-    # 2 vagas, ninguém lavando: A 0 + 30 → 09:32 ↑ 09:35; B 15 + 30 → 09:47 ↑ 09:50;
-    # C 30 + 30 → 10:02 ↑ 10:05 (UTC = Recife + 3 h).
+    # 2 vagas livres às 09:02: Alfa e Beto começam já (→ 09:32 ↑ 09:35); Caio espera a
+    # primeira vaga liberar, às 09:32 (→ 10:02 ↑ 10:05). UTC = Recife + 3 h.
     assert _previsoes(op.get(f"{API}/fila").json()) == {
         "fila": [
             ("Alfa", "2027-03-10T12:35:00+00:00", False),
-            ("Beto", "2027-03-10T12:50:00+00:00", False),
+            ("Beto", "2027-03-10T12:35:00+00:00", False),
             ("Caio", "2027-03-10T13:05:00+00:00", False),
         ],
         "lavando": [],
@@ -318,11 +318,12 @@ def test_equipe_ve_a_previsao_de_cada_carro_e_ela_se_recalcula(
     assert op.post(f"{API}/fila/proximo", json={}).status_code == 200
     relogio.avancar(10)  # 09:12: Alfa lava há 10 min, faltam 20
 
-    # B (20 + 0) ÷ 2 + 30 = 40 → 09:52 ↑ 09:55; C (20 + 30) ÷ 2 + 30 = 55 → 10:07 ↑ 10:10.
+    # Vagas: a de Alfa libera às 09:32, a outra está livre (09:12). Beto 09:12 → 09:42 ↑ 09:45;
+    # Caio 09:32 → 10:02 ↑ 10:05.
     assert _previsoes(op.get(f"{API}/fila").json()) == {
         "fila": [
-            ("Beto", "2027-03-10T12:55:00+00:00", False),
-            ("Caio", "2027-03-10T13:10:00+00:00", False),
+            ("Beto", "2027-03-10T12:45:00+00:00", False),
+            ("Caio", "2027-03-10T13:05:00+00:00", False),
         ],
         "lavando": [("Alfa", "2027-03-10T12:35:00+00:00", False)],
     }
@@ -332,8 +333,9 @@ def test_equipe_ve_a_previsao_de_cada_carro_e_ela_se_recalcula(
     corpo = op.get(f"{API}/fila").json()
     assert _previsoes(corpo) == {
         "fila": [
-            ("Beto", "2027-03-10T13:15:00+00:00", False),  # 0 + 30 → 10:12 ↑ 10:15
-            ("Caio", "2027-03-10T13:30:00+00:00", False),  # 15 + 30 → 10:27 ↑ 10:30
+            # Alfa atrasado ocupa a vaga até agora + 5 (09:47); a outra está livre (09:42).
+            ("Beto", "2027-03-10T13:15:00+00:00", False),  # 09:42 → 10:12 ↑ 10:15
+            ("Caio", "2027-03-10T13:20:00+00:00", False),  # 09:47 → 10:17 ↑ 10:20
         ],
         "lavando": [("Alfa", None, True)],  # atrasado: sem horário no passado
     }
@@ -383,15 +385,15 @@ def test_cliente_ve_so_a_propria_previsao(
 
     resposta = como(cliente, "ana").get(f"{API}/fila")
 
-    # 2ª da fila, 2 vagas: 30 ÷ 2 + 60 = 75 min depois de 09:01 → 10:16 ↑ 10:20 (79 min).
+    # 2ª da fila, 2 vagas livres: começa já, às 09:01, + 60 → 10:01 ↑ 10:05 (64 min).
     assert resposta.json() == {
         "visao": "cliente",
         "meu": {
             "atendimento_id": pedido["id"],
             "status": "aguardando",
             "posicao": 2,
-            "previsto": "2027-03-10T13:20:00+00:00",
-            "minutos_restantes": 79,
+            "previsto": "2027-03-10T13:05:00+00:00",
+            "minutos_restantes": 64,
             "atrasado": False,
         },
         "previsao_ativa": True,
@@ -439,3 +441,94 @@ def test_sem_tempo_em_algum_carro_ninguem_recebe_previsao(
 
     assert corpo["previsao_ativa"] is True
     assert _previsoes(corpo)["fila"] == [("Alfa", None, None), ("Beto", None, None)]
+
+
+# --- PATCH /configuracoes com os tempos (uma chamada, uma transação) ----------------------------
+
+
+def historico_dos_tipos(consultar: Consultar) -> list[tuple[Any, ...]]:
+    return [
+        (h["servico_id"], h["campo"], h["valor_anterior"], h["valor_novo"], h["usuario_id"])
+        for h in consultar("SELECT * FROM servicos_historico ORDER BY id")
+    ]
+
+
+def test_salva_tempos_vagas_e_liga_numa_chamada_com_historico(
+    cliente: TestClient,
+    pessoas: dict[str, int],
+    no_banco: Callable[..., None],
+    consultar: Consultar,
+) -> None:
+    no_banco("UPDATE servicos SET duracao_min = NULL WHERE id = 2")
+    admin = como(cliente, "admin")
+
+    resposta = configurar(admin, vagas=3, previsao_ativa=True, duracoes={"1": 35, "2": 70, "3": 90})
+
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["previsao_ativa"] is True  # o tempo enviado completou a pendência
+    tempos = {s["id"]: s["duracao_min"] for s in consultar("SELECT id, duracao_min FROM servicos")}
+    assert tempos == {1: 35, 2: 70, 3: 90}
+    # O 3 não mudou (já era 90): sem linha.
+    assert historico_dos_tipos(consultar) == [
+        (1, "duracao_min", "30", "35", pessoas["admin"]),
+        (2, "duracao_min", None, "70", pessoas["admin"]),
+    ]
+    assert historico(consultar) == [
+        ("vagas", "2", "3", pessoas["admin"], None),
+        ("previsao_ativa", "0", "1", pessoas["admin"], None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("duracoes", "campo"),
+    [
+        ({"1": 40, "2": 3}, "body.duracoes.2"),  # fora da faixa
+        ({"1": 40, "2": 241}, "body.duracoes.2"),
+        ({"1": 40, "99": 30}, "body.duracoes.99"),  # tipo inexistente
+    ],
+)
+def test_um_valor_invalido_e_nada_e_gravado(
+    cliente: TestClient,
+    pessoas: dict[str, int],
+    consultar: Consultar,
+    duracoes: dict[str, int],
+    campo: str,
+) -> None:
+    admin = como(cliente, "admin")
+
+    resposta = configurar(admin, vagas=4, previsao_ativa=True, duracoes=duracoes)
+
+    assert resposta.status_code == 422
+    assert erro(resposta)["codigo"] == "dados_invalidos"
+    assert campo in [d["campo"] for d in erro(resposta)["detalhes"]]
+    tempos = {s["id"]: s["duracao_min"] for s in consultar("SELECT id, duracao_min FROM servicos")}
+    assert tempos == {1: 30, 2: 60, 3: 90}
+    assert historico(consultar) == []
+    assert historico_dos_tipos(consultar) == []
+
+
+def test_previsao_incompleta_desfaz_tambem_os_tempos(
+    cliente: TestClient,
+    pessoas: dict[str, int],
+    no_banco: Callable[..., None],
+    consultar: Consultar,
+) -> None:
+    no_banco("UPDATE servicos SET duracao_min = NULL WHERE id IN (2, 3)")
+
+    resposta = configurar(como(cliente, "admin"), previsao_ativa=True, duracoes={"1": 45, "2": 70})
+
+    assert resposta.status_code == 422
+    assert [d["campo"] for d in erro(resposta)["detalhes"]] == ["servicos.3.duracao_min"]
+    assert consultar("SELECT duracao_min FROM servicos WHERE id = 1")[0]["duracao_min"] == 30
+    assert historico_dos_tipos(consultar) == []
+
+
+def test_patch_do_servico_tambem_grava_o_historico(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar
+) -> None:
+    admin = como(cliente, "admin")
+
+    admin.patch(f"{API}/servicos/1", json={"duracao_min": 40})
+    admin.patch(f"{API}/servicos/1", json={"duracao_min": 40})  # igual: sem linha nova
+
+    assert historico_dos_tipos(consultar) == [(1, "duracao_min", "30", "40", pessoas["admin"])]

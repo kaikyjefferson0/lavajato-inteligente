@@ -437,6 +437,7 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
               </div>
               <DadosDoCarro atendimento={proximo.atendimento} />
               <p className="font-medium text-primary">{MOTIVO_DA_FILA[proximo.motivo]}</p>
+              <Termino previsto={proximo.previsto} atrasado={false} />
             </>
           ) : (
             <>
@@ -508,14 +509,7 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
               </>
             )}
           </p>
-          {previsto && (
-            <p className="flex items-center gap-1.5 text-sm font-medium">
-              <Clock aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-              <span>
-                previsão<span className="sr-only"> de término</span> <span className="numeros">{horaEmRecife(previsto)}</span>
-              </span>
-            </p>
-          )}
+          <Termino previsto={previsto} atrasado={false} className="text-sm" />
         </Item>
       ))}
     </ol>
@@ -569,11 +563,14 @@ function CancelarLavagem({
   )
 }
 
-/** Previsão de término de um carro em lavagem: "termina ~14:20" ou o selo "Passou do tempo". */
-function Termino({ previsto, atrasado }: Previsto) {
+/**
+ * Previsão de término (seção 8), igual na Fila, em Em lavagem e no Próximo da fila: "Termina ~14:35"
+ * com o relógio (o leitor de tela ouve "Termina por volta das 14:35"), ou o selo "Passou do tempo".
+ */
+function Termino({ previsto, atrasado, className }: Previsto & { className?: string }) {
   if (atrasado) {
     return (
-      <Badge variant="alerta">
+      <Badge variant="alerta" className={className}>
         <TriangleAlert aria-hidden="true" />
         Passou do tempo
       </Badge>
@@ -581,10 +578,13 @@ function Termino({ previsto, atrasado }: Previsto) {
   }
   if (!previsto) return null
   return (
-    <p className="text-muted-foreground">
-      termina <span aria-hidden="true">~</span>
-      <span className="sr-only">por volta das </span>
-      <span className="numeros font-medium text-foreground">{horaEmRecife(previsto)}</span>
+    <p className={cn('flex items-center gap-1.5 font-medium', className)}>
+      <Clock aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+      <span>
+        Termina <span aria-hidden="true">~</span>
+        <span className="sr-only">por volta das </span>
+        <span className="numeros">{horaEmRecife(previsto)}</span>
+      </span>
     </p>
   )
 }
@@ -1073,6 +1073,8 @@ export function Operador() {
   const naAgendaFiltrada = agenda.some((a) => a.origem === 'app' && a.horario_agendado)
   const ordem = (fila.data?.ordem ?? []).filter((i) => combina(i.atendimento))
   const lavando = (fila.data?.em_lavagem ?? []).filter(combina)
+  // Carros que passaram do tempo, contados em todas as vagas (não só nos da busca).
+  const atrasados = (fila.data?.em_lavagem ?? []).filter((a) => a.atrasado).length
   const prontos = (fila.data?.concluidos ?? []).filter(combina)
   const naAgenda = (doDia.data ?? []).filter((a) => a.origem === 'app' && a.status === 'agendado').length
   if (escolhida === null && doDia.data) setAba(naAgenda === 0 ? 'fila' : 'agenda')
@@ -1163,7 +1165,7 @@ export function Operador() {
               <Contador rotulo={trecho ? 'com essa placa' : 'na fila'}>{trecho ? ordem.length : fila.data.ordem.length}</Contador>
             )}
           </TabsTrigger>
-          <TabsTrigger value="lavagem">
+          <TabsTrigger value="lavagem" className="min-w-0 flex-wrap py-1.5 whitespace-normal">
             Em lavagem
             {fila.data &&
               (trecho ? (
@@ -1173,6 +1175,15 @@ export function Operador() {
                   {fila.data.em_lavagem.length} de {fila.data.vagas}
                 </Contador>
               ))}
+            {atrasados > 0 && (
+              <>
+                <span className="sr-only">;</span>{' '}
+                <Badge variant="alerta">
+                  <TriangleAlert aria-hidden="true" />
+                  {atrasados} passou do tempo
+                </Badge>
+              </>
+            )}
           </TabsTrigger>
           <TabsTrigger value="prontos">
             Prontos

@@ -2,6 +2,7 @@ import { ChevronDown, Droplets, KeyRound, LogOut, UserRound } from 'lucide-react
 import { useEffect, useRef } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router'
 import { toast } from 'sonner'
+import { podeSair } from '@/lib/saida'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -64,12 +65,17 @@ function MenuDoUsuario({ usuario }: { usuario: Usuario }) {
         <DropdownMenuItem
           disabled={sair.isPending}
           onSelect={() =>
-            sair.mutate(undefined, {
-              onSettled: () => {
-                toast('Você saiu da conta')
-                void navegar('/login', { replace: true })
-              },
-            })
+            // Com alteração não salva (ex.: Configurações do admin), pergunta antes de encerrar a sessão.
+            void podeSair().then(
+              (ok) =>
+                ok &&
+                sair.mutate(undefined, {
+                  onSettled: () => {
+                    toast('Você saiu da conta')
+                    void navegar('/login', { replace: true })
+                  },
+                }),
+            )
           }
         >
           <LogOut aria-hidden="true" />

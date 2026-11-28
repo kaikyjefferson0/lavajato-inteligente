@@ -1,11 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CircleAlert, Construction, Info, Wrench } from 'lucide-react'
-import { useId, useRef, useState, type FormEvent } from 'react'
-import { Link } from 'react-router'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { Link, useBlocker } from 'react-router'
 import { toast } from 'sonner'
 import { Carregando, ErroAoCarregar, Esqueleto } from '@/components/estado/Estados'
 import { Campo } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -21,6 +30,7 @@ import {
   type Pendencia,
   type Servico,
 } from '@/lib/agenda'
+import { registrarPerguntaDeSaida } from '@/lib/saida'
 import { useTituloDaPagina } from '@/lib/titulo'
 import { cn } from '@/lib/utils'
 
@@ -73,14 +83,14 @@ function pendenciasLocais(vagas: string, servicos: Servico[], tempos: Record<num
 }
 
 /** Erros da API por campo do formulário: "vagas" ou o id do tipo de lavagem. */
-function errosDaApi(erro: unknown, servicoId?: number): { vagas?: string; tempos: Record<number, string> } {
+function errosDaApi(erro: unknown): { vagas?: string; tempos: Record<number, string> } {
   const resultado: { vagas?: string; tempos: Record<number, string> } = { tempos: {} }
   if (!(erro instanceof ErroApi) || !Array.isArray(erro.detalhes)) return resultado
   for (const item of erro.detalhes as { campo?: unknown; mensagem?: unknown }[]) {
     if (typeof item.campo !== 'string' || typeof item.mensagem !== 'string') continue
-    const tipo = item.campo.match(/^servicos\.(\d+)\.duracao_min$/)
+    // "servicos.2.duracao_min" (pendência) ou "body.duracoes.2" (valor inválido no envio)
+    const tipo = item.campo.match(/^servicos\.(\d+)\.duracao_min$/) ?? item.campo.match(/^body\.duracoes\.(\d+)$/)
     if (tipo) resultado.tempos[Number(tipo[1])] = item.mensagem
-    else if (item.campo === 'body.duracao_min' && servicoId !== undefined) resultado.tempos[servicoId] = item.mensagem
     else if (item.campo === 'body.vagas' || item.campo === 'vagas') resultado.vagas = item.mensagem
   }
   return resultado
@@ -91,37 +101,16 @@ function errosDaApi(erro: unknown, servicoId?: number): { vagas?: string; tempos
 type Envio = {
   vagas: number
   previsao_ativa: boolean
-  tempos: { id: number; duracao_min: number }[]
+  /** Só os tempos que mudaram: {"<id do tipo>": minutos}. */
+  duracoes: Record<string, number>
 }
 
-/** Erro ao gravar o tempo de um tipo: guarda qual era, para marcar o campo certo. */
-class ErroNoTipo extends Error {
-  readonly servicoId: number
-  readonly causa: unknown
-
-  constructor(servicoId: number, causa: unknown) {
-    super(mensagemAmigavel(causa))
-    this.servicoId = servicoId
-    this.causa = causa
-  }
-}
-
+/** "Salvar" numa chamada só: vagas, interruptor e tempos entram numa transação (seção 8). */
 function useSalvarTempoPrevisto() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ vagas, previsao_ativa, tempos }: Envio) => {
-      // Primeiro os tempos: ligar a previsão depende deles.
-      for (const t of tempos) {
-        try {
-          await api.patch<Servico>(`/servicos/${t.id}`, { duracao_min: t.duracao_min })
-        } catch (erro) {
-          throw new ErroNoTipo(t.id, erro)
-        }
-      }
-      return api.patch<Configuracoes>('/configuracoes', { vagas, previsao_ativa })
-    },
+    mutationFn: (envio: Envio) => api.patch<Configuracoes>('/configuracoes', envio),
     onSuccess: (config) => queryClient.setQueryData(CHAVES.configuracoes, config),
-    // Sucesso ou erro: o que já foi gravado (tempos) precisa aparecer na tela.
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: ['servicos'] }),
@@ -129,6 +118,103 @@ function useSalvarTempoPrevisto() {
         queryClient.invalidateQueries({ queryKey: CHAVES.fila }),
       ]),
   })
+}
+
+/**
+ * Sair com alterações não salvas pergunta antes: navegação dentro do app (link "Abrir operação",
+ * "Trocar senha" do menu) pelo `useBlocker`; o "Sair" do menu pela pergunta registrada em
+ * `lib/saida.ts` (ele encerra a sessão antes de navegar); fechar ou recarregar a aba pelo
+ * `beforeunload` do navegador (o texto da caixa é do próprio navegador).
+ */
+function useSaidaProtegida(alterado: boolean) {
+  // O foco de antes da pergunta, para devolver em "Continuar editando" (o diálogo não tem gatilho).
+  const focoAntes = useRef<HTMLElement | null>(null)
+  const guardarFoco = useCallback(() => {
+    focoAntes.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }, [])
+  const bloqueio = useBlocker(({ currentLocation, nextLocation }) => {
+    const bloquear =
+      alterado && currentLocation.pathname !== nextLocation.pathname && nextLocation.pathname !== '/login'
+    if (bloquear) guardarFoco()
+    return bloquear
+  })
+  const [respondendo, setRespondendo] = useState<((sair: boolean) => void) | null>(null)
+  const perguntando = bloqueio.state === 'blocked' || respondendo !== null
+
+  useEffect(() => {
+    if (!alterado) return
+    const aoFechar = (evento: BeforeUnloadEvent) => evento.preventDefault()
+    window.addEventListener('beforeunload', aoFechar)
+    return () => window.removeEventListener('beforeunload', aoFechar)
+  }, [alterado])
+
+  useEffect(() => {
+    registrarPerguntaDeSaida(
+      alterado
+        ? () => {
+            guardarFoco()
+            return new Promise<boolean>((resolver) => setRespondendo(() => resolver))
+          }
+        : null,
+    )
+    return () => registrarPerguntaDeSaida(null)
+  }, [alterado, guardarFoco])
+
+  const responder = useCallback(
+    (sair: boolean) => {
+      if (bloqueio.state === 'blocked') {
+        if (sair) bloqueio.proceed()
+        else bloqueio.reset()
+      }
+      respondendo?.(sair)
+      setRespondendo(null)
+    },
+    [bloqueio, respondendo],
+  )
+
+  /** Ao fechar com "Continuar editando": o foco volta ao link ou item que a pessoa usou. */
+  const devolverFoco = useCallback((evento: Event) => {
+    const alvo = focoAntes.current
+    focoAntes.current = null
+    if (alvo?.isConnected) {
+      evento.preventDefault()
+      alvo.focus()
+    }
+  }, [])
+
+  return { perguntando, responder, devolverFoco }
+}
+
+function SairSemSalvar({
+  aberto,
+  responder,
+  devolverFoco,
+}: {
+  aberto: boolean
+  responder: (sair: boolean) => void
+  devolverFoco: (evento: Event) => void
+}) {
+  return (
+    <AlertDialog open={aberto} onOpenChange={(abrir) => !abrir && responder(false)}>
+      <AlertDialogContent
+        onCloseAutoFocus={devolverFoco}
+        className="data-[size=default]:max-w-[calc(100%-2rem)] data-[size=default]:sm:max-w-md"
+      >
+        <AlertDialogHeader className="place-items-start text-left">
+          <AlertDialogTitle className="text-xl leading-snug font-bold">Sair sem salvar?</AlertDialogTitle>
+          <AlertDialogDescription className="text-base">
+            As mudanças em Tempo previsto ainda não foram salvas e vão se perder.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter className="flex-col">
+          <AlertDialogCancel size="lg">Continuar editando</AlertDialogCancel>
+          <Button variant="destructive" size="lg" onClick={() => responder(true)}>
+            Sair sem salvar
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 }
 
 function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servicos: Servico[] }) {
@@ -155,6 +241,7 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
     vagas !== String(config.vagas) ||
     ligada !== config.previsao_ativa ||
     servicos.some((s) => (tempos[s.id] ?? '') !== (s.duracao_min === null ? '' : String(s.duracao_min)))
+  const saida = useSaidaProtegida(alterado && !salvar.isPending)
 
   function mudarTempo(servicoId: number, valor: string) {
     const limpo = valor.replace(/\D/g, '').slice(0, 3)
@@ -202,21 +289,21 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
     if (novoErroVagas) return focar('vagas')
     if (primeiroTipo) return focar(primeiroTipo.id)
 
-    const mudados = servicos
-      .map((s) => ({ id: s.id, duracao_min: numero(tempos[s.id] ?? '') }))
-      .filter((t): t is { id: number; duracao_min: number } => t.duracao_min !== null && t.duracao_min !== original.get(t.id))
-    // Com pendência, a previsão não liga (o interruptor já está bloqueado).
-    const previsao_ativa = ligada
+    const duracoes: Record<string, number> = {}
+    for (const s of servicos) {
+      const minutos = numero(tempos[s.id] ?? '')
+      if (minutos !== null && minutos !== original.get(s.id)) duracoes[String(s.id)] = minutos
+    }
 
-    salvar.mutateAsync({ vagas: Number(vagas), previsao_ativa, tempos: mudados }).then(
+    salvar.mutateAsync({ vagas: Number(vagas), previsao_ativa: ligada, duracoes }).then(
       (salvo) => {
         setVagas(String(salvo.vagas))
         setLigada(salvo.previsao_ativa)
         toast('Configurações salvas')
       },
       (erro: unknown) => {
-        const causa = erro instanceof ErroNoTipo ? erro.causa : erro
-        const porCampo = errosDaApi(causa, erro instanceof ErroNoTipo ? erro.servicoId : undefined)
+        const causa = erro
+        const porCampo = errosDaApi(causa)
         if (porCampo.vagas) setErroVagas(porCampo.vagas)
         if (Object.keys(porCampo.tempos).length) setErrosTempo((e) => ({ ...e, ...porCampo.tempos }))
         const primeiro = porCampo.vagas ? 'vagas' : Object.keys(porCampo.tempos).map(Number)[0]
@@ -240,6 +327,7 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
       aria-labelledby={`${id}-titulo`}
       className="space-y-6 rounded-xl border bg-card p-4 shadow-sm sm:p-6"
     >
+      <SairSemSalvar aberto={saida.perguntando} responder={saida.responder} devolverFoco={saida.devolverFoco} />
       <div>
         <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
           Tempo previsto
@@ -355,9 +443,10 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
             <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <div>
               <p className="font-medium">Para ligar, falta:</p>
-              <ul className="mt-0.5 list-disc pl-5">
+              <ul className="mt-0.5 space-y-1">
                 {pendencias.map((p) => (
-                  <li key={p.campo}>
+                  <li key={p.campo} className="flex items-start gap-2">
+                    <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-current" />
                     <button
                       type="button"
                       onClick={() => focarPendencia(p.campo)}

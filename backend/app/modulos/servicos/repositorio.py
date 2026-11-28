@@ -41,9 +41,39 @@ def buscar(conexao: Conexao, servico_id: int) -> Any:
     ).fetchone()
 
 
-def mudar_duracao(conexao: Conexao, servico_id: int, duracao_min: int, agora: datetime) -> bool:
-    cursor = conexao.execute(
+def mudar_duracao(
+    conexao: Conexao, servico_id: int, duracao_min: int, *, agora: datetime, usuario_id: int
+) -> bool:
+    """Grava o tempo e, se mudou, uma linha em `servicos_historico`. False se o tipo não existe.
+
+    Quem chama abre a transação: o tempo e o histórico entram juntos.
+    """
+    linha = conexao.execute(
+        "SELECT duracao_min FROM servicos WHERE id = ?", (servico_id,)
+    ).fetchone()
+    if linha is None:
+        return False
+    anterior = linha["duracao_min"]
+    if anterior == duracao_min:
+        return True
+    conexao.execute(
         "UPDATE servicos SET duracao_min = ?, atualizado_em = ? WHERE id = ?",
         (duracao_min, iso(agora), servico_id),
     )
-    return cursor.rowcount > 0
+    conexao.execute(
+        "INSERT INTO servicos_historico "
+        "(servico_id, campo, valor_anterior, valor_novo, alterado_em, usuario_id) "
+        "VALUES (?, 'duracao_min', ?, ?, ?, ?)",
+        (
+            servico_id,
+            None if anterior is None else str(anterior),
+            str(duracao_min),
+            iso(agora),
+            usuario_id,
+        ),
+    )
+    return True
+
+
+def ids_existentes(conexao: Conexao) -> set[int]:
+    return {linha["id"] for linha in conexao.execute("SELECT id FROM servicos").fetchall()}

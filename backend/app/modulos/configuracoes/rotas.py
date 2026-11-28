@@ -2,7 +2,8 @@
 
 A tela do cliente usa os dias de funcionamento, a antecedência e o horizonte para montar os
 botões de data; a grade de cada dia vem de GET /horarios-disponiveis. Nesta versão o PATCH
-aceita `vagas` e `previsao_ativa` (seção 8); as outras chaves entram no painel do admin.
+aceita `vagas`, `previsao_ativa` e `duracoes` (o tempo de cada tipo de lavagem, seção 8), tudo
+numa transação; as outras chaves entram no painel do admin.
 """
 
 from typing import Annotated, Any
@@ -20,6 +21,7 @@ from app.modulos.configuracoes.previsao import (
     pendencias_da_previsao,
 )
 from app.modulos.configuracoes.repositorio import Configuracoes, gravar, ler_configuracoes
+from app.modulos.servicos import repositorio as servicos
 
 router = APIRouter(prefix="/configuracoes", tags=["configurações"])
 
@@ -49,6 +51,8 @@ class MudancaDeConfiguracoes(BaseModel):
 
     vagas: Annotated[int, Field(ge=1, le=20)] | None = None
     previsao_ativa: bool | None = None
+    # {"<id do tipo de lavagem>": minutos}: o "Salvar" da tela grava tudo numa chamada só.
+    duracoes: dict[int, Annotated[int, Field(ge=5, le=240)]] | None = None
 
 
 def _visiveis(conexao: Any, c: Configuracoes, papel: str) -> dict[str, Any]:
@@ -93,10 +97,32 @@ def ler(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep) -> Any:
 def mudar(
     dados: MudancaDeConfiguracoes, admin: AdminDep, conexao: ConexaoDep, agora: AgoraDep
 ) -> Any:
-    """Só as chaves enviadas mudam. Ligar `previsao_ativa` exige `vagas ≥ 1` e todos os tipos
-    ativos com tempo; senão **422** `previsao_incompleta`, com a lista do que falta em `detalhes`.
-    Cada chave alterada grava uma linha em `configuracoes_historico`, na mesma transação."""
+    """Só as chaves enviadas mudam, todas numa transação: se qualquer valor for inválido, nada é
+    gravado. `duracoes` grava o tempo de cada tipo (5 a 240 min; tipo inexistente → 422), com uma
+    linha em `servicos_historico` por tipo alterado. Ligar `previsao_ativa` exige `vagas ≥ 1` e
+    todos os tipos ativos com tempo (já contando os tempos enviados); senão **422**
+    `previsao_incompleta`, com a lista do que falta em `detalhes`. Cada chave alterada grava uma
+    linha em `configuracoes_historico`."""
     with transacao_imediata(conexao):
+        if dados.duracoes:
+            desconhecidos = sorted(set(dados.duracoes) - servicos.ids_existentes(conexao))
+            if desconhecidos:
+                raise ErroApp(
+                    422,
+                    "dados_invalidos",
+                    "Confira os dados enviados",
+                    detalhes=[
+                        {
+                            "campo": f"body.duracoes.{i}",
+                            "mensagem": "Tipo de lavagem não encontrado",
+                        }
+                        for i in desconhecidos
+                    ],
+                )
+            for servico_id, minutos in sorted(dados.duracoes.items()):
+                servicos.mudar_duracao(
+                    conexao, servico_id, minutos, agora=agora, usuario_id=admin.id
+                )
         atual = ler_configuracoes(conexao)
         vagas = dados.vagas if dados.vagas is not None else atual.vagas
         ligar = dados.previsao_ativa if dados.previsao_ativa is not None else atual.previsao_ativa

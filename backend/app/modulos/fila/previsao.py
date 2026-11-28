@@ -3,27 +3,29 @@
 O "agora" chega por parâmetro e a ordem é a MESMA de `calcular_ordem_da_fila`: quem chama passa
 os itens na ordem calculada, cada um com a duração do seu tipo de lavagem.
 
-Fórmula (uma aproximação, combinada com o dono do produto; não "corrigir" sem combinar):
+Simulação das vagas (decidida em 28/11/2026, no lugar da fórmula do "balde"):
 
-    restante_em_lavagem = Σ max(0, duracao_i - (agora - iniciado_em_i))
-    para o item na posição k da fila (0 = primeiro):
-        frente   = Σ duracao dos itens 0..k-1
-        espera   = (restante_em_lavagem + frente) ÷ vagas
-        previsto = agora + espera + duracao_do_proprio
-    em_lavagem: previsto = iniciado_em + duracao; se já passou → atrasado, sem horário
+    cada vaga tem a hora em que fica livre (agora, se está vazia)
+    cada carro em_lavagem ocupa uma vaga até iniciado_em + duração;
+        se já passou (atrasado), ocupa até agora + 5 min
+    percorrendo a fila NA ORDEM: o carro começa na vaga que fica livre primeiro,
+        termina em início + duração do próprio serviço, e a vaga fica livre nesse término
+    previsto = término, arredondado para cima em blocos de 5 min
+    em_lavagem: previsto = iniciado_em + duração; atrasado → sem horário (nunca no passado)
 
-Por que é aproximação: trata as vagas como um "balde" de minutos dividido igualmente, em vez de
-simular qual vaga libera primeiro. Com durações parecidas o erro é pequeno; com uma lavagem longa
-na frente de várias curtas, o horário pode sair alguns minutos cedo ou tarde. A tela diz "por
-volta de" e arredonda para cima em blocos de 5 min para não prometer exatidão.
+Continua sendo uma estimativa: não sabe de quem ainda vai chegar e passar na frente pela
+prioridade, nem quanto o operador demora entre um carro e outro. A tela diz "por volta de".
 """
 
+import heapq
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 BLOCO_MIN = 5
+# Um carro que passou do tempo ainda ocupa a vaga: supõe-se que termina logo.
+FOLGA_DO_ATRASADO = timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -68,21 +70,26 @@ def calcular_previsao(
         raise ValueError("vagas precisa ser pelo menos 1")
     previsoes: dict[int, Previsao] = {}
 
-    restante = timedelta()
+    # Hora em que cada vaga fica livre (heap: a primeira a liberar sai primeiro).
+    livres: list[datetime] = []
     for carro in em_lavagem:
         fim = carro.iniciado_em + timedelta(minutes=carro.duracao_min)
-        restante += max(timedelta(), fim - agora)
         if fim < agora:
             previsoes[carro.id] = Previsao(carro.id, None, atrasado=True)
+            livres.append(agora + FOLGA_DO_ATRASADO)
         else:
             previsoes[carro.id] = Previsao(carro.id, arredondar_para_cima(fim), atrasado=False)
+            livres.append(fim)
+    livres.extend([agora] * max(0, vagas - len(livres)))
+    heapq.heapify(livres)
+    # Mais carros lavando que vagas (o admin diminuiu as vagas): a fila só anda quando sobrarem
+    # `vagas` ocupadas, então as que liberam primeiro não contam como vaga livre.
+    while len(livres) > vagas:
+        heapq.heappop(livres)
 
-    frente = timedelta()
     for item in ordem:
-        duracao = timedelta(minutes=item.duracao_min)
-        espera = (restante + frente) / vagas
-        previsoes[item.id] = Previsao(
-            item.id, arredondar_para_cima(agora + espera + duracao), atrasado=False
-        )
-        frente += duracao
+        inicio = heapq.heappop(livres)
+        termino = inicio + timedelta(minutes=item.duracao_min)
+        previsoes[item.id] = Previsao(item.id, arredondar_para_cima(termino), atrasado=False)
+        heapq.heappush(livres, termino)
     return previsoes

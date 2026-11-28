@@ -133,7 +133,7 @@ function isoSemMs(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, '+00:00')
 }
 
-/** A mesma fórmula de `calcular_previsao` (backend/app/modulos/fila/previsao.py). */
+/** A mesma simulação das vagas de `calcular_previsao` (backend/app/modulos/fila/previsao.py). */
 export function previsoesFalsas(
   ordem: Atendimento[],
   lavando: Atendimento[],
@@ -142,17 +142,25 @@ export function previsoesFalsas(
   vagas: number,
 ): Map<number, Previsto> {
   const resultado = new Map<number, Previsto>()
-  let restante = 0
+  const livres: number[] = []
   for (const a of lavando) {
     const fim = new Date(a.iniciado_em!).getTime() + duracao(a) * 60_000
-    restante += Math.max(0, fim - agora)
-    resultado.set(a.id, fim < agora ? { previsto: null, atrasado: true } : { previsto: isoSemMs(arredondar(fim)), atrasado: false })
+    if (fim < agora) {
+      resultado.set(a.id, { previsto: null, atrasado: true })
+      livres.push(agora + 5 * 60_000)
+    } else {
+      resultado.set(a.id, { previsto: isoSemMs(arredondar(fim)), atrasado: false })
+      livres.push(fim)
+    }
   }
-  let frente = 0
+  while (livres.length < vagas) livres.push(agora)
+  livres.sort((x, y) => x - y)
+  while (livres.length > vagas) livres.shift()
   for (const a of ordem) {
-    const d = duracao(a) * 60_000
-    resultado.set(a.id, { previsto: isoSemMs(arredondar(agora + (restante + frente) / vagas + d)), atrasado: false })
-    frente += d
+    livres.sort((x, y) => x - y)
+    const termino = livres.shift()! + duracao(a) * 60_000
+    resultado.set(a.id, { previsto: isoSemMs(arredondar(termino)), atrasado: false })
+    livres.push(termino)
   }
   return resultado
 }
@@ -219,10 +227,10 @@ export function servidorFalso(opcoes: Opcoes = {}) {
     return { data: dia, capacidade: CONFIGURACOES.vagas, horarios, motivo: null }
   }
 
-  function pendencias(vagas: number): Pendencia[] {
+  function pendencias(vagas: number, servicos: Servico[] = estado.servicos): Pendencia[] {
     const lista: Pendencia[] = []
     if (vagas < 1) lista.push({ campo: 'vagas', mensagem: 'Informe quantos carros são lavados ao mesmo tempo' })
-    for (const s of estado.servicos) {
+    for (const s of servicos) {
       if (s.ativo && s.duracao_min === null) {
         lista.push({ campo: `servicos.${s.id}.duracao_min`, mensagem: `Informe o tempo da ${s.nome}` })
       }
@@ -284,15 +292,27 @@ export function servidorFalso(opcoes: Opcoes = {}) {
           },
         })
       }
-      if (corpo.previsao_ativa === true && pendencias(vagas).length) {
+      // Como a API: tudo numa transação. Qualquer tempo inválido → 422 e nada é gravado.
+      const duracoes = (corpo.duracoes ?? {}) as Record<string, unknown>
+      const invalidos = Object.entries(duracoes)
+        .filter(([id, min]) => !estado.servicos.some((s) => s.id === Number(id)) || typeof min !== 'number' || min < 5 || min > 240)
+        .map(([id]) => ({ campo: `body.duracoes.${id}`, mensagem: 'Informe de 5 a 240 minutos' }))
+      if (invalidos.length) {
+        return respostaJson(422, { erro: { codigo: 'dados_invalidos', mensagem: 'Confira os dados enviados', detalhes: invalidos } })
+      }
+      const tentativa = estado.servicos.map((s) =>
+        String(s.id) in duracoes ? { ...s, duracao_min: duracoes[String(s.id)] as number } : s,
+      )
+      if (corpo.previsao_ativa === true && pendencias(vagas, tentativa).length) {
         return respostaJson(422, {
           erro: {
             codigo: 'previsao_incompleta',
             mensagem: 'Para mostrar o tempo previsto, preencha o que falta',
-            detalhes: pendencias(vagas),
+            detalhes: pendencias(vagas, tentativa),
           },
         })
       }
+      estado.servicos = tentativa
       estado.config = {
         ...estado.config,
         vagas,

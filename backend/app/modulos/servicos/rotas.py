@@ -54,13 +54,16 @@ class MudancaDeServico(BaseModel):
 def mudar(
     servico_id: int,
     dados: MudancaDeServico,
-    _: AdminDep,
+    admin: AdminDep,
     conexao: ConexaoDep,
     agora: AgoraDep,
 ) -> Any:
-    """`duracao_min` de 5 a 240. Depois confere o interruptor do tempo previsto (seção 8)."""
+    """`duracao_min` de 5 a 240, com uma linha em `servicos_historico` se mudou. Depois confere o
+    interruptor do tempo previsto (seção 8). A tela do admin salva pelo PATCH /configuracoes."""
     with transacao_imediata(conexao):
-        if not repositorio.mudar_duracao(conexao, servico_id, dados.duracao_min, agora):
+        if not repositorio.mudar_duracao(
+            conexao, servico_id, dados.duracao_min, agora=agora, usuario_id=admin.id
+        ):
             raise ErroApp(404, "nao_encontrado", "Tipo de lavagem não encontrado")
         desligar_se_incompleta(conexao, agora)
     return repositorio.para_dict(repositorio.buscar(conexao, servico_id))

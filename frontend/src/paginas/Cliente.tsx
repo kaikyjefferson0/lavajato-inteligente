@@ -588,16 +588,16 @@ function textoDaPrevisao(lugar: MeuLugar | null): ReactNode {
   if (!lugar) return null
   if (lugar.atrasado) return 'Está levando um pouco mais que o previsto'
   if (!lugar.previsto) return null
+  // O mesmo texto na fila e lavando: "Pronto por volta de 14:35".
   const hora = <span className="numeros">{horaEmRecife(lugar.previsto)}</span>
-  if (lugar.status === 'em_lavagem') return <>Previsão de término: {hora}</>
   return (
     <>
       Pronto por volta de {hora}
-      {/* Os minutos mudam a cada atualização: fora da leitura automática (a frase está numa região
-          aria-live), para o leitor de tela não repetir tudo a cada minuto. O horário já diz o mesmo. */}
-      {lugar.minutos_restantes !== null && (
-        <span aria-hidden="true" className="font-normal whitespace-nowrap text-muted-foreground">
-          {' '}
+      {/* Na fila, "(cerca de 25 min)" embaixo. Os minutos mudam a cada atualização: ficam fora da
+          leitura automática (a frase está numa região aria-live), para o leitor de tela não repetir
+          tudo a cada minuto. O horário já diz o mesmo. */}
+      {lugar.status === 'aguardando' && lugar.minutos_restantes !== null && (
+        <span aria-hidden="true" className="block text-base font-normal text-muted-foreground">
           ({cercaDe(lugar.minutos_restantes)})
         </span>
       )}
