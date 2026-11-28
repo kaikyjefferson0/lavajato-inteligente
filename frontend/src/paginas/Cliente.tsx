@@ -598,7 +598,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
         {naFila ? (
           <Situacao
             icone={<Hourglass aria-hidden="true" className={icone} />}
-            titulo={posicao ? `Você é o ${ordinal(posicao)} da fila` : 'Você está na fila'}
+            titulo={posicao ? `Posição na fila: ${ordinal(posicao)}` : 'Você está na fila'}
             texto={
               atendimento.chegada_em && (
                 <>

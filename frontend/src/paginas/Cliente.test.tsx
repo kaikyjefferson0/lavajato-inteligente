@@ -274,7 +274,7 @@ describe('Acompanhar a lavagem', () => {
       .find((e) => e.getAttribute('aria-current') === 'step')
   }
 
-  it('na fila: "Você é o 3º da fila", na etapa Na fila, sem remarcar nem cancelar e sem dado dos outros', async () => {
+  it('na fila: "Posição na fila: 3º", na etapa Na fila, sem remarcar nem cancelar e sem dado dos outros', async () => {
     const { enviados } = servidorFalso({
       atendimentos: [
         // Ana já veio antes (Retorno): os dois novos passam na frente (N=2).
@@ -285,7 +285,7 @@ describe('Acompanhar a lavagem', () => {
     })
     renderizarEm('/cliente')
 
-    expect(await screen.findByText('Você é o 3º da fila')).toBeInTheDocument()
+    expect(await screen.findByText('Posição na fila: 3º')).toBeInTheDocument()
     expect(etapaAtual()).toHaveTextContent('Na fila (agora)')
     expect(screen.getByText('Agendado')).toHaveTextContent('Agendado (feito)')
     expect(screen.getByText('08:58')).toBeInTheDocument()
@@ -301,7 +301,7 @@ describe('Acompanhar a lavagem', () => {
     })
     renderizarEm('/cliente')
 
-    expect(await screen.findByText('Você é o 1º da fila')).toBeInTheDocument()
+    expect(await screen.findByText('Posição na fila: 1º')).toBeInTheDocument()
     expect(screen.getByText(/Você é o próximo a lavar/)).toBeInTheDocument()
   })
 
@@ -365,7 +365,7 @@ describe('Acompanhar a lavagem', () => {
       atendimentos: [atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: '2027-03-10T11:58:00+00:00', cliente_novo: true })],
     })
     const { queryClient } = renderizarEm('/cliente')
-    await screen.findByText('Você é o 1º da fila')
+    await screen.findByText('Posição na fila: 1º')
 
     const opcoes = queryClient.getQueryCache().find({ queryKey: ['atendimentos', 'meus'] })!.options as {
       refetchInterval: (q: unknown) => number | false

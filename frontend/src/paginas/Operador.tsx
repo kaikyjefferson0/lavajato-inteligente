@@ -1,4 +1,4 @@
-import { CarFront, Check, CircleCheck, Play, Plus, Repeat, Search, Sparkles, Timer, UserX, X } from 'lucide-react'
+import { CarFront, Check, ChevronDown, CircleCheck, Play, Plus, Repeat, Search, Sparkles, Timer, UserX, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
@@ -145,22 +145,53 @@ function ConfirmarNaoCompareceu({
 }
 
 /**
- * Foca o próximo "Chegou" da lista (ou a própria lista): o botão tocado some depois da ação.
+ * Foca o próximo "Chegou" da lista (ou o resumo "Já passaram"): o botão tocado some depois da ação.
  * O do atendimento que acabou de mudar fica de fora, mesmo que a lista ainda não tenha atualizado.
  */
-function focarProximaAcao(lista: HTMLElement | null, feito: number) {
+function focarProximaAcao(area: HTMLElement | null, feito: number) {
   requestAnimationFrame(() => {
-    const proximo = lista?.querySelector<HTMLElement>(`[data-acao="chegou"]:not([data-atendimento="${feito}"])`)
-    ;(proximo ?? lista)?.focus()
+    // O próximo "Chegou"; sem nenhum, o resumo "Já passaram (n)", que é para onde o cliente foi.
+    const proximo =
+      area?.querySelector<HTMLElement>(`[data-acao="chegou"]:not([data-atendimento="${feito}"])`) ??
+      area?.querySelector<HTMLElement>('summary')
+    ;(proximo ?? area)?.focus()
   })
 }
 
-function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
+/** Quem já chegou, faltou ou cancelou: fica no fim, recolhido, para a lista de cima ser só de quem falta chegar. */
+function JaPassaram({ itens, aberto }: { itens: Atendimento[]; aberto: boolean }) {
+  if (itens.length === 0) return null
+  return (
+    <details open={aberto || undefined} className="group rounded-xl border bg-card">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-4 py-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <span>
+          Já passaram <span className="numeros">({itens.length})</span>
+        </span>
+        <ChevronDown aria-hidden="true" className="size-5 transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+      </summary>
+      <ul className="space-y-3 px-4 pb-4" aria-label="Já passaram">
+        {itens.map((a) => (
+          <Item key={a.id} inicio={<span className="numeros text-xl font-bold text-muted-foreground">{a.horario_agendado}</span>}>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-lg font-semibold">{a.nome_cliente}</p>
+              <SeloDeStatus status={a.status} />
+            </div>
+            <DadosDoCarro atendimento={a} />
+          </Item>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+function AgendaDoDia({ itens, buscando }: { itens: Atendimento[]; buscando: boolean }) {
   const id = useId()
   const mudar = useMudarStatus()
-  const lista = useRef<HTMLUListElement>(null)
+  const lista = useRef<HTMLDivElement>(null)
   const [emAndamento, setEmAndamento] = useState<number | null>(null)
   const agendados = itens.filter((a) => a.origem === 'app' && a.horario_agendado)
+  const paraChegar = agendados.filter((a) => a.status === 'agendado')
+  const passaram = agendados.filter((a) => a.status !== 'agendado')
   // "Não compareceu" só a partir do horário marcado (a API recusa antes): ninguém está atrasado ainda.
   const agora = horaEmRecife(new Date())
 
@@ -210,55 +241,63 @@ function AgendaDoDia({ itens }: { itens: Atendimento[] }) {
   }
 
   return (
-    <ul ref={lista} tabIndex={-1} className="space-y-3 focus:outline-none" aria-label="Agenda do dia">
-      {agendados.map((a) => {
-        const enviando = emAndamento === a.id
-        // Os botões repetem em toda linha: o nome e a hora dizem de quem é cada um.
-        const descritor = `${id}-${a.id}`
-        return (
-          <Item
-            key={a.id}
-            inicio={<span className="numeros text-xl font-bold">{a.horario_agendado}</span>}
-            acoes={
-              a.status === 'agendado' ? (
-                <>
-                  <Button
-                    size="lg"
-                    className="sm:min-w-36"
-                    data-acao="chegou"
-                    data-atendimento={a.id}
-                    aria-describedby={descritor}
-                    aria-disabled={enviando || undefined}
-                    aria-busy={enviando || undefined}
-                    onClick={() => acao(a, 'aguardando')}
-                  >
-                    <Check aria-hidden="true" className="size-5" />
-                    {enviando ? 'Salvando…' : 'Chegou'}
-                  </Button>
-                  {a.horario_agendado !== null && agora >= a.horario_agendado && (
-                    <ConfirmarNaoCompareceu
-                      atendimento={a}
-                      enviando={enviando}
-                      descritor={descritor}
-                      aoConfirmar={(fechar) => acao(a, 'nao_compareceu', fechar)}
-                    />
-                  )}
-                </>
-              ) : undefined
-            }
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <p id={descritor} className="text-lg font-semibold">
-                {a.nome_cliente}
-                <span className="sr-only">, {a.horario_agendado}</span>
-              </p>
-              <SeloDeStatus status={a.status} />
-            </div>
-            <DadosDoCarro atendimento={a} />
-          </Item>
-        )
-      })}
-    </ul>
+    <div ref={lista} tabIndex={-1} className="space-y-4 focus:outline-none">
+      {paraChegar.length === 0 ? (
+        <Vazio titulo="Ninguém para chegar" texto="Todos os agendados de hoje já chegaram, faltaram ou cancelaram." />
+      ) : (
+        <ul className="space-y-3" aria-label="Agenda do dia">
+          {paraChegar.map((a) => {
+            const enviando = emAndamento === a.id
+            // Os botões repetem em toda linha: o nome e a hora dizem de quem é cada um.
+            const descritor = `${id}-${a.id}`
+            return (
+              <Item
+                key={a.id}
+                inicio={<span className="numeros text-xl font-bold">{a.horario_agendado}</span>}
+                acoes={
+                  a.status === 'agendado' ? (
+                    <>
+                      <Button
+                        size="lg"
+                        className="sm:min-w-36"
+                        data-acao="chegou"
+                        data-atendimento={a.id}
+                        aria-describedby={descritor}
+                        aria-disabled={enviando || undefined}
+                        aria-busy={enviando || undefined}
+                        onClick={() => acao(a, 'aguardando')}
+                      >
+                        <Check aria-hidden="true" className="size-5" />
+                        {enviando ? 'Salvando…' : 'Chegou'}
+                      </Button>
+                      {a.horario_agendado !== null && agora >= a.horario_agendado && (
+                        <ConfirmarNaoCompareceu
+                          atendimento={a}
+                          enviando={enviando}
+                          descritor={descritor}
+                          aoConfirmar={(fechar) => acao(a, 'nao_compareceu', fechar)}
+                        />
+                      )}
+                    </>
+                  ) : undefined
+                }
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <p id={descritor} className="text-lg font-semibold">
+                    {a.nome_cliente}
+                    <span className="sr-only">, {a.horario_agendado}</span>
+                  </p>
+                  <SeloDeStatus status={a.status} />
+                </div>
+                <DadosDoCarro atendimento={a} />
+              </Item>
+            )
+          })}
+        </ul>
+      )}
+      {/* Com a busca ativa, abre: o carro procurado pode estar só aqui. */}
+      <JaPassaram key={buscando ? 'buscando' : 'normal'} itens={passaram} aberto={buscando} />
+    </div>
   )
 }
 
@@ -966,7 +1005,8 @@ export function Operador() {
   const hoje = hojeEmRecife()
   const doDia = useAtendimentosDoDia(hoje)
   const fila = useFilaDaEquipe()
-  const [aba, setAba] = useState<Aba>('agenda')
+  // A aba inicial depende de haver alguém para chegar: decidida uma vez, quando a agenda chega.
+  const [escolhida, setAba] = useState<Aba | null>(null)
   const [busca, setBusca] = useState('')
   const trecho = trechoDePlaca(busca)
   const combina = (a: Atendimento) => !trecho || a.placa.includes(trecho)
@@ -977,6 +1017,8 @@ export function Operador() {
   const lavando = (fila.data?.em_lavagem ?? []).filter(combina)
   const prontos = (fila.data?.concluidos ?? []).filter(combina)
   const naAgenda = (doDia.data ?? []).filter((a) => a.origem === 'app' && a.status === 'agendado').length
+  if (escolhida === null && doDia.data) setAba(naAgenda === 0 ? 'fila' : 'agenda')
+  const aba: Aba = escolhida ?? 'agenda'
   /** Em quais abas aparece uma placa (a mesma conta da tela, para a troca automática). */
   function abasCom(t: string): Aba[] {
     const tem = (a: Atendimento) => a.placa.includes(t)
@@ -1087,7 +1129,7 @@ export function Operador() {
         </TabsList>
         <TabsContent value="agenda" className="mt-4">
           {conteudo(doDia, 'a agenda', () =>
-            trecho && !naAgendaFiltrada ? <SemResultado busca={buscaVisivel} /> : <AgendaDoDia itens={agenda} />,
+            trecho && !naAgendaFiltrada ? <SemResultado busca={buscaVisivel} /> : <AgendaDoDia itens={agenda} buscando={Boolean(trecho)} />,
           )}
         </TabsContent>
         <TabsContent value="fila" className="mt-4">
