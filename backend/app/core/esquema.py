@@ -281,6 +281,16 @@ V6_TROCA_DE_SENHA = Migracao(
     ),
 )
 
+V7_MOTIVO_NO_HISTORICO = Migracao(
+    7,
+    "motivo no histórico de configurações",
+    (
+        # Quando o sistema muda uma configuração sozinho (ex.: a previsão "desligada
+        # automaticamente"), o motivo fica aqui e `usuario_id` fica NULL.
+        "ALTER TABLE configuracoes_historico ADD COLUMN motivo TEXT",
+    ),
+)
+
 # Lista oficial, em ordem. Só acrescente no final.
 MIGRACOES: tuple[Migracao, ...] = (
     V1_USUARIOS_E_SESSOES,
@@ -289,6 +299,7 @@ MIGRACOES: tuple[Migracao, ...] = (
     V4_CONFIGURACOES,
     V5_MENSAGENS_E_NOTIFICACOES,
     V6_TROCA_DE_SENHA,
+    V7_MOTIVO_NO_HISTORICO,
 )
 
 # Tabelas que o /health/db exige depois das migrações.

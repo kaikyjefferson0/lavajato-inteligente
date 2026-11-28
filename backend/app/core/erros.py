@@ -47,12 +47,14 @@ class ErroApp(Exception):
         codigo: str,
         mensagem: str,
         headers: dict[str, str] | None = None,
+        detalhes: list[dict[str, str]] | None = None,
     ) -> None:
         super().__init__(mensagem)
         self.status_code = status_code
         self.codigo = codigo
         self.mensagem = mensagem
         self.headers = headers
+        self.detalhes = detalhes  # só no 422: [{"campo", "mensagem"}]
 
 
 def resposta_erro(
@@ -70,7 +72,9 @@ def resposta_erro(
 
 async def _erro_app(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ErroApp)
-    return resposta_erro(exc.status_code, exc.codigo, exc.mensagem, headers=exc.headers)
+    return resposta_erro(
+        exc.status_code, exc.codigo, exc.mensagem, exc.detalhes, headers=exc.headers
+    )
 
 
 async def _erro_http(_: Request, exc: Exception) -> JSONResponse:

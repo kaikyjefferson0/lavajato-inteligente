@@ -1,8 +1,11 @@
-"""SQL da tabela `servicos` (tipos de lavagem). Criar e editar entram no PR do painel do admin."""
+"""SQL da tabela `servicos` (tipos de lavagem). Nesta versão só o tempo muda; criar, preço e ativo
+entram no PR do painel do admin."""
 
+from datetime import datetime
 from typing import Any
 
 from app.core.banco import Conexao
+from app.modulos.autenticacao.repositorio import iso
 
 _COLUNAS = "id, nome, descricao, preco_centavos, duracao_min, ativo, ordem"
 
@@ -30,3 +33,17 @@ def buscar_ativo(conexao: Conexao, servico_id: int) -> Any:
     return conexao.execute(
         f"SELECT {_COLUNAS} FROM servicos WHERE id = ? AND ativo = 1", (servico_id,)
     ).fetchone()
+
+
+def buscar(conexao: Conexao, servico_id: int) -> Any:
+    return conexao.execute(
+        f"SELECT {_COLUNAS} FROM servicos WHERE id = ?", (servico_id,)
+    ).fetchone()
+
+
+def mudar_duracao(conexao: Conexao, servico_id: int, duracao_min: int, agora: datetime) -> bool:
+    cursor = conexao.execute(
+        "UPDATE servicos SET duracao_min = ?, atualizado_em = ? WHERE id = ?",
+        (duracao_min, iso(agora), servico_id),
+    )
+    return cursor.rowcount > 0

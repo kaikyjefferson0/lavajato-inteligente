@@ -348,7 +348,15 @@ def test_cliente_ve_so_a_propria_posicao(
     ).json()
     assert ana.get(f"{API}/fila").json() == {
         "visao": "cliente",
-        "meu": {"atendimento_id": pedido["id"], "status": "agendado", "posicao": None},
+        "meu": {
+            "atendimento_id": pedido["id"],
+            "status": "agendado",
+            "posicao": None,
+            "previsto": None,
+            "minutos_restantes": None,
+            "atrasado": None,
+        },
+        "previsao_ativa": False,
     }
 
     op = como(cliente, "operador")
@@ -364,7 +372,15 @@ def test_cliente_ve_so_a_propria_posicao(
     # Antiga: os dois novos passam na frente (N=2), ela é a 3ª.
     assert resposta.json() == {
         "visao": "cliente",
-        "meu": {"atendimento_id": pedido["id"], "status": "aguardando", "posicao": 3},
+        "meu": {
+            "atendimento_id": pedido["id"],
+            "status": "aguardando",
+            "posicao": 3,
+            "previsto": None,
+            "minutos_restantes": None,
+            "atrasado": None,
+        },
+        "previsao_ativa": False,
     }
     for de_outro in ("Novo Balcão", "NNN1111", "Outro Novo", "NNN2222"):
         assert de_outro not in resposta.text
@@ -395,6 +411,9 @@ def test_cliente_lavando_e_pronto_sem_posicao(
         "atendimento_id": pedido["id"],
         "status": "em_lavagem",
         "posicao": None,
+        "previsto": None,
+        "minutos_restantes": None,
+        "atrasado": None,
     }
 
     status(como(cliente, "operador"), pedido["id"], "concluido")
@@ -403,7 +422,11 @@ def test_cliente_lavando_e_pronto_sem_posicao(
 
 
 def test_cliente_sem_pedido_ativo(cliente: TestClient, pessoas: dict[str, int]) -> None:
-    assert como(cliente, "ana").get(f"{API}/fila").json() == {"visao": "cliente", "meu": None}
+    assert como(cliente, "ana").get(f"{API}/fila").json() == {
+        "visao": "cliente",
+        "meu": None,
+        "previsao_ativa": False,
+    }
 
 
 def test_fila_exige_sessao(cliente: TestClient) -> None:

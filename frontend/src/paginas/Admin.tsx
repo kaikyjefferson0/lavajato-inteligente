@@ -1,0 +1,427 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Construction, Info, Wrench } from 'lucide-react'
+import { useId, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
+import { toast } from 'sonner'
+import { Carregando, ErroAoCarregar, Esqueleto } from '@/components/estado/Estados'
+import { Campo } from '@/components/formulario/Campo'
+import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { api, ErroApi } from '@/lib/api'
+import {
+  CHAVES,
+  mensagemAmigavel,
+  useConfiguracoes,
+  type Configuracoes,
+  type Pendencia,
+  type Servico,
+} from '@/lib/agenda'
+import { useTituloDaPagina } from '@/lib/titulo'
+import { cn } from '@/lib/utils'
+
+const TODOS_OS_SERVICOS = ['servicos', 'todos'] as const
+
+/** Todos os tipos de lavagem, inclusive os inativos (só o admin pede). */
+function useTodosOsServicos() {
+  return useQuery({
+    queryKey: TODOS_OS_SERVICOS,
+    queryFn: async () => (await api.get<{ itens: Servico[] }>('/servicos?incluir_inativos=true')).itens,
+  })
+}
+
+// --- Regras do formulário (as mesmas faixas da API) -----------------------------------------
+
+const VAGAS = { min: 1, max: 20 }
+const TEMPO = { min: 5, max: 240 }
+
+function numero(texto: string): number | null {
+  return /^\d+$/.test(texto.trim()) ? Number(texto.trim()) : null
+}
+
+function validarVagas(texto: string): string | null {
+  const n = numero(texto)
+  if (n === null || n < VAGAS.min || n > VAGAS.max) return `Informe um número de ${VAGAS.min} a ${VAGAS.max}`
+  return null
+}
+
+/** Vazio só vale para quem ainda não tinha tempo (a API não aceita apagar). */
+function validarTempo(texto: string, tinha: boolean): string | null {
+  if (!texto.trim()) return tinha ? `Informe o tempo, de ${TEMPO.min} a ${TEMPO.max} minutos` : null
+  const n = numero(texto)
+  if (n === null || n < TEMPO.min || n > TEMPO.max) return `Informe de ${TEMPO.min} a ${TEMPO.max} minutos`
+  return null
+}
+
+/** O que falta para ligar, calculado com o que está digitado (a API confere de novo). */
+function pendenciasLocais(vagas: string, servicos: Servico[], tempos: Record<number, string>): Pendencia[] {
+  const lista: Pendencia[] = []
+  if (validarVagas(vagas)) lista.push({ campo: 'vagas', mensagem: 'Informe quantos carros são lavados ao mesmo tempo' })
+  for (const s of servicos) {
+    if (s.ativo && numero(tempos[s.id] ?? '') === null) {
+      lista.push({ campo: `servicos.${s.id}.duracao_min`, mensagem: `Informe o tempo da ${s.nome}` })
+    }
+  }
+  return lista
+}
+
+/** Erros da API por campo do formulário: "vagas" ou o id do tipo de lavagem. */
+function errosDaApi(erro: unknown, servicoId?: number): { vagas?: string; tempos: Record<number, string> } {
+  const resultado: { vagas?: string; tempos: Record<number, string> } = { tempos: {} }
+  if (!(erro instanceof ErroApi) || !Array.isArray(erro.detalhes)) return resultado
+  for (const item of erro.detalhes as { campo?: unknown; mensagem?: unknown }[]) {
+    if (typeof item.campo !== 'string' || typeof item.mensagem !== 'string') continue
+    const tipo = item.campo.match(/^servicos\.(\d+)\.duracao_min$/)
+    if (tipo) resultado.tempos[Number(tipo[1])] = item.mensagem
+    else if (item.campo === 'body.duracao_min' && servicoId !== undefined) resultado.tempos[servicoId] = item.mensagem
+    else if (item.campo === 'body.vagas' || item.campo === 'vagas') resultado.vagas = item.mensagem
+  }
+  return resultado
+}
+
+// --- Seção "Tempo previsto" -----------------------------------------------------------------
+
+type Envio = {
+  vagas: number
+  previsao_ativa: boolean
+  tempos: { id: number; duracao_min: number }[]
+}
+
+/** Erro ao gravar o tempo de um tipo: guarda qual era, para marcar o campo certo. */
+class ErroNoTipo extends Error {
+  readonly servicoId: number
+  readonly causa: unknown
+
+  constructor(servicoId: number, causa: unknown) {
+    super(mensagemAmigavel(causa))
+    this.servicoId = servicoId
+    this.causa = causa
+  }
+}
+
+function useSalvarTempoPrevisto() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ vagas, previsao_ativa, tempos }: Envio) => {
+      // Primeiro os tempos: ligar a previsão depende deles.
+      for (const t of tempos) {
+        try {
+          await api.patch<Servico>(`/servicos/${t.id}`, { duracao_min: t.duracao_min })
+        } catch (erro) {
+          throw new ErroNoTipo(t.id, erro)
+        }
+      }
+      return api.patch<Configuracoes>('/configuracoes', { vagas, previsao_ativa })
+    },
+    onSuccess: (config) => queryClient.setQueryData(CHAVES.configuracoes, config),
+    // Sucesso ou erro: o que já foi gravado (tempos) precisa aparecer na tela.
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['servicos'] }),
+        queryClient.invalidateQueries({ queryKey: CHAVES.configuracoes }),
+        queryClient.invalidateQueries({ queryKey: CHAVES.fila }),
+      ]),
+  })
+}
+
+function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servicos: Servico[] }) {
+  const id = useId()
+  const salvar = useSalvarTempoPrevisto()
+  const [vagas, setVagas] = useState(String(config.vagas))
+  const [tempos, setTempos] = useState<Record<number, string>>(() =>
+    Object.fromEntries(servicos.map((s) => [s.id, s.duracao_min === null ? '' : String(s.duracao_min)])),
+  )
+  const [ligada, setLigada] = useState(config.previsao_ativa)
+  const [erroVagas, setErroVagas] = useState<string | null>(null)
+  const [errosTempo, setErrosTempo] = useState<Record<number, string | null>>({})
+  const [erroGeral, setErroGeral] = useState<string | null>(null)
+  const pressionouEnviar = useRef(false)
+
+  const pendencias = pendenciasLocais(vagas, servicos, tempos)
+  const bloqueado = pendencias.length > 0
+  const idMotivo = `${id}-motivo`
+  const idDicaInterruptor = `${id}-interruptor-dica`
+  const original = new Map(servicos.map((s) => [s.id, s.duracao_min]))
+
+  function mudarTempo(servicoId: number, valor: string) {
+    const limpo = valor.replace(/\D/g, '').slice(0, 3)
+    setTempos((t) => ({ ...t, [servicoId]: limpo }))
+    if (errosTempo[servicoId]) {
+      setErrosTempo((e) => ({ ...e, [servicoId]: validarTempo(limpo, original.get(servicoId) != null) }))
+    }
+  }
+
+  function aoSairDoTempo(servicoId: number) {
+    if (pressionouEnviar.current) return
+    const valor = tempos[servicoId] ?? ''
+    if (valor) setErrosTempo((e) => ({ ...e, [servicoId]: validarTempo(valor, original.get(servicoId) != null) }))
+  }
+
+  function mudarInterruptor(valor: boolean) {
+    // aria-disabled (e não disabled): continua focável, e o leitor de tela lê o motivo.
+    if (bloqueado && valor) return
+    setLigada(valor)
+  }
+
+  function focar(campo: 'vagas' | number) {
+    document.getElementById(campo === 'vagas' ? `${id}-vagas` : `${id}-tempo-${campo}`)?.focus()
+  }
+
+  function enviar(evento: FormEvent) {
+    evento.preventDefault()
+    pressionouEnviar.current = false
+    if (salvar.isPending) return
+    setErroGeral(null)
+    const novoErroVagas = validarVagas(vagas)
+    const novosErrosTempo = Object.fromEntries(
+      servicos.map((s) => [s.id, validarTempo(tempos[s.id] ?? '', s.duracao_min !== null)]),
+    ) as Record<number, string | null>
+    setErroVagas(novoErroVagas)
+    setErrosTempo(novosErrosTempo)
+    const primeiroTipo = servicos.find((s) => novosErrosTempo[s.id])
+    if (novoErroVagas) return focar('vagas')
+    if (primeiroTipo) return focar(primeiroTipo.id)
+
+    const mudados = servicos
+      .map((s) => ({ id: s.id, duracao_min: numero(tempos[s.id] ?? '') }))
+      .filter((t): t is { id: number; duracao_min: number } => t.duracao_min !== null && t.duracao_min !== original.get(t.id))
+    // Com pendência, a previsão não liga (o interruptor já está bloqueado).
+    const previsao_ativa = ligada && !bloqueado
+
+    salvar.mutateAsync({ vagas: Number(vagas), previsao_ativa, tempos: mudados }).then(
+      (salvo) => {
+        setVagas(String(salvo.vagas))
+        setLigada(salvo.previsao_ativa)
+        toast('Configurações salvas')
+      },
+      (erro: unknown) => {
+        const causa = erro instanceof ErroNoTipo ? erro.causa : erro
+        const porCampo = errosDaApi(causa, erro instanceof ErroNoTipo ? erro.servicoId : undefined)
+        if (porCampo.vagas) setErroVagas(porCampo.vagas)
+        if (Object.keys(porCampo.tempos).length) setErrosTempo((e) => ({ ...e, ...porCampo.tempos }))
+        const primeiro = porCampo.vagas ? 'vagas' : Object.keys(porCampo.tempos).map(Number)[0]
+        if (primeiro !== undefined) focar(primeiro)
+        if (causa instanceof ErroApi && causa.codigo === 'previsao_incompleta') {
+          // O servidor diz que esses tipos estão sem tempo (outra pessoa mudou): a tela mostra igual.
+          setTempos((t) => ({ ...t, ...Object.fromEntries(Object.keys(porCampo.tempos).map((k) => [k, ''])) }))
+          setLigada(false)
+          setErroGeral('Não deu para ligar o tempo previsto: preencha o que está marcado acima.')
+        } else if (primeiro === undefined) {
+          setErroGeral(mensagemAmigavel(causa))
+        }
+      },
+    )
+  }
+
+  return (
+    <form
+      noValidate
+      onSubmit={enviar}
+      aria-labelledby={`${id}-titulo`}
+      className="space-y-6 rounded-xl border bg-card p-4 shadow-sm sm:p-6"
+    >
+      <div>
+        <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
+          Tempo previsto
+        </h2>
+        <p className="mt-1 text-muted-foreground">
+          Com isso preenchido, o cliente vê quando o carro deve ficar pronto, e o operador vê a previsão de cada carro.
+        </p>
+      </div>
+
+      <div className="max-w-xs">
+        <Campo
+          id={`${id}-vagas`}
+          rotulo="Carros lavados ao mesmo tempo"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          enterKeyHint="next"
+          autoComplete="off"
+          className="numeros"
+          dica={`De ${VAGAS.min} a ${VAGAS.max}. É também o limite do Iniciar lavagem.`}
+          value={vagas}
+          onChange={(e) => {
+            const limpo = e.target.value.replace(/\D/g, '').slice(0, 2)
+            setVagas(limpo)
+            if (erroVagas) setErroVagas(validarVagas(limpo))
+          }}
+          onBlur={() => !pressionouEnviar.current && vagas && setErroVagas(validarVagas(vagas))}
+          erro={erroVagas}
+        />
+      </div>
+
+      <fieldset className="space-y-3">
+        <legend className="text-base font-semibold">Tempo de cada tipo de lavagem</legend>
+        <p className="text-sm text-muted-foreground">
+          Quanto leva, em média, do início ao fim. De {TEMPO.min} a {TEMPO.max} minutos.
+        </p>
+        <ul className="divide-y rounded-lg border">
+          {servicos.map((s) => {
+            const campo = `${id}-tempo-${s.id}`
+            const erro = errosTempo[s.id]
+            return (
+              <li key={s.id} className="grid gap-2 p-3 sm:grid-cols-[1fr_11rem] sm:items-start sm:gap-4">
+                <div className="pt-0.5">
+                  <p className="font-semibold">{s.nome}</p>
+                  {!s.ativo && (
+                    <Badge variant="secondary" className="mt-1">
+                      Inativo
+                    </Badge>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={campo} className="text-sm font-medium">
+                    <span className="sr-only">{s.nome}: </span>Tempo (minutos)
+                  </Label>
+                  <Input
+                    id={campo}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="off"
+                    enterKeyHint="next"
+                    value={tempos[s.id] ?? ''}
+                    onChange={(e) => mudarTempo(s.id, e.target.value)}
+                    onBlur={() => aoSairDoTempo(s.id)}
+                    aria-invalid={erro ? true : undefined}
+                    aria-describedby={erro ? `${campo}-erro` : undefined}
+                    className="numeros"
+                  />
+                  <p id={`${campo}-erro`} aria-live="polite" className="text-sm font-medium text-destructive empty:hidden">
+                    {erro}
+                  </p>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </fieldset>
+
+      <div className="space-y-2 rounded-lg border p-3 sm:p-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <Label htmlFor={`${id}-interruptor`} className="text-base font-semibold">
+              Mostrar tempo previsto para o cliente
+            </Label>
+            <p id={idDicaInterruptor} className="text-sm text-muted-foreground">
+              É uma estimativa: a tela diz &quot;por volta de&quot; e arredonda para cima em 5 minutos.
+            </p>
+          </div>
+          <Switch
+            id={`${id}-interruptor`}
+            checked={ligada && !bloqueado}
+            onCheckedChange={mudarInterruptor}
+            aria-disabled={bloqueado || undefined}
+            aria-describedby={bloqueado ? `${idDicaInterruptor} ${idMotivo}` : idDicaInterruptor}
+            className={cn('mt-0.5', bloqueado && 'cursor-not-allowed opacity-50')}
+          />
+        </div>
+        {bloqueado && (
+          <div id={idMotivo} className="flex items-start gap-2 rounded-md bg-muted px-3 py-2 text-sm">
+            <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <div>
+              <p className="font-medium">Para ligar, falta:</p>
+              <ul className="mt-0.5 list-disc pl-5">
+                {pendencias.map((p) => (
+                  <li key={p.campo}>{p.mensagem}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="space-y-3">
+        <ErroDoEnvio mensagem={erroGeral} />
+        <div className="sm:max-w-xs">
+          <BotaoEnviar
+            enviando={salvar.isPending}
+            texto="Salvar"
+            textoEnviando="Salvando…"
+            aoPressionar={() => (pressionouEnviar.current = true)}
+          />
+        </div>
+      </div>
+    </form>
+  )
+}
+
+function AbaConfiguracoes() {
+  const config = useConfiguracoes()
+  const servicos = useTodosOsServicos()
+
+  if (config.isPending || servicos.isPending) {
+    return (
+      <Carregando rotulo="Carregando as configurações…">
+        <Esqueleto className="h-96" />
+      </Carregando>
+    )
+  }
+  if (config.isError || servicos.isError) {
+    return (
+      <ErroAoCarregar
+        mensagem={`Não deu para carregar as configurações. ${mensagemAmigavel(config.error ?? servicos.error)}`}
+        aoTentarDeNovo={() => void Promise.all([config.refetch(), servicos.refetch()])}
+        tentando={config.isFetching || servicos.isFetching}
+      />
+    )
+  }
+  // O formulário monta uma vez com o que veio do servidor; depois de salvar, ele mesmo se
+  // atualiza com a resposta (recriar perderia os erros e o foco).
+  return <FormTempoPrevisto config={config.data} servicos={servicos.data} />
+}
+
+function EmConstrucao() {
+  return (
+    <p className="flex items-center gap-2 rounded-lg border bg-card p-4 text-muted-foreground">
+      <Construction aria-hidden="true" className="size-5 shrink-0" />
+      Em construção
+    </p>
+  )
+}
+
+/**
+ * /admin: painel do administrador. Nesta versão só a aba Configurações (tempo previsto); as
+ * outras chegam no PR do painel (seção 18).
+ */
+export function Admin() {
+  useTituloDaPagina('Painel do administrador')
+  return (
+    <section aria-labelledby="titulo-pagina" className="mx-auto max-w-painel">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
+          Painel do administrador
+        </h1>
+        <Button asChild variant="outline">
+          <Link to="/operador">
+            <Wrench aria-hidden="true" className="size-5" />
+            Abrir operação
+          </Link>
+        </Button>
+      </div>
+      <Tabs defaultValue="configuracoes" className="mt-6">
+        <TabsList className="h-auto w-full flex-wrap justify-start sm:w-fit">
+          <TabsTrigger value="ao-vivo">Ao vivo</TabsTrigger>
+          <TabsTrigger value="historico">Histórico</TabsTrigger>
+          <TabsTrigger value="financas">Finanças</TabsTrigger>
+          <TabsTrigger value="configuracoes">Configurações</TabsTrigger>
+        </TabsList>
+        <TabsContent value="ao-vivo" className="mt-4">
+          <EmConstrucao />
+        </TabsContent>
+        <TabsContent value="historico" className="mt-4">
+          <EmConstrucao />
+        </TabsContent>
+        <TabsContent value="financas" className="mt-4">
+          <EmConstrucao />
+        </TabsContent>
+        <TabsContent value="configuracoes" className="mt-4 max-w-conteudo">
+          <AbaConfiguracoes />
+        </TabsContent>
+      </Tabs>
+    </section>
+  )
+}

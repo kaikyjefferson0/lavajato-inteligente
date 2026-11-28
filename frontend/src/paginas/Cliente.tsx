@@ -19,6 +19,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import {
+  cercaDe,
   diaPorExtenso,
   ehErroDeHorario,
   formatarPreco,
@@ -37,6 +38,7 @@ import {
   useServicos,
   type Atendimento,
   type Configuracoes,
+  type FilaDoCliente,
   type StatusAtendimento,
 } from '@/lib/agenda'
 import { errosDeCampo, useUsuarioAtual } from '@/lib/auth'
@@ -553,23 +555,60 @@ function Etapas({ status }: { status: StatusAtendimento }) {
   )
 }
 
-function Situacao({ icone, titulo, texto }: { icone: ReactNode; titulo: string; texto?: ReactNode }) {
+function Situacao({
+  icone,
+  titulo,
+  previsao,
+  texto,
+}: {
+  icone: ReactNode
+  titulo: string
+  previsao?: ReactNode
+  texto?: ReactNode
+}) {
   return (
     <div className="mt-6 flex items-start gap-3">
       {icone}
       <div>
         <p className="text-2xl font-bold tracking-tight">{titulo}</p>
+        {previsao && <p className="mt-1 text-lg font-semibold">{previsao}</p>}
         {texto && <p className="mt-1 text-muted-foreground">{texto}</p>}
       </div>
     </div>
   )
 }
 
+type MeuLugar = NonNullable<FilaDoCliente['meu']>
+
+/**
+ * O tempo previsto do próprio atendimento (seção 8), só com a previsão ligada. "Por volta de" e
+ * "cerca de": a estimativa não promete exatidão. Atrasado nunca mostra um horário no passado.
+ */
+function textoDaPrevisao(lugar: MeuLugar | null): ReactNode {
+  if (!lugar) return null
+  if (lugar.atrasado) return 'Está levando um pouco mais que o previsto'
+  if (!lugar.previsto) return null
+  const hora = <span className="numeros">{horaEmRecife(lugar.previsto)}</span>
+  if (lugar.status === 'em_lavagem') return <>Previsão de término: {hora}</>
+  return (
+    <>
+      Pronto por volta de {hora}
+      {lugar.minutos_restantes !== null && (
+        <span className="font-normal text-muted-foreground"> ({cercaDe(lugar.minutos_restantes)})</span>
+      )}
+    </>
+  )
+}
+
 function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
   const config = useConfiguracoes()
   const naFila = atendimento.status === 'aguardando'
-  const lugar = useMinhaPosicao(naFila)
-  const posicao = lugar.data?.meu?.atendimento_id === atendimento.id ? lugar.data.meu.posicao : null
+  const lavando = atendimento.status === 'em_lavagem'
+  // A posição só existe na fila; a previsão, na fila e em lavagem.
+  const lugar = useMinhaPosicao(naFila || lavando)
+  const meu = lugar.data?.meu?.atendimento_id === atendimento.id ? lugar.data.meu : null
+  const posicao = meu?.status === 'aguardando' ? meu.posicao : null
+  const previsao = meu?.status === atendimento.status ? textoDaPrevisao(meu) : null
   const [remarcando, setRemarcando] = useState(false)
   const botaoRemarcar = useRef<HTMLButtonElement>(null)
   const voltando = useRef(false)
@@ -599,6 +638,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
           <Situacao
             icone={<Hourglass aria-hidden="true" className={icone} />}
             titulo={posicao ? `Posição na fila: ${ordinal(posicao)}` : 'Você está na fila'}
+            previsao={previsao}
             texto={
               atendimento.chegada_em && (
                 <>
@@ -616,6 +656,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
           <Situacao
             icone={<Droplets aria-hidden="true" className={icone} />}
             titulo="Seu carro está sendo lavado"
+            previsao={previsao}
             texto={
               atendimento.iniciado_em && (
                 <>

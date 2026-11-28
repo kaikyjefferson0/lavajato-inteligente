@@ -161,13 +161,14 @@ lavajato-inteligente/
 │   │       ├── servicos/        tipos de lavagem (GET /servicos)
 │   │       ├── agenda/          grade do dia (P1), janela (P3), capacidade e GET /horarios-disponiveis
 │   │       ├── atendimentos/    agendamento, check-in, balcão, transições e a varredura do não compareceu
-│   │       ├── fila/            ordem.py (calcular_ordem_da_fila, pura), servico.py, GET /fila e POST /fila/proximo
-│   │       ├── previsao/        calcular_previsao
+│   │       ├── fila/            ordem.py (calcular_ordem_da_fila, pura), previsao.py (calcular_previsao, pura),
+│   │       │                    servico.py, GET /fila e POST /fila/proximo
 │   │       ├── tempo_real/      hub e SSE
 │   │       ├── mensagens/       chat do bot e textos de config/
 │   │       ├── notificacoes/    canais chat, WhatsApp e console
 │   │       ├── relatorios/      finanças e tempos
-│   │       └── configuracoes/   vagas, N, tolerância, previsão, avisos (leitura tipada e GET /configuracoes)
+│   │       └── configuracoes/   leitura tipada e escrita com histórico (repositorio.py), o interruptor da
+│   │                            previsão (previsao.py: pendências e desligamento automático), GET e PATCH /configuracoes
 │   └── tests/
 ├── frontend/                    Vite + React + TS
 │   ├── src/
@@ -178,7 +179,7 @@ lavajato-inteligente/
 │   │   │                        validacao.ts (inclui placa), formulario.ts (erros por campo, foco no
 │   │   │                        primeiro erro), titulo.ts (título da aba) e agenda.ts (tipos, consultas,
 │   │   │                        datas de Recife e erros 409/422 em linguagem simples)
-│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Checkbox, DropdownMenu, Dialog, Badge, Toaster)
+│   │   ├── components/ui/       shadcn/ui (Button, Card, Input, Label, Tabs, Checkbox, Switch, DropdownMenu, Dialog, Badge, Toaster)
 │   │   ├── components/formulario/ Campo, CampoSenha, CaixaDeMarcar, RegrasDaSenha, ErroDoEnvio e BotaoEnviar
 │   │   ├── components/agenda/   GrupoDeOpcoes (rádios em cartões), tipo de lavagem, dia, horário e selo de status
 │   │   ├── components/estado/   Esqueleto, Carregando, ErroAoCarregar ("Tentar de novo") e Vazio
@@ -514,10 +515,21 @@ empate de horário, fila vazia, virada do dia e o dia de Recife diferente do dia
 
 ## 8. Tempo previsto
 
-Opcional, ligado pelo admin. O interruptor só liga se **todos os tipos ativos** tiverem minutos
-preenchidos e `vagas ≥ 1`; senão, `PATCH /configuracoes` responde **422** `previsao_incompleta` com a lista do que falta.
+Opcional, ligado pelo admin na aba **Configurações** do `/admin` (interruptor `previsao_ativa`).
 
-**Função pura** `calcular_previsao(ordem, em_lavagem, agora, vagas)`:
+**Função pura** em `modulos/fila/previsao.py` (no mesmo módulo da fila, sem banco e sem relógio):
+
+```python
+@dataclass(frozen=True)
+class NaFila:      id: int; duracao_min: int                       # na ordem de calcular_ordem_da_fila
+@dataclass(frozen=True)
+class Lavando:     id: int; iniciado_em: datetime; duracao_min: int
+@dataclass(frozen=True)
+class Previsao:    id: int; previsto: datetime | None; atrasado: bool
+
+def calcular_previsao(ordem: Sequence[NaFila], em_lavagem: Sequence[Lavando],
+                      agora: datetime, vagas: int) -> dict[int, Previsao]: ...
+```
 
 ```
 restante_em_lavagem = Σ max(0, duracao_i − (agora − iniciado_em_i))
@@ -526,10 +538,50 @@ para o item na posição k da ordem (0 = primeiro):
     espera   = (restante_em_lavagem + frente) ÷ vagas
     previsto = agora + espera + duracao_do_proprio
 em_lavagem: previsto = iniciado_em + duracao
+            se já passou (fim < agora): atrasado = true e previsto = None (nunca um horário no passado)
+tudo arredondado para cima em blocos de 5 min; agendado (sem check-in) não tem previsão
 ```
 
-Mostrada como **horário** ("Pronto por volta de 14:35"), arredondada para cima em blocos de 5 min,
-no fuso de Recife. A fórmula é uma aproximação, como pedido: não "corrigir" sem combinar.
+- **Mesma ordem da fila**: quem chama (`fila/servico.py: previsoes`) passa os itens na ordem de
+  `calcular_ordem_da_fila`, então a prioridade muda a previsão (o novo que passa na frente termina antes).
+- **Duração**: a **atual** do tipo de lavagem (o que o admin ajusta), com a cópia gravada no atendimento como
+  reserva. Se algum carro da fila ou em lavagem não tiver nenhuma das duas (tipo inativo sem tempo), **ninguém**
+  recebe previsão: um horário calculado sem ele estaria errado para todos atrás.
+- **É uma aproximação, e por quê**: a fórmula trata as vagas como um "balde" de minutos dividido igualmente, em
+  vez de simular qual vaga libera primeiro. Com durações parecidas o erro é pequeno; com uma lavagem longa na
+  frente de várias curtas (ou vagas desequilibradas), o horário pode sair alguns minutos cedo ou tarde. Também não
+  sabe de quem ainda vai chegar e passar na frente pela prioridade, nem do atraso do operador. Foi a fórmula
+  combinada: não "corrigir" sem combinar. Por isso a tela fala em **"por volta de"** e **"cerca de"**, arredonda
+  **para cima** (promete um pouco depois, não antes) e, atrasado, diz "Está levando um pouco mais que o previsto"
+  em vez de um horário que já passou.
+- Testes em tabela (`tests/test_fila_previsao.py`): fila vazia, 1 e 2 vagas, carro em lavagem pela metade, atrasado
+  (restante 0 e `atrasado`), terminando exatamente agora, durações diferentes, arredondamento de 5 min e a
+  prioridade mudando a previsão.
+
+**O interruptor** (`modulos/configuracoes/previsao.py`):
+
+- Só liga com `vagas ≥ 1` e **todos os tipos ativos** com `duracao_min`. Senão, `PATCH /configuracoes` responde
+  **422** `previsao_incompleta` com `detalhes: [{campo, mensagem}]` (`campo` = `vagas` ou
+  `servicos.{id}.duracao_min`; mensagem em linguagem simples: "Informe o tempo da Lavagem completa"). Nada é gravado
+  (a transação inteira volta, inclusive as vagas enviadas junto).
+- **Desligamento automático**: se a configuração ficar incompleta com a previsão ligada (ex.: o admin ativa um tipo
+  sem tempo, no PR do painel), `previsao_ativa` volta a `0` sozinha, com uma linha em `configuracoes_historico`
+  com `usuario_id = NULL` e `motivo = "desligada automaticamente"`. Roda depois de cada escrita de configuração ou de
+  tipo de lavagem e no começo de `GET /fila` e `GET /configuracoes`, como a varredura do não compareceu (6.4): só pega
+  a trava de escrita quando precisa desligar, e desliga uma vez só.
+- **Histórico**: cada chave **alterada** grava uma linha em `configuracoes_historico` (anterior, novo, quem, quando,
+  motivo), na mesma transação do valor. Mandar o mesmo valor não grava nada.
+
+**Na API** (`GET /fila`, seção 10.2), com `previsao_ativa = 1`:
+
+- operador e admin: `previsto` (ISO UTC) e `atrasado` em cada item da `ordem` e em cada carro de `em_lavagem`;
+- cliente: só o próprio atendimento, em `meu`: `previsto`, `minutos_restantes` (até o `previsto` arredondado) e `atrasado`;
+- com `previsao_ativa = 0` os campos vêm **nulos** e as telas não mostram nada. Os dois lados recebem `previsao_ativa`.
+
+**Nas telas** (seção 14): cliente na fila, "Pronto por volta de 14:35 (cerca de 25 min)" embaixo de "Posição na fila:
+3º"; lavando, "Previsão de término: 14:20"; atrasado, "Está levando um pouco mais que o previsto". Operador: "previsão
+14:35" em cada item da fila e "termina ~14:20" (o leitor de tela lê "por volta das") ou o selo **Passou do tempo**
+(texto e ícone, não só cor) em cada carro em lavagem. Horário sempre no fuso de Recife.
 
 ---
 
@@ -690,6 +742,9 @@ CREATE TABLE configuracoes_historico (         -- "Histórico de mudanças" do a
 CREATE INDEX idx_config_hist_em ON configuracoes_historico(alterado_em);
 CREATE INDEX idx_config_hist_chave ON configuracoes_historico(chave, alterado_em);
 
+-- v7 (PR "tempo previsto"): motivo da mudança feita pelo sistema
+-- ALTER TABLE configuracoes_historico ADD COLUMN motivo TEXT;   -- ex.: "desligada automaticamente" (usuario_id NULL)
+
 -- v6 (PR "autenticação e perfis"): senha provisória
 -- ALTER TABLE usuarios ADD COLUMN deve_trocar_senha INTEGER NOT NULL DEFAULT 0
 --   CHECK (deve_trocar_senha IN (0,1));   -- 1 = só libera a API depois de trocar a senha
@@ -771,7 +826,8 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
   ```
 
   `codigo` é estável (o front decide por ele); `mensagem` vai para a tela. Só o **422** acrescenta
-  `"detalhes": [{"campo": "body.placa", "mensagem": "..."}]`.
+  `"detalhes": [{"campo": "body.placa", "mensagem": "..."}]` (da validação do Pydantic ou de um
+  `ErroApp(..., detalhes=[...])`, como o `previsao_incompleta`, cujo `campo` é `vagas` ou `servicos.{id}.duracao_min`).
 
 | Status | Uso | Códigos típicos |
 |---|---|---|
@@ -809,14 +865,14 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | PATCH | `/usuarios/{id}` | — | ❌ | ❌ | ✅ | `{ativo}`: ativar/desativar; desativar apaga as sessões; 409 `desativar_a_si_mesmo` / `ultimo_admin` |
 | GET | `/servicos` | — | 🔸 ativos | 🔸 ativos | ✅ `?incluir_inativos=true` | Ordem de `ordem`, depois nome |
 | POST | `/servicos` | — | ❌ | ❌ | ✅ | |
-| PATCH | `/servicos/{id}` | — | ❌ | ❌ | ✅ | Nome, preço, minutos, ativo, ordem |
+| PATCH | `/servicos/{id}` | — | ❌ | ❌ | ✅ | Nesta versão só `{duracao_min}` (5 a 240; outro campo → 422). Nome, preço, ativo e ordem entram no PR do painel. 404 se não existe. Depois confere o interruptor da previsão (seção 8) |
 | GET | `/horarios-disponiveis` | — | ✅ | ✅ | ✅ | `?data=AAAA-MM-DD` → `{data, capacidade, horarios, motivo}` (6.5); roda a varredura |
 | GET | `/atendimentos` | — | 🔸 só os próprios, o mais recente primeiro | ✅ | ✅ | Equipe: `?data=&status=` (`status` repetível), na ordem da agenda; `?ativo=` nos dois; `?placa=` (só equipe; cliente → 403) busca parte da placa nos atendimentos **de hoje**, ignorando maiúsculas, hífen e espaço (sem letra nem número → 422 no campo `query.placa`). Roda a varredura |
 | POST | `/atendimentos` | — | 🔸 agendamento → `agendado` | 🔸 balcão → `aguardando` | 🔸 balcão | Cliente: `{servico_id, data, horario, placa, modelo, avisar_whatsapp}`. Equipe: `{nome, placa, modelo, servico_id, celular?, consentimento_whatsapp?}`. Corpo do outro papel → 403. 409 `pedido_ativo`, `placa_ativa`, `horario_lotado`; 422 `fora_da_janela`, `fora_do_funcionamento` |
 | GET | `/atendimentos/{id}` | — | 🔸 só o próprio | ✅ | ✅ | Outro cliente → 404. Roda a varredura |
 | PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ❌ | ❌ | `{data, horario}`; mesmas validações do agendamento; fora de `agendado` → 409 `transicao_invalida` |
 | PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?}` (`forma_pagamento` no PR 9); 403/409 conforme 6.2; `aguardando → em_lavagem` dá 409 (use `/fila/proximo`); `em_lavagem → aguardando` e `concluido → em_lavagem` são os desfazer do Iniciar e do Concluir |
-| GET | `/fila` | — | 🔸 `{visao: "cliente", meu: {atendimento_id, status, posicao} \| null}`: só o próprio pedido ativo (`posicao` só em `aguardando`), nada de outro cliente | ✅ `{visao: "equipe", ordem: [{posicao, motivo, atendimento}], em_lavagem, concluidos (de hoje), vagas, prioridade_n}` | ✅ | Ordem de `calcular_ordem_da_fila` (seção 7). A previsão entra no PR 6 |
+| GET | `/fila` | — | 🔸 `{visao: "cliente", meu: {atendimento_id, status, posicao, previsto, minutos_restantes, atrasado} \| null, previsao_ativa}`: só o próprio pedido ativo (`posicao` só em `aguardando`; previsão só em `aguardando` e `em_lavagem`), nada de outro cliente | ✅ `{visao: "equipe", ordem: [{posicao, motivo, atendimento, previsto, atrasado}], em_lavagem: [atendimento + previsto, atrasado], concluidos (de hoje), vagas, prioridade_n, previsao_ativa}` | ✅ | Ordem de `calcular_ordem_da_fila` (seção 7) e previsão de `calcular_previsao` (seção 8); com a previsão desligada, os campos da previsão vêm nulos. Confere o desligamento automático |
 | POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | "Iniciar lavagem": inicia o 1º da ordem (`BEGIN IMMEDIATE`) e devolve o atendimento; 409 `fila_vazia` / `vagas_cheias` |
 | GET | `/mensagens` | — | 🔸 só as próprias (chat) | ✅ `?atendimento_id=` | ✅ | Inclui o texto de entrega para "Copiar mensagem" |
 | GET | `/eventos` | — | 🔸 visão do cliente | ✅ visão da operação | ✅ | SSE (seção 11) |
@@ -824,8 +880,8 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | GET | `/notificacoes` | — | ❌ | ❌ | ✅ | `?status=&canal=&dia=` |
 | POST | `/notificacoes/{id}/reenvio` | — | ❌ | ❌ | ✅ | Reenvia uma notificação que `falhou` |
 | GET | `/relatorios` | — | ❌ | ❌ | ✅ | `?de=&ate=` (padrão hoje): faturamento, quantidade, ticket médio, por tipo, por forma, tempos médios, por operador |
-| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas | Tabela 9.2, coluna "Quem lê". Valor inválido no banco cai no padrão (e vai para o log) |
-| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | 422 `previsao_incompleta`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação |
+| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas + `pendencias_previsao: [{campo, mensagem}]` | Tabela 9.2, coluna "Quem lê". Valor inválido no banco cai no padrão (e vai para o log). Confere o desligamento automático da previsão |
+| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | Nesta versão `{vagas?, previsao_ativa?}` (vagas 1 a 20; outra chave → 422 `dados_invalidos`). Ligar sem tudo preenchido → 422 `previsao_incompleta` com as pendências em `detalhes`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação. Devolve o mesmo corpo do GET |
 
 ¹ Quem já está logado e chama `POST /usuarios` cria outra conta de cliente, como um visitante
 (e a sessão passa a ser a da conta nova). O front não oferece isso; a regra só garante que o papel
@@ -867,6 +923,18 @@ nunca vem do corpo.
 | — | `GET /atendimentos?placa=` | Busca por placa na operação (estava na seção 19) |
 | — | `iniciado_em` e `concluido_em` na resposta do atendimento | "Lavando há 12 min" e "Pronto às 10:45" |
 | Front atualizava a cada 30 s | 15 s, só com a aba do navegador visível | Até o SSE do PR 7, que vai substituir o polling |
+
+**O que mudou no PR "tempo previsto", e por quê:**
+
+| Antes | Agora | Motivo |
+|---|---|---|
+| `calcular_previsao` num módulo `previsao/` | `modulos/fila/previsao.py` | Pedido do PR: no mesmo módulo da fila, que dá a ordem que ela usa |
+| `PATCH /servicos/{id}` com nome, preço, minutos, ativo e ordem | Só `duracao_min` (5 a 240) | Pedido do PR: preço e ativo ficam para o painel do admin |
+| `PATCH /configuracoes` com todas as chaves | Só `vagas` e `previsao_ativa` | As outras chaves entram com as suas telas no painel do admin |
+| — | `pendencias_previsao` no `GET /configuracoes` do admin | A tela diz o que falta antes de tentar ligar |
+| — | `previsao_ativa`, `previsto`, `atrasado` e (cliente) `minutos_restantes` em `GET /fila` | O tempo previsto (seção 8) |
+| — | Coluna `configuracoes_historico.motivo` (migração v7) | Registrar o "desligada automaticamente", feito pelo sistema |
+| `ErroApp` sem `detalhes` | `ErroApp(..., detalhes=[...])` | O 422 `previsao_incompleta` leva a lista do que falta no formato de sempre |
 
 ### 10.3 Relatórios (admin)
 
@@ -966,10 +1034,10 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 | `/login` | público | **Entrar** | Abas Entrar / Criar conta com URL própria (`/login?aba=criar`); título da tela e da aba do navegador mudam com a aba ("Acesse sua conta" / "Crie sua conta"). Entrar: e-mail (`autocomplete=username`) e senha (mostrar/ocultar); em tela larga (≥ 768 px) o e-mail recebe o foco ao abrir a tela, no celular não (o teclado não abre sozinho cobrindo a tela). Cadastro: nome, e-mail, celular (`type=tel`, `inputmode=tel`, máscara `(81) 99999-9999`, exemplo na dica e não no placeholder), senha com **checklist ao vivo** da regra (8 caracteres, letra, número), "Quero receber avisos da minha lavagem pelo WhatsApp" (**desmarcado**: consentimento explícito, seção 5.1), com a dica "Você pode mudar isso quando quiser no seu perfil.". Abaixo do botão Entrar: "Esqueceu a senha? Peça ao lava-jato para redefinir" (a redefinição pelo admin já existe). E-mail já cadastrado → erro no campo + botão **Entrar com este e-mail** (troca de aba, e-mail preenchido, foco na senha). Todos os campos com `aria-required`; erro no próprio campo (no blur e no envio, foco no primeiro inválido) e erro da API numa linha perto do botão; botão "Entrando…"/"Criando conta…" durante o envio. Logado → vai para a tela do papel |
 | `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória do operador novo ou redefinida pelo admin): "Crie sua nova senha", diz por quê conforme o papel (operador: "a senha que você recebeu do lava-jato é provisória"; cliente: "sua senha foi redefinida pelo lava-jato") e para onde vai depois, mostra a conta (e-mail), **só Senha nova (checklist ao vivo) e Confirme a senha nova** (não pede a provisória de novo); as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu do usuário fica escondido (a saída é a do formulário). Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
 | `/cliente` sem pedido | cliente | **Confirmar agendamento** | "Agendar lavagem": (1) tipo de lavagem em cartões grandes (nome, preço, tempo); (2) dia em botões dos próximos 7 dias abertos ("Hoje", "Amanhã", "sex 28/11"; o primeiro já vem escolhido; "Hoje" some quando não sobra horário); (3) horários com as vagas livres, os lotados desabilitados com "Lotado" (o cartão escolhido ganha um ícone de check, não só cor); (4) placa (máscara por posição, `inputmode=text`, `autocapitalize=characters`, `autocomplete=off`) e modelo, pré-preenchidos com os do último atendimento; (5) "Me avise no WhatsApp quando meu carro ficar pronto" (5.1); (6) resumo da escolha ("Lavagem completa · hoje, 27/11 às 13:00 · R$ 50,00") logo acima de "Confirmar agendamento". Depois de agendar: aviso "Lavagem agendada para…" e foco no título. Tipo, dia e horário são rádios nativos em cartões (Tab entra no grupo, setas escolhem, lotado fica fora). Erro de horário (409/422) explica em linguagem simples, atualiza a grade e limpa o horário escolhido |
-| `/cliente` com pedido | cliente | acompanhar | Cartão com o status em linguagem simples (Agendado / Na fila), dia e hora por extenso, lavagem e preço, carro e placa. Em `agendado`: horário e tolerância ("Chegue às 16:00 (tolerância até 16:15)", ver 6.4), **Remarcar** (reaproveita dia e horário, foco no título "Escolha a nova data", o horário atual aparece como "Seu horário" e desabilitado) e **Cancelar agendamento** (AlertDialog: "Voltar" vem primeiro e com o foco, a confirmação é vermelha suave). Com pedido ativo, as **etapas** Agendado → Na fila → Lavando → Pronto (`ol` com `aria-current="step"` na atual; as anteriores com ícone de check e "(feito)" para o leitor de tela). Na fila: "Posição na fila: 3º" (`GET /fila`, só a própria posição; texto sem gênero, pedido do dono do produto; o 1º lê também "Você é o próximo a lavar"), sem Remarcar nem Cancelar. Lavando: "Seu carro está sendo lavado" e a hora do início. Pronto: "Seu carro está pronto para retirada" e a hora, com a última etapa também marcada com check. A frase fica numa região `aria-live`. Sem SSE ainda: o pedido e a posição atualizam a cada 15 s com a aba visível. Previsão e chat entram nos PRs 6 e 7 |
+| `/cliente` com pedido | cliente | acompanhar | Cartão com o status em linguagem simples (Agendado / Na fila), dia e hora por extenso, lavagem e preço, carro e placa. Em `agendado`: horário e tolerância ("Chegue às 16:00 (tolerância até 16:15)", ver 6.4), **Remarcar** (reaproveita dia e horário, foco no título "Escolha a nova data", o horário atual aparece como "Seu horário" e desabilitado) e **Cancelar agendamento** (AlertDialog: "Voltar" vem primeiro e com o foco, a confirmação é vermelha suave). Com pedido ativo, as **etapas** Agendado → Na fila → Lavando → Pronto (`ol` com `aria-current="step"` na atual; as anteriores com ícone de check e "(feito)" para o leitor de tela). Na fila: "Posição na fila: 3º" (`GET /fila`, só a própria posição; texto sem gênero, pedido do dono do produto; o 1º lê também "Você é o próximo a lavar"), sem Remarcar nem Cancelar. Lavando: "Seu carro está sendo lavado" e a hora do início. Pronto: "Seu carro está pronto para retirada" e a hora, com a última etapa também marcada com check. A frase fica numa região `aria-live`. **Tempo previsto** (seção 8, só com a previsão ligada), logo abaixo da frase de status e em destaque: na fila, "Pronto por volta de 14:35 (cerca de 25 min)"; lavando, "Previsão de término: 14:20"; atrasado, "Está levando um pouco mais que o previsto" (nunca um horário no passado). Com a previsão desligada, nada aparece. Sem SSE ainda: o pedido, a posição e a previsão atualizam a cada 15 s com a aba visível. O chat entra no PR 7 |
 | `/perfil` | cliente | **Salvar** | "Meu perfil" (item do menu do usuário): nome, celular (máscara do cadastro) e "Quero receber avisos da minha lavagem pelo WhatsApp", com `PATCH /usuarios/eu` e o aviso "Perfil salvo". O e-mail aparece, sem edição |
-| `/operador` | operador, admin | **Iniciar lavagem** | No topo, sempre visível, o cartão **Próximo da fila** (região própria): nome, placa, modelo, serviço, selo Novo/Retorno (texto + ícone, não só cor) e Balcão, o motivo em linguagem simples ("Prioridade: primeira visita", "Vez dos clientes que já vieram", "Ordem de chegada") e o botão grande **Iniciar lavagem** (`POST /fila/proximo`: a API escolhe o carro pela ordem; o aviso diz quem começou e traz **Desfazer** por 10 s; se a fila esvaziar, o foco vai para o cartão). Sem ninguém: "Ninguém esperando". Vagas cheias: botão com `aria-disabled` (continua focável, com o visual esmaecido) e "Todas as vagas estão ocupadas (2 de 2)" na descrição. Abaixo, **Buscar placa** (`type=search`, com o botão **Limpar busca** de 44 px, que devolve o foco ao campo): filtra todas as abas enquanto digita (parte da placa basta; maiúsculas, hífen e espaço não importam), **vai sozinha para a primeira aba que tem o carro** quando a aberta não tem, os contadores passam a contar "com essa placa" e uma região `aria-live` diz em quais abas o carro está, com um link para cada uma. Abas com contadores **Agenda do dia (n) · Fila (n) · Em lavagem (n de vagas) · Prontos (n)**; o da Agenda conta **só quem ainda falta chegar** (status `agendado`, nome acessível "n para chegar"). **Aba inicial:** a tela abre na **Fila** quando ninguém agendado falta chegar hoje e na **Agenda do dia** quando falta alguém; a escolha é feita uma vez, quando a agenda carrega, e não muda sozinha depois (o último "Chegou" não tira o operador da aba). **Agenda do dia** (por horário, só quem falta chegar: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou" e, sem nenhum, para o resumo "Já passaram"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s). Quem já chegou, faltou ou cancelou vai para a seção recolhida **Já passaram (n)** no fim da lista (`details`/`summary` nativos, resumo de 44 px, só nome, horário, carro e selo, sem ações); com a busca ativa ela abre sozinha, porque o carro procurado pode estar só ali. Sem ninguém para chegar, a lista dá lugar a "Ninguém para chegar", **Fila** (a ordem calculada, com posição, selo e motivo de cada um e a hora da chegada), **Em lavagem** (cartões com a placa em destaque, modelo, serviço, nome e "Lavando há 12 min", que atualiza a cada minuto; botão grande **Concluir**, com o aviso "Pronto — <nome>" e **Desfazer** por 10 s; ação secundária **Cancelar lavagem** com AlertDialog, "Voltar" com o foco) e **Prontos** (os concluídos do dia, "Pronto às HH:MM · Entrega disponível em breve"; a entrega entra no PR 9). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Sem SSE ainda: agenda e fila atualizam a cada 15 s com a aba do navegador visível (o TanStack Query para em segundo plano e busca na hora quando a aba volta) e depois de cada ação. O operador não vê o preço (D16: `preco_centavos` vem `null` para ele) |
-| `/admin` | admin | depende da aba | **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores: criar, ativar/desativar e **redefinir a senha**, com `PATCH /usuarios/{id}/senha`) |
+| `/operador` | operador, admin | **Iniciar lavagem** | No topo, sempre visível, o cartão **Próximo da fila** (região própria): nome, placa, modelo, serviço, selo Novo/Retorno (texto + ícone, não só cor) e Balcão, o motivo em linguagem simples ("Prioridade: primeira visita", "Vez dos clientes que já vieram", "Ordem de chegada") e o botão grande **Iniciar lavagem** (`POST /fila/proximo`: a API escolhe o carro pela ordem; o aviso diz quem começou e traz **Desfazer** por 10 s; se a fila esvaziar, o foco vai para o cartão). Sem ninguém: "Ninguém esperando". Vagas cheias: botão com `aria-disabled` (continua focável, com o visual esmaecido) e "Todas as vagas estão ocupadas (2 de 2)" na descrição. Abaixo, **Buscar placa** (`type=search`, com o botão **Limpar busca** de 44 px, que devolve o foco ao campo): filtra todas as abas enquanto digita (parte da placa basta; maiúsculas, hífen e espaço não importam), **vai sozinha para a primeira aba que tem o carro** quando a aberta não tem, os contadores passam a contar "com essa placa" e uma região `aria-live` diz em quais abas o carro está, com um link para cada uma. Abas com contadores **Agenda do dia (n) · Fila (n) · Em lavagem (n de vagas) · Prontos (n)**; o da Agenda conta **só quem ainda falta chegar** (status `agendado`, nome acessível "n para chegar"). **Aba inicial:** a tela abre na **Fila** quando ninguém agendado falta chegar hoje e na **Agenda do dia** quando falta alguém; a escolha é feita uma vez, quando a agenda carrega, e não muda sozinha depois (o último "Chegou" não tira o operador da aba). **Agenda do dia** (por horário, só quem falta chegar: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou" e, sem nenhum, para o resumo "Já passaram"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s). Quem já chegou, faltou ou cancelou vai para a seção recolhida **Já passaram (n)** no fim da lista (`details`/`summary` nativos, resumo de 44 px, só nome, horário, carro e selo, sem ações); com a busca ativa ela abre sozinha, porque o carro procurado pode estar só ali. Sem ninguém para chegar, a lista dá lugar a "Ninguém para chegar", **Fila** (a ordem calculada, com posição, selo e motivo de cada um, a hora da chegada e, com o tempo previsto ligado, "previsão 14:35"), **Em lavagem** (cartões com a placa em destaque, modelo, serviço, nome e "Lavando há 12 min", que atualiza a cada minuto; com o tempo previsto ligado, "termina ~14:20" ou o selo **Passou do tempo** com ícone; botão grande **Concluir**, com o aviso "Pronto — <nome>" e **Desfazer** por 10 s; ação secundária **Cancelar lavagem** com AlertDialog, "Voltar" com o foco) e **Prontos** (os concluídos do dia, "Pronto às HH:MM · Entrega disponível em breve"; a entrega entra no PR 9). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Sem SSE ainda: agenda e fila atualizam a cada 15 s com a aba do navegador visível (o TanStack Query para em segundo plano e busca na hora quando a aba volta) e depois de cada ação. O operador não vê o preço (D16: `preco_centavos` vem `null` para ele) |
+| `/admin` | admin | depende da aba | **Primeira versão (PR "tempo previsto")**: título "Painel do administrador", botão **Abrir operação** (vai para `/operador`) e as abas, abrindo em **Configurações**; Ao vivo, Histórico e Finanças mostram "Em construção". A aba Configurações tem a seção **Tempo previsto**: "Carros lavados ao mesmo tempo" (vagas, `inputmode=numeric`, 1 a 20), a lista dos tipos de lavagem (os inativos com o selo "Inativo") com o campo "Tempo (minutos)" de cada um (5 a 240; o nome acessível inclui o tipo) e o interruptor **Mostrar tempo previsto para o cliente** (Switch, com a dica de que é uma estimativa). Com pendência (calculada com o que está digitado, as mesmas regras da API), o interruptor fica com `aria-disabled` (focável, esmaecido) e embaixo aparece "Para ligar, falta:" com a lista em linguagem simples ("Informe o tempo da Lavagem completa"), ligada ao interruptor por `aria-describedby`. **Salvar** grava primeiro os tempos alterados (`PATCH /servicos/{id}`) e depois `PATCH /configuracoes`; sucesso → aviso "Configurações salvas"; erro de validação no próprio campo com foco nele; 422 `previsao_incompleta` marca o tipo que falta, desliga o interruptor e explica perto do botão. **Plano completo (PR 10)**: **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores: criar, ativar/desativar e **redefinir a senha**, com `PATCH /usuarios/{id}/senha`) |
 
 `/` é a página inicial pública (status da API e atalho para entrar); quem está logado vai direto para a sua tela. Depois do login, cada papel cai na sua tela
 (o `destino` devolvido pela API), a não ser que precise trocar a senha provisória: aí vai antes para
@@ -1113,7 +1181,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Auditoria de UX do PR 5 (fila com prioridade): o que ficou para depois | Nota do Impeccable (crítica com os dois subagentes, em /operador com fila, em lavagem e prontos, e /cliente nos estados na fila, lavando e pronto): **27/40** antes do polish e **28/40** depois; detector sem achados nas duas telas e em 7 estados no navegador. Polish feito: Desfazer no Iniciar lavagem, busca que troca de aba sozinha com contadores filtrados, Limpar busca, botão desabilitado com visual esmaecido, "Desfazer" do aviso com 44 px, última etapa do cliente com check, preço sem quebrar, foco no cartão quando a fila esvazia e nome acessível das abas sem palavras grudadas. Resolvido depois, no mesmo PR (decisão do dono do produto): o contador da Agenda conta só quem falta chegar e quem já passou fica em "Já passaram (n)", recolhido (antes o "0" aparecia com 3 cartões); a aba inicial é a Fila quando ninguém falta chegar; "Você é o 3º da fila" virou "Posição na fila: 3º" (o texto assumia o gênero). Ficou, em ordem de impacto: as duas ações principais separadas (**Iniciar** no topo e **Concluir** atrás de uma aba; em 1280 px, Fila e Em lavagem lado a lado); a **busca não trata O e 0** (BETO não acha BET0R12) nem busca por nome; o cartão "Próximo" repete o 1º da Fila; o motivo em azul no cartão parece link; o "·" fica sozinho no começo da linha quando ela quebra; ordem dos dados muda entre as abas (Em lavagem abre pela placa); o cliente **não sabe por que** novos passam na frente (explicar a prioridade) e não tem previsão (PR 6); o "Pronto" do cliente sem destaque nem valor a pagar |
 | Tamanho do pacote do front | Pacote JavaScript acima de 500 kB: code splitting por tela (React.lazy nas rotas /cliente, /operador e /admin) no PR do deploy. |
 | Operação sem tempo real | Até o PR 7 (SSE), `/operador` e `/cliente` com pedido buscam de novo a cada 15 s com a aba do navegador visível (e depois de cada ação). O SSE vai substituir esse polling |
-| Escrita de serviços e configurações | `GET /servicos` e `GET /configuracoes` existem; criar e editar (com histórico) entram no PR 10 |
+| Escrita de serviços e configurações | Desde o PR "tempo previsto": `PATCH /servicos/{id}` só com `duracao_min` e `PATCH /configuracoes` só com `vagas` e `previsao_ativa`, com histórico. Criar tipo, preço, ativo, ordem e as outras chaves entram no PR 10 |
 | Identidade visual genérica | Continua (Impeccable, PR 4: "correto, acessível e disciplinado, mas sem autoria"; serviria a uma clínica trocando as palavras). O login ganhou a coluna "o que o app faz" em tela larga. Proposta: a placa como objeto (componente `Placa` com borda e números tabulares, estilo Mercosul) no cartão do cliente e na linha do operador, onde ela é a chave de busca |
 | Ajustes menores da auditoria | Subtítulo do login fala só com o cliente; erro de senha repete o checklist; o 409 do cadastro confirma que o e-mail existe (troca consciente pela recuperação "Entrar com este e-mail") |
 | Modelos do WhatsApp | Precisam ser criados e aprovados na Meta antes do PR 8; a aprovação leva dias |
@@ -1123,3 +1191,5 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |
 | TypeScript 6.0 | Fixado até o typescript-eslint suportar o 7 |
 | `cliente_novo` no balcão por placa | Um cliente que troca de carro conta como novo; aceito pela regra |
+| Tempo previsto é aproximado | A fórmula combinada (seção 8) divide a fila pelas vagas como um "balde"; não simula a vaga que libera primeiro nem quem ainda vai chegar e passar na frente. A tela promete "por volta de" e arredonda para cima. Melhorar exige combinar com o dono do produto |
+| Salvar do tempo previsto não é atômico entre tipos e configurações | A tela grava os tempos (um `PATCH /servicos/{id}` por tipo alterado) e depois `PATCH /configuracoes`. Se a segunda falhar, os tempos já ficaram gravados (a tela recarrega e mostra o que ficou). Aceito: cada passo é válido sozinho; uma rota única entra no PR 10 se o painel pedir |

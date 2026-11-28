@@ -1,16 +1,19 @@
-"""Leitura da tabela `configuracoes` (chave/valor em TEXT) já convertida e validada.
+"""Tabela `configuracoes` (chave/valor em TEXT): leitura convertida e validada, e escrita com
+histórico.
 
-A escrita (PATCH /configuracoes, com histórico) entra no PR do painel do admin. Aqui só se lê:
-um valor fora da faixa no banco cai no padrão da tabela 9.2 e vai para o log, em vez de
-derrubar a agenda.
+Na leitura, um valor fora da faixa no banco cai no padrão da tabela 9.2 e vai para o log, em vez
+de derrubar a agenda. Na escrita, cada chave alterada grava uma linha em
+`configuracoes_historico` (anterior, novo, quem, quando e o motivo, quando foi o sistema); quem
+chama abre a transação, então o valor e o histórico entram juntos.
 """
 
 import logging
 from dataclasses import dataclass
-from datetime import time
+from datetime import datetime, time
 
 from app.core.banco import Conexao
 from app.core.esquema import CONFIGURACOES_PADRAO
+from app.modulos.autenticacao.repositorio import iso
 
 logger = logging.getLogger(__name__)
 
@@ -106,3 +109,32 @@ def ler_configuracoes(conexao: Conexao) -> Configuracoes:
             }  # type: ignore[arg-type]
         )
     return configuracoes
+
+
+def gravar(
+    conexao: Conexao,
+    chave: str,
+    valor: str,
+    *,
+    usuario_id: int | None,
+    agora: datetime,
+    motivo: str | None = None,
+) -> bool:
+    """Grava `valor` em `chave` e o histórico. Devolve False (e não grava nada) se não mudou."""
+    linha = conexao.execute("SELECT valor FROM configuracoes WHERE chave = ?", (chave,)).fetchone()
+    anterior = linha["valor"] if linha is not None else None
+    if anterior == valor:
+        return False
+    conexao.execute(
+        "INSERT INTO configuracoes (chave, valor, atualizado_em, atualizado_por_id) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, "
+        "atualizado_em = excluded.atualizado_em, atualizado_por_id = excluded.atualizado_por_id",
+        (chave, valor, iso(agora), usuario_id),
+    )
+    conexao.execute(
+        "INSERT INTO configuracoes_historico "
+        "(chave, valor_anterior, valor_novo, alterado_em, usuario_id, motivo) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (chave, anterior, valor, iso(agora), usuario_id, motivo),
+    )
+    return True

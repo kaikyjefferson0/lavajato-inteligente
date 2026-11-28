@@ -7,10 +7,20 @@
  * não depende da ordem nem da velocidade das requisições (regra do CONTRIBUTING).
  *
  * Só cobre as regras que as telas mostram; as regras completas são testadas no backend.
+ * O tempo previsto (seção 8) usa a mesma fórmula de `calcular_previsao` e as mesmas pendências
+ * do PATCH /configuracoes.
  */
 
 import { vi } from 'vitest'
-import type { Atendimento, Configuracoes, MotivoDaFila, Servico, StatusAtendimento } from '@/lib/agenda'
+import type {
+  Atendimento,
+  Configuracoes,
+  MotivoDaFila,
+  Pendencia,
+  Previsto,
+  Servico,
+  StatusAtendimento,
+} from '@/lib/agenda'
 import type { Usuario } from '@/lib/auth'
 import { respostaJson, usuarioFalso } from '@/test/renderizar'
 
@@ -113,8 +123,46 @@ export function ordemDaFila(atendimentos: Atendimento[], hoje: string): { a: Ate
   return ordem
 }
 
+/** Arredonda para cima em blocos de 5 min, como `arredondar_para_cima`. */
+function arredondar(ms: number): number {
+  const bloco = 5 * 60_000
+  return Math.ceil(ms / bloco) * bloco
+}
+
+function isoSemMs(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, '+00:00')
+}
+
+/** A mesma fórmula de `calcular_previsao` (backend/app/modulos/fila/previsao.py). */
+export function previsoesFalsas(
+  ordem: Atendimento[],
+  lavando: Atendimento[],
+  duracao: (a: Atendimento) => number,
+  agora: number,
+  vagas: number,
+): Map<number, Previsto> {
+  const resultado = new Map<number, Previsto>()
+  let restante = 0
+  for (const a of lavando) {
+    const fim = new Date(a.iniciado_em!).getTime() + duracao(a) * 60_000
+    restante += Math.max(0, fim - agora)
+    resultado.set(a.id, fim < agora ? { previsto: null, atrasado: true } : { previsto: isoSemMs(arredondar(fim)), atrasado: false })
+  }
+  let frente = 0
+  for (const a of ordem) {
+    const d = duracao(a) * 60_000
+    resultado.set(a.id, { previsto: isoSemMs(arredondar(agora + (restante + frente) / vagas + d)), atrasado: false })
+    frente += d
+  }
+  return resultado
+}
+
 type Opcoes = {
   usuario?: Usuario
+  /** Configurações iniciais (o padrão é CONFIGURACOES, com a previsão desligada). */
+  config?: Partial<Configuracoes>
+  /** Tipos de lavagem (o padrão é SERVICOS); o admin vê também os inativos. */
+  servicos?: Servico[]
   atendimentos?: Atendimento[]
   /** Vagas já tomadas por outras pessoas: {"2027-03-11 10:00": 2}. */
   ocupados?: Record<string, number>
@@ -144,8 +192,9 @@ export function servidorFalso(opcoes: Opcoes = {}) {
     usuario: opcoes.usuario ?? usuarioFalso('cliente', { whatsapp_consentimento: false }),
     atendimentos: [...(opcoes.atendimentos ?? [])],
     ocupados: { ...(opcoes.ocupados ?? {}) },
-    vagas: opcoes.vagas ?? CONFIGURACOES.vagas,
     jaVieram: new Set(opcoes.jaVieram ?? []),
+    config: { ...CONFIGURACOES, ...(opcoes.vagas ? { vagas: opcoes.vagas } : {}), ...opcoes.config },
+    servicos: (opcoes.servicos ?? SERVICOS).map((s) => ({ ...s })),
     /** Chamado no início de cada requisição: simula outra pessoa agindo ao mesmo tempo. */
     antes: null as null | ((metodo: string, caminho: string) => void),
   }
@@ -168,6 +217,29 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       horarios.push({ horario: hhmm(m), vagas_livres: Math.max(0, livres(dia, hhmm(m))) })
     }
     return { data: dia, capacidade: CONFIGURACOES.vagas, horarios, motivo: null }
+  }
+
+  function pendencias(vagas: number): Pendencia[] {
+    const lista: Pendencia[] = []
+    if (vagas < 1) lista.push({ campo: 'vagas', mensagem: 'Informe quantos carros são lavados ao mesmo tempo' })
+    for (const s of estado.servicos) {
+      if (s.ativo && s.duracao_min === null) {
+        lista.push({ campo: `servicos.${s.id}.duracao_min`, mensagem: `Informe o tempo da ${s.nome}` })
+      }
+    }
+    return lista
+  }
+
+  function configVisivel() {
+    const { pendencias_previsao: _, ...base } = estado.config
+    void _
+    if (estado.usuario.papel === 'admin') return { ...base, pendencias_previsao: pendencias(base.vagas) }
+    return base
+  }
+
+  /** Como a API: atual do tipo, cópia do atendimento como reserva. */
+  function duracao(a: Atendimento): number {
+    return estado.servicos.find((s) => s.id === a.servico_id)?.duracao_min ?? a.duracao_min ?? 0
   }
 
   function ativoDoCliente() {
@@ -195,8 +267,57 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       }
       return respostaJson(200, estado.usuario)
     }
-    if (chave === 'GET /servicos') return respostaJson(200, { itens: SERVICOS })
-    if (chave === 'GET /configuracoes') return respostaJson(200, CONFIGURACOES)
+    if (chave === 'GET /servicos') {
+      const todos = url.searchParams.get('incluir_inativos') === 'true' && estado.usuario.papel === 'admin'
+      return respostaJson(200, { itens: estado.servicos.filter((s) => todos || s.ativo) })
+    }
+    if (chave === 'GET /configuracoes') return respostaJson(200, configVisivel())
+    if (chave === 'PATCH /configuracoes') {
+      if (estado.usuario.papel !== 'admin') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const vagas = typeof corpo.vagas === 'number' ? corpo.vagas : estado.config.vagas
+      if (!Number.isInteger(vagas) || vagas < 1 || vagas > 20) {
+        return respostaJson(422, {
+          erro: {
+            codigo: 'dados_invalidos',
+            mensagem: 'Confira os dados enviados',
+            detalhes: [{ campo: 'body.vagas', mensagem: 'Input should be less than or equal to 20' }],
+          },
+        })
+      }
+      if (corpo.previsao_ativa === true && pendencias(vagas).length) {
+        return respostaJson(422, {
+          erro: {
+            codigo: 'previsao_incompleta',
+            mensagem: 'Para mostrar o tempo previsto, preencha o que falta',
+            detalhes: pendencias(vagas),
+          },
+        })
+      }
+      estado.config = {
+        ...estado.config,
+        vagas,
+        ...(typeof corpo.previsao_ativa === 'boolean' ? { previsao_ativa: corpo.previsao_ativa } : {}),
+      }
+      return respostaJson(200, configVisivel())
+    }
+    const servico = caminho.match(/^\/servicos\/(\d+)$/)
+    if (metodo === 'PATCH' && servico) {
+      if (estado.usuario.papel !== 'admin') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const alvo = estado.servicos.find((s) => s.id === Number(servico[1]))
+      if (!alvo) return erro(404, 'nao_encontrado', 'Tipo de lavagem não encontrado')
+      const min = corpo.duracao_min
+      if (typeof min !== 'number' || min < 5 || min > 240) {
+        return respostaJson(422, {
+          erro: {
+            codigo: 'dados_invalidos',
+            mensagem: 'Confira os dados enviados',
+            detalhes: [{ campo: 'body.duracao_min', mensagem: 'Informe de 5 a 240 minutos' }],
+          },
+        })
+      }
+      alvo.duracao_min = min
+      return respostaJson(200, alvo)
+    }
     if (chave === 'GET /horarios-disponiveis') return respostaJson(200, grade(url.searchParams.get('data') ?? ''))
 
     if (chave === 'GET /atendimentos') {
@@ -253,24 +374,43 @@ export function servidorFalso(opcoes: Opcoes = {}) {
 
     if (chave === 'GET /fila') {
       const ordem = ordemDaFila(estado.atendimentos, HOJE)
+      const emLavagem = estado.atendimentos
+        .filter((a) => a.status === 'em_lavagem')
+        .sort((x, y) => (x.iniciado_em ?? '').localeCompare(y.iniciado_em ?? ''))
+      const ligada = estado.config.previsao_ativa
+      const previsoes = ligada
+        ? previsoesFalsas(ordem.map((o) => o.a), emLavagem, duracao, Date.now(), estado.config.vagas)
+        : new Map<number, Previsto>()
+      const campos = (id: number): Previsto => previsoes.get(id) ?? { previsto: null, atrasado: null }
       if (estado.usuario.papel === 'cliente') {
         const meu = ativoDoCliente()
         const posicao = meu ? ordem.findIndex((o) => o.a.id === meu.id) : -1
+        const minha = meu ? campos(meu.id) : null
         return respostaJson(200, {
           visao: 'cliente',
-          meu: meu ? { atendimento_id: meu.id, status: meu.status, posicao: posicao >= 0 ? posicao + 1 : null } : null,
+          meu: meu
+            ? {
+                atendimento_id: meu.id,
+                status: meu.status,
+                posicao: posicao >= 0 ? posicao + 1 : null,
+                ...minha,
+                minutos_restantes: minha?.previsto
+                  ? Math.max(0, Math.ceil((new Date(minha.previsto).getTime() - Date.now()) / 60_000))
+                  : null,
+              }
+            : null,
+          previsao_ativa: ligada,
         })
       }
       return respostaJson(200, {
         visao: 'equipe',
-        ordem: ordem.map((o, i) => ({ posicao: i + 1, motivo: o.motivo, atendimento: o.a })),
-        em_lavagem: estado.atendimentos
-          .filter((a) => a.status === 'em_lavagem')
-          .sort((x, y) => (x.iniciado_em ?? '').localeCompare(y.iniciado_em ?? '')),
+        previsao_ativa: ligada,
+        ordem: ordem.map((o, i) => ({ posicao: i + 1, motivo: o.motivo, atendimento: o.a, ...campos(o.a.id) })),
+        em_lavagem: emLavagem.map((a) => ({ ...a, ...campos(a.id) })),
         concluidos: estado.atendimentos
           .filter((a) => a.status === 'concluido')
           .sort((x, y) => (y.concluido_em ?? '').localeCompare(x.concluido_em ?? '')),
-        vagas: estado.vagas,
+        vagas: estado.config.vagas,
         prioridade_n: PRIORIDADE_N,
       })
     }
@@ -279,8 +419,8 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       const primeiro = ordemDaFila(estado.atendimentos, HOJE)[0]
       if (!primeiro) return erro(409, 'fila_vazia', 'Ninguém está esperando na fila')
       const ocupadas = estado.atendimentos.filter((a) => a.status === 'em_lavagem').length
-      if (ocupadas >= estado.vagas) {
-        return erro(409, 'vagas_cheias', `Todas as vagas estão ocupadas (${ocupadas} de ${estado.vagas})`)
+      if (ocupadas >= estado.config.vagas) {
+        return erro(409, 'vagas_cheias', `Todas as vagas estão ocupadas (${ocupadas} de ${estado.config.vagas})`)
       }
       Object.assign(primeiro.a, { status: 'em_lavagem', iniciado_em: agora })
       return respostaJson(200, primeiro.a)

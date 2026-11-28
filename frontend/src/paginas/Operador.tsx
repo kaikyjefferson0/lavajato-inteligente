@@ -1,4 +1,19 @@
-import { CarFront, Check, ChevronDown, CircleCheck, Play, Plus, Repeat, Search, Sparkles, Timer, UserX, X } from 'lucide-react'
+import {
+  CarFront,
+  Check,
+  ChevronDown,
+  CircleCheck,
+  Clock,
+  Play,
+  Plus,
+  Repeat,
+  Search,
+  Sparkles,
+  Timer,
+  TriangleAlert,
+  UserX,
+  X,
+} from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
@@ -49,6 +64,7 @@ import {
   useServicos,
   type Atendimento,
   type ItemDaOrdem,
+  type Previsto,
 } from '@/lib/agenda'
 import { errosDeCampo } from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
@@ -468,7 +484,7 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
   }
   return (
     <ol className="space-y-3" aria-label="Fila na ordem de atendimento">
-      {ordem.map(({ posicao, motivo, atendimento: a }) => (
+      {ordem.map(({ posicao, motivo, atendimento: a, previsto }) => (
         <Item
           key={a.id}
           inicio={
@@ -492,6 +508,12 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
               </>
             )}
           </p>
+          {previsto && (
+            <p className="inline-flex items-center gap-1.5 text-sm font-medium">
+              <Clock aria-hidden="true" className="size-4 text-muted-foreground" />
+              previsão <span className="numeros">{horaEmRecife(previsto)}</span>
+            </p>
+          )}
         </Item>
       ))}
     </ol>
@@ -545,7 +567,35 @@ function CancelarLavagem({
   )
 }
 
-function EmLavagem({ itens, vagas, busca }: { itens: Atendimento[]; vagas: number; busca: string }) {
+/** Previsão de término de um carro em lavagem: "termina ~14:20" ou o selo "Passou do tempo". */
+function Termino({ previsto, atrasado }: Previsto) {
+  if (atrasado) {
+    return (
+      <Badge variant="alerta">
+        <TriangleAlert aria-hidden="true" />
+        Passou do tempo
+      </Badge>
+    )
+  }
+  if (!previsto) return null
+  return (
+    <p className="text-muted-foreground">
+      termina <span aria-hidden="true">~</span>
+      <span className="sr-only">por volta das </span>
+      <span className="numeros font-medium text-foreground">{horaEmRecife(previsto)}</span>
+    </p>
+  )
+}
+
+function EmLavagem({
+  itens,
+  vagas,
+  busca,
+}: {
+  itens: (Atendimento & Previsto)[]
+  vagas: number
+  busca: string
+}) {
   const id = useId()
   const agora = useAgoraPorMinuto()
   const mudar = useMudarStatus()
@@ -617,6 +667,7 @@ function EmLavagem({ itens, vagas, busca }: { itens: Atendimento[]; vagas: numbe
                   </p>
                 )}
               </div>
+              <Termino previsto={a.previsto} atrasado={a.atrasado} />
               <p className="text-muted-foreground">
                 {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
               </p>
