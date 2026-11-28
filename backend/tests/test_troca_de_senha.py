@@ -56,7 +56,7 @@ def test_migracao_nova_cria_a_coluna(banco_temporario: Path, cliente: TestClient
     )
 
     assert (coluna["dflt_value"], coluna["notnull"]) == ("0", 1)
-    assert MIGRACOES[-1].nome == "troca de senha obrigatória"
+    assert MIGRACOES[5].nome == "troca de senha obrigatória"
 
 
 def test_operador_criado_pelo_admin_nasce_com_troca_obrigatoria(

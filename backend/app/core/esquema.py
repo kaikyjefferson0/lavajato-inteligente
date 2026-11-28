@@ -281,6 +281,38 @@ V6_TROCA_DE_SENHA = Migracao(
     ),
 )
 
+V7_MOTIVO_NO_HISTORICO = Migracao(
+    7,
+    "motivo no histórico de configurações",
+    (
+        # Quando o sistema muda uma configuração sozinho (ex.: a previsão "desligada
+        # automaticamente"), o motivo fica aqui e `usuario_id` fica NULL.
+        "ALTER TABLE configuracoes_historico ADD COLUMN motivo TEXT",
+    ),
+)
+
+V8_HISTORICO_DOS_SERVICOS = Migracao(
+    8,
+    "histórico dos tipos de lavagem",
+    (
+        # Mudanças de um tipo de lavagem feitas pelo admin (nesta versão, o tempo). Tabela própria:
+        # `configuracoes_historico.chave` aponta para `configuracoes`, e o tempo é do tipo.
+        """
+        CREATE TABLE servicos_historico (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          servico_id INTEGER NOT NULL REFERENCES servicos(id),
+          campo TEXT NOT NULL,
+          valor_anterior TEXT,
+          valor_novo TEXT,
+          alterado_em TEXT NOT NULL,
+          usuario_id INTEGER REFERENCES usuarios(id)
+        )
+        """,
+        "CREATE INDEX idx_serv_hist_servico ON servicos_historico(servico_id, alterado_em)",
+        "CREATE INDEX idx_serv_hist_em ON servicos_historico(alterado_em)",
+    ),
+)
+
 # Lista oficial, em ordem. Só acrescente no final.
 MIGRACOES: tuple[Migracao, ...] = (
     V1_USUARIOS_E_SESSOES,
@@ -289,6 +321,8 @@ MIGRACOES: tuple[Migracao, ...] = (
     V4_CONFIGURACOES,
     V5_MENSAGENS_E_NOTIFICACOES,
     V6_TROCA_DE_SENHA,
+    V7_MOTIVO_NO_HISTORICO,
+    V8_HISTORICO_DOS_SERVICOS,
 )
 
 # Tabelas que o /health/db exige depois das migrações.
@@ -301,6 +335,7 @@ TABELAS_DE_NEGOCIO: frozenset[str] = frozenset(
         "atendimento_eventos",
         "configuracoes",
         "configuracoes_historico",
+        "servicos_historico",
         "mensagens_bot",
         "notificacoes",
     }

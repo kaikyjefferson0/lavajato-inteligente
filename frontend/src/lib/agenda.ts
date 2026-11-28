@@ -31,7 +31,12 @@ export type Configuracoes = {
   dias_semana: number[]
   antecedencia_min: number
   horizonte_dias: number
+  /** Só para o admin: o que falta para ligar o tempo previsto (seção 8). */
+  pendencias_previsao?: Pendencia[]
 }
+
+/** Uma pendência do tempo previsto: `campo` é "vagas" ou "servicos.{id}.duracao_min". */
+export type Pendencia = { campo: string; mensagem: string }
 
 export type HorarioDisponivel = { horario: string; vagas_livres: number }
 
@@ -99,22 +104,34 @@ type Lista<T> = { itens: T[] }
 /** Por que o cliente está nesta posição (seção 7). */
 export type MotivoDaFila = 'primeira_visita' | 'vez_dos_antigos' | 'ordem_de_chegada'
 
-export type ItemDaOrdem = { posicao: number; motivo: MotivoDaFila; atendimento: Atendimento }
+/** Tempo previsto (seção 8): nulos com a previsão desligada. `previsto` em ISO UTC, já arredondado. */
+export type Previsto = { previsto: string | null; atrasado: boolean | null }
+
+export type ItemDaOrdem = { posicao: number; motivo: MotivoDaFila; atendimento: Atendimento } & Previsto
 
 /** GET /fila para operador e admin. */
 export type FilaDaEquipe = {
   visao: 'equipe'
   ordem: ItemDaOrdem[]
-  em_lavagem: Atendimento[]
+  em_lavagem: (Atendimento & Previsto)[]
   concluidos: Atendimento[]
   vagas: number
   prioridade_n: number
+  previsao_ativa: boolean
 }
 
 /** GET /fila para o cliente: só o próprio pedido ativo, sem dado de outra pessoa. */
 export type FilaDoCliente = {
   visao: 'cliente'
-  meu: { atendimento_id: number; status: StatusAtendimento; posicao: number | null } | null
+  meu:
+    | ({
+        atendimento_id: number
+        status: StatusAtendimento
+        posicao: number | null
+        minutos_restantes: number | null
+      } & Previsto)
+    | null
+  previsao_ativa: boolean
 }
 
 /** O motivo em linguagem simples, como aparece para o operador. */
@@ -469,4 +486,16 @@ export function formatarDuracao(min: number | null): string | null {
 export function vagasLivres(n: number): string {
   if (n <= 0) return 'Lotado'
   return n === 1 ? '1 vaga' : `${n} vagas`
+}
+
+/**
+ * "cerca de 25 min", "cerca de 1 h", "cerca de 1 h 20 min": a estimativa não promete exatidão, então
+ * os minutos também vão em blocos de 5 (o horário já vem arredondado para cima em 5 min).
+ */
+export function cercaDe(total: number): string {
+  const minutos = Math.max(5, Math.round(total / 5) * 5)
+  if (minutos < 60) return `cerca de ${minutos} min`
+  const horas = Math.floor(minutos / 60)
+  const resto = minutos % 60
+  return `cerca de ${horas} h${resto ? ` ${resto} min` : ''}`
 }

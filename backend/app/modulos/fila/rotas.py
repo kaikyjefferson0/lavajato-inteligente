@@ -1,5 +1,7 @@
 """GET /fila (visão por papel) e POST /fila/proximo ("Iniciar lavagem", D9)."""
 
+import math
+from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -17,15 +19,30 @@ from app.modulos.autenticacao.dependencias import (
     exigir_papel,
 )
 from app.modulos.autenticacao.repositorio import iso
+from app.modulos.configuracoes.previsao import conferir_na_leitura
 from app.modulos.configuracoes.repositorio import ler_configuracoes
 from app.modulos.fila.esquemas import FilaDaEquipe, FilaDoCliente
-from app.modulos.fila.servico import inicio_de_hoje, ordem_atual
+from app.modulos.fila.previsao import Previsao
+from app.modulos.fila.servico import inicio_de_hoje, ordem_atual, previsoes
 
 router = APIRouter(prefix="/fila", tags=["fila"])
 
 EquipeDep = Annotated[UsuarioLogado, Depends(exigir_papel("operador"))]
 
 _FILA_VAZIA = ErroApp(409, "fila_vazia", "Ninguém está esperando na fila")
+
+
+def _campos(previsao: Previsao | None) -> dict[str, Any]:
+    if previsao is None:
+        return {"previsto": None, "atrasado": None}
+    return {
+        "previsto": iso(previsao.previsto) if previsao.previsto else None,
+        "atrasado": previsao.atrasado,
+    }
+
+
+def _minutos_ate(previsto: datetime, agora: datetime) -> int:
+    return max(0, math.ceil((previsto - agora).total_seconds() / 60))
 
 
 @router.get(
@@ -36,17 +53,38 @@ _FILA_VAZIA = ErroApp(409, "fila_vazia", "Ninguém está esperando na fila")
 def ver_fila(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep) -> Any:
     """Equipe: a ordem de `calcular_ordem_da_fila` com o motivo de cada posição, os carros em
     lavagem e os prontos de hoje. Cliente: só o próprio pedido ativo, com a posição na fila
-    (nenhum dado de outro cliente)."""
-    c = ler_configuracoes(conexao)
+    (nenhum dado de outro cliente).
+
+    Com `previsao_ativa`, cada item da fila e cada carro em lavagem trazem `previsto` e
+    `atrasado` (seção 8); o cliente recebe só a previsão do próprio atendimento. Desligada, os
+    campos vêm nulos."""
+    c = conferir_na_leitura(conexao, agora)
     ordem, linhas = ordem_atual(conexao, agora, c.prioridade_n)
+    em_lavagem = sorted(
+        repositorio.listar_por_status(conexao, "em_lavagem"),
+        key=lambda linha: (linha["iniciado_em"], linha["id"]),
+    )
+    previsto = (
+        previsoes(conexao, ordem, linhas, em_lavagem, agora, c.vagas) if c.previsao_ativa else {}
+    )
     if usuario.papel == "cliente":
         meu = repositorio.ativo_do_cliente(conexao, usuario.id)
         if meu is None:
-            return {"visao": "cliente", "meu": None}
+            return {"visao": "cliente", "meu": None, "previsao_ativa": c.previsao_ativa}
         posicao = next((p.posicao for p in ordem if p.item.id == meu["id"]), None)
+        minha = previsto.get(meu["id"])
         return {
             "visao": "cliente",
-            "meu": {"atendimento_id": meu["id"], "status": meu["status"], "posicao": posicao},
+            "meu": {
+                "atendimento_id": meu["id"],
+                "status": meu["status"],
+                "posicao": posicao,
+                **_campos(minha),
+                "minutos_restantes": (
+                    _minutos_ate(minha.previsto, agora) if minha and minha.previsto else None
+                ),
+            },
+            "previsao_ativa": c.previsao_ativa,
         }
     return {
         "visao": "equipe",
@@ -55,15 +93,13 @@ def ver_fila(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep) ->
                 "posicao": p.posicao,
                 "motivo": p.motivo,
                 "atendimento": para_dict(linhas[p.item.id], usuario.papel),
+                **_campos(previsto.get(p.item.id)),
             }
             for p in ordem
         ],
         "em_lavagem": [
-            para_dict(linha, usuario.papel)
-            for linha in sorted(
-                repositorio.listar_por_status(conexao, "em_lavagem"),
-                key=lambda linha: (linha["iniciado_em"], linha["id"]),
-            )
+            {**para_dict(linha, usuario.papel), **_campos(previsto.get(linha["id"]))}
+            for linha in em_lavagem
         ],
         "concluidos": [
             para_dict(linha, usuario.papel)
@@ -71,6 +107,7 @@ def ver_fila(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep) ->
         ],
         "vagas": c.vagas,
         "prioridade_n": c.prioridade_n,
+        "previsao_ativa": c.previsao_ativa,
     }
 
 

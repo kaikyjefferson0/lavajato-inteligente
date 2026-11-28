@@ -41,12 +41,13 @@ describe('rota protegida por papel', () => {
     expect(router.state.location.pathname).toBe(url)
   })
 
-  it('o painel do admin ainda está em construção (PR 10)', async () => {
+  it('o admin entra no painel, que abre na aba Configurações', async () => {
     logadoComo(usuarioFalso('admin'))
 
     renderizarEm('/admin')
 
-    expect(await screen.findByText('Em construção')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Painel do administrador', level: 1 })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Configurações' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it.each([

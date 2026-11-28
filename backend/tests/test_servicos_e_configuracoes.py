@@ -1,4 +1,4 @@
-"""GET /servicos e GET /configuracoes (só leitura neste PR; a escrita entra no painel do admin)."""
+"""GET /servicos e GET /configuracoes (a escrita está em test_tempo_previsto.py)."""
 
 import sqlite3
 from collections.abc import Callable
@@ -73,7 +73,10 @@ def test_configuracoes_recortadas_pelo_papel(
         "horizonte_dias": 30,
     }
     assert do_operador == do_cliente | {"prioridade_n": 2}
-    assert do_admin == do_operador | {"whatsapp_avisos": ["concluiu", "entrega"]}
+    assert do_admin == do_operador | {
+        "whatsapp_avisos": ["concluiu", "entrega"],
+        "pendencias_previsao": [],
+    }
 
 
 def test_configuracao_invalida_no_banco_cai_no_padrao(

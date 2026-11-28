@@ -1,4 +1,19 @@
-import { CarFront, Check, ChevronDown, CircleCheck, Play, Plus, Repeat, Search, Sparkles, Timer, UserX, X } from 'lucide-react'
+import {
+  CarFront,
+  Check,
+  ChevronDown,
+  CircleCheck,
+  Clock,
+  Play,
+  Plus,
+  Repeat,
+  Search,
+  Sparkles,
+  Timer,
+  TriangleAlert,
+  UserX,
+  X,
+} from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
@@ -49,6 +64,7 @@ import {
   useServicos,
   type Atendimento,
   type ItemDaOrdem,
+  type Previsto,
 } from '@/lib/agenda'
 import { errosDeCampo } from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
@@ -421,6 +437,7 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
               </div>
               <DadosDoCarro atendimento={proximo.atendimento} />
               <p className="font-medium text-primary">{MOTIVO_DA_FILA[proximo.motivo]}</p>
+              <Termino previsto={proximo.previsto} atrasado={false} />
             </>
           ) : (
             <>
@@ -468,7 +485,7 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
   }
   return (
     <ol className="space-y-3" aria-label="Fila na ordem de atendimento">
-      {ordem.map(({ posicao, motivo, atendimento: a }) => (
+      {ordem.map(({ posicao, motivo, atendimento: a, previsto }) => (
         <Item
           key={a.id}
           inicio={
@@ -492,6 +509,7 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
               </>
             )}
           </p>
+          <Termino previsto={previsto} atrasado={false} className="text-sm" />
         </Item>
       ))}
     </ol>
@@ -545,7 +563,41 @@ function CancelarLavagem({
   )
 }
 
-function EmLavagem({ itens, vagas, busca }: { itens: Atendimento[]; vagas: number; busca: string }) {
+/**
+ * Previsão de término (seção 8), igual na Fila, em Em lavagem e no Próximo da fila: "Termina ~14:35"
+ * com o relógio (o leitor de tela ouve "Termina por volta das 14:35"), ou o selo "Passou do tempo".
+ */
+function Termino({ previsto, atrasado, className }: Previsto & { className?: string }) {
+  if (atrasado) {
+    return (
+      <Badge variant="alerta" className={className}>
+        <TriangleAlert aria-hidden="true" />
+        Passou do tempo
+      </Badge>
+    )
+  }
+  if (!previsto) return null
+  return (
+    <p className={cn('flex items-center gap-1.5 font-medium', className)}>
+      <Clock aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+      <span>
+        Termina <span aria-hidden="true">~</span>
+        <span className="sr-only">por volta das </span>
+        <span className="numeros">{horaEmRecife(previsto)}</span>
+      </span>
+    </p>
+  )
+}
+
+function EmLavagem({
+  itens,
+  vagas,
+  busca,
+}: {
+  itens: (Atendimento & Previsto)[]
+  vagas: number
+  busca: string
+}) {
   const id = useId()
   const agora = useAgoraPorMinuto()
   const mudar = useMudarStatus()
@@ -611,12 +663,18 @@ function EmLavagem({ itens, vagas, busca }: { itens: Atendimento[]; vagas: numbe
                   <span className="sr-only">, {a.nome_cliente}</span>
                 </p>
                 {a.iniciado_em && (
-                  <p className="inline-flex items-center gap-1.5 font-medium text-primary">
+                  <p
+                    className={cn(
+                      'inline-flex items-center gap-1.5 font-medium',
+                      a.atrasado ? 'text-warning' : 'text-primary',
+                    )}
+                  >
                     <Timer aria-hidden="true" className="size-4" />
                     Lavando {haQuantoTempo(minutosDesde(a.iniciado_em, agora))}
                   </p>
                 )}
               </div>
+              <Termino previsto={a.previsto} atrasado={a.atrasado} />
               <p className="text-muted-foreground">
                 {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
               </p>
@@ -1015,6 +1073,8 @@ export function Operador() {
   const naAgendaFiltrada = agenda.some((a) => a.origem === 'app' && a.horario_agendado)
   const ordem = (fila.data?.ordem ?? []).filter((i) => combina(i.atendimento))
   const lavando = (fila.data?.em_lavagem ?? []).filter(combina)
+  // Carros que passaram do tempo, contados em todas as vagas (não só nos da busca).
+  const atrasados = (fila.data?.em_lavagem ?? []).filter((a) => a.atrasado).length
   const prontos = (fila.data?.concluidos ?? []).filter(combina)
   const naAgenda = (doDia.data ?? []).filter((a) => a.origem === 'app' && a.status === 'agendado').length
   if (escolhida === null && doDia.data) setAba(naAgenda === 0 ? 'fila' : 'agenda')
@@ -1105,7 +1165,7 @@ export function Operador() {
               <Contador rotulo={trecho ? 'com essa placa' : 'na fila'}>{trecho ? ordem.length : fila.data.ordem.length}</Contador>
             )}
           </TabsTrigger>
-          <TabsTrigger value="lavagem">
+          <TabsTrigger value="lavagem" className="min-w-0 flex-wrap py-1.5 whitespace-normal">
             Em lavagem
             {fila.data &&
               (trecho ? (
@@ -1115,6 +1175,15 @@ export function Operador() {
                   {fila.data.em_lavagem.length} de {fila.data.vagas}
                 </Contador>
               ))}
+            {atrasados > 0 && (
+              <>
+                <span className="sr-only">;</span>{' '}
+                <Badge variant="alerta">
+                  <TriangleAlert aria-hidden="true" />
+                  {atrasados} passou do tempo
+                </Badge>
+              </>
+            )}
           </TabsTrigger>
           <TabsTrigger value="prontos">
             Prontos

@@ -13,23 +13,36 @@ class ItemDaOrdem(BaseModel):
     posicao: int
     motivo: Motivo
     atendimento: Atendimento
+    previsto: str | None = None  # ISO UTC, já arredondado; null com a previsão desligada
+    atrasado: bool | None = None  # na fila é sempre false (com a previsão ligada)
+
+
+class EmLavagem(Atendimento):
+    previsto: str | None = None  # iniciado_em + duração; null se atrasado ou desligada
+    atrasado: bool | None = None  # true: passou do tempo previsto
 
 
 class FilaDaEquipe(BaseModel):
     visao: Literal["equipe"] = "equipe"
     ordem: list[ItemDaOrdem]
-    em_lavagem: list[Atendimento]  # o que entrou primeiro na vaga vem primeiro
+    em_lavagem: list[EmLavagem]  # o que entrou primeiro na vaga vem primeiro
     concluidos: list[Atendimento]  # prontos de hoje, o mais recente primeiro
     vagas: int
     prioridade_n: int
+    previsao_ativa: bool
 
 
 class MeuLugar(BaseModel):
     atendimento_id: int
     status: Status
     posicao: int | None  # só em `aguardando`: 1 = o próximo a lavar
+    # Tempo previsto (seção 8): só em `aguardando` e `em_lavagem`, e só com a previsão ligada.
+    previsto: str | None = None  # ISO UTC, arredondado para cima em blocos de 5 min
+    minutos_restantes: int | None = None  # até `previsto`
+    atrasado: bool | None = None  # em lavagem e passou do tempo: sem horário no passado
 
 
 class FilaDoCliente(BaseModel):
     visao: Literal["cliente"] = "cliente"
     meu: MeuLugar | None  # None: sem pedido ativo
+    previsao_ativa: bool

@@ -1,11 +1,6 @@
 import { Link } from 'react-router'
-import { PaginaEmConstrucao } from '@/components/layout/PaginaEmConstrucao'
 import { Button } from '@/components/ui/button'
 import { useTituloDaPagina } from '@/lib/titulo'
-
-export function Admin() {
-  return <PaginaEmConstrucao titulo="Painel do administrador" />
-}
 
 export function NaoEncontrada() {
   useTituloDaPagina('Página não encontrada')
