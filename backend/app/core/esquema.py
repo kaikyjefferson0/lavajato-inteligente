@@ -313,6 +313,29 @@ V8_HISTORICO_DOS_SERVICOS = Migracao(
     ),
 )
 
+# Chaves do PIX (PR "tempo real e chatbot"), vazias até o admin cadastrar. Ficam fora de
+# CONFIGURACOES_PADRAO: aquele dicionário monta a v4, que já foi aplicada e não muda.
+CONFIGURACOES_PIX: tuple[str, ...] = ("pix_chave", "pix_tipo", "pix_nome")
+
+V9_CHATBOT_E_PIX = Migracao(
+    9,
+    "chat do bot: mensagem retirada, dados do PIX e configuração do PIX",
+    (
+        # Desfazer o Iniciar ou o Concluir retira a mensagem que a ação gerou (não apaga).
+        "ALTER TABLE mensagens_bot ADD COLUMN retirada_em TEXT",
+        # PIX usado no envio: o "Copiar chave PIX" continua certo se o admin trocar a chave.
+        "ALTER TABLE mensagens_bot ADD COLUMN pix_chave TEXT",
+        """
+        ALTER TABLE mensagens_bot ADD COLUMN pix_tipo TEXT
+          CHECK (pix_tipo IS NULL OR pix_tipo IN ('celular','email','cpf_cnpj','aleatoria'))
+        """,
+        "ALTER TABLE mensagens_bot ADD COLUMN pix_nome TEXT",
+        "CREATE INDEX idx_msg_atend_tipo ON mensagens_bot(atendimento_id, tipo, retirada_em)",
+        "INSERT OR IGNORE INTO configuracoes (chave, valor, atualizado_em) VALUES\n"
+        + ",\n".join(f"  ('{chave}', '', {AGORA_SQL})" for chave in CONFIGURACOES_PIX),
+    ),
+)
+
 # Lista oficial, em ordem. Só acrescente no final.
 MIGRACOES: tuple[Migracao, ...] = (
     V1_USUARIOS_E_SESSOES,
@@ -323,6 +346,7 @@ MIGRACOES: tuple[Migracao, ...] = (
     V6_TROCA_DE_SENHA,
     V7_MOTIVO_NO_HISTORICO,
     V8_HISTORICO_DOS_SERVICOS,
+    V9_CHATBOT_E_PIX,
 )
 
 # Tabelas que o /health/db exige depois das migrações.

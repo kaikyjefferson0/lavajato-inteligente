@@ -11,6 +11,7 @@ from app.core.relogio import AgoraDep
 from app.modulos.autenticacao.dependencias import AdminDep, ConexaoDep, UsuarioLogadoDep
 from app.modulos.configuracoes.previsao import desligar_se_incompleta
 from app.modulos.servicos import repositorio
+from app.modulos.tempo_real.dependencias import HubDep
 
 router = APIRouter(prefix="/servicos", tags=["serviços"])
 
@@ -57,6 +58,7 @@ def mudar(
     admin: AdminDep,
     conexao: ConexaoDep,
     agora: AgoraDep,
+    hub: HubDep,
 ) -> Any:
     """`duracao_min` de 5 a 240, com uma linha em `servicos_historico` se mudou. Depois confere o
     interruptor do tempo previsto (seção 8). A tela do admin salva pelo PATCH /configuracoes."""
@@ -66,4 +68,5 @@ def mudar(
         ):
             raise ErroApp(404, "nao_encontrado", "Tipo de lavagem não encontrado")
         desligar_se_incompleta(conexao, agora)
+    hub.publicar_fila(agora)  # o tempo do tipo muda a previsão de quem está na fila
     return repositorio.para_dict(repositorio.buscar(conexao, servico_id))

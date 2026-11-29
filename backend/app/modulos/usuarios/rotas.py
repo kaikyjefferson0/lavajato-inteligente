@@ -22,6 +22,7 @@ from app.modulos.autenticacao.rotas import (
     limite_login,
     recusar_se_bloqueado,
 )
+from app.modulos.tempo_real.dependencias import HubDep
 from app.modulos.usuarios import repositorio
 from app.modulos.usuarios.esquemas import (
     AtualizacaoPeloAdmin,
@@ -82,6 +83,7 @@ def trocar_minha_senha(
     usuario: SessaoValidaDep,
     request: Request,
     conexao: ConexaoDep,
+    hub: HubDep,
 ) -> Any:
     """Grava a senha nova, zera `deve_trocar_senha` e encerra as OUTRAS sessões.
 
@@ -119,6 +121,7 @@ def trocar_minha_senha(
     with conexao:
         repositorio.gravar_nova_senha(conexao, usuario.id, dados.senha_nova, agora)
         sessoes.apagar_outras_sessoes(conexao, usuario.id, usuario.sessao_id)
+    hub.encerrar_usuario(usuario.id, exceto_sessao_id=usuario.sessao_id)  # SSE das outras sessões
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario.id))
 
 
@@ -181,7 +184,11 @@ def criar_operador(dados: NovoOperador, admin: AdminDep, conexao: ConexaoDep) ->
     },
 )
 def redefinir_senha(
-    usuario_id: int, dados: RedefinicaoPeloAdmin, admin: AdminDep, conexao: ConexaoDep
+    usuario_id: int,
+    dados: RedefinicaoPeloAdmin,
+    admin: AdminDep,
+    conexao: ConexaoDep,
+    hub: HubDep,
 ) -> Any:
     """O admin define uma senha provisória (operador ou cliente que esqueceu a senha).
 
@@ -201,6 +208,7 @@ def redefinir_senha(
             conexao, usuario_id, dados.senha_provisoria, agora_utc()
         )
         sessoes.apagar_sessoes_do_usuario(conexao, usuario_id)
+    hub.encerrar_usuario(usuario_id)  # o SSE aberto cai junto com as sessões
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario_id))
 
 
@@ -211,9 +219,13 @@ def redefinir_senha(
     responses={404: {"description": "Usuário não existe"}, 409: {"description": "Não permitido"}},
 )
 def ativar_ou_desativar(
-    usuario_id: int, dados: AtualizacaoPeloAdmin, admin: AdminDep, conexao: ConexaoDep
+    usuario_id: int,
+    dados: AtualizacaoPeloAdmin,
+    admin: AdminDep,
+    conexao: ConexaoDep,
+    hub: HubDep,
 ) -> Any:
-    """Desativar apaga na hora todas as sessões do usuário."""
+    """Desativar apaga na hora todas as sessões do usuário (e fecha o SSE dele)."""
     alvo = repositorio.buscar_por_id(conexao, usuario_id)
     if alvo is None:
         raise _NAO_ENCONTRADO
@@ -230,4 +242,6 @@ def ativar_ou_desativar(
         repositorio.definir_ativo(conexao, usuario_id, dados.ativo, agora_utc())
         if not dados.ativo:
             sessoes.apagar_sessoes_do_usuario(conexao, usuario_id)
+    if not dados.ativo:
+        hub.encerrar_usuario(usuario_id)
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario_id))

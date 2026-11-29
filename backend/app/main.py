@@ -1,5 +1,6 @@
 """Aplicação FastAPI: API REST em /api/v1, documentação em /docs e o front compilado."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,7 +20,12 @@ from app.modulos.autenticacao.dependencias import agora_utc, exigir_json
 from app.modulos.autenticacao.limite import LimiteTentativas
 from app.modulos.configuracoes import rotas as rotas_configuracoes
 from app.modulos.fila import rotas as rotas_fila
+from app.modulos.mensagens import rotas as rotas_mensagens
+from app.modulos.mensagens.textos import carregar_textos
 from app.modulos.servicos import rotas as rotas_servicos
+from app.modulos.tempo_real import rotas as rotas_tempo_real
+from app.modulos.tempo_real.estado import calcular_visoes
+from app.modulos.tempo_real.hub import Hub
 from app.modulos.usuarios import rotas as rotas_usuarios
 from app.modulos.usuarios.admin_inicial import garantir_admin_inicial
 
@@ -39,9 +45,17 @@ def preparar_banco() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     preparar_banco()
-    yield
+    # Textos do bot validados na subida: arquivo errado (chave faltando ou a mais, variável
+    # desconhecida) levanta ErroMensagensBot e a API não sobe.
+    app.state.mensagens_bot = carregar_textos(settings.arquivo_mensagens_bot)
+    # O loop do servidor fica guardado no hub: as rotas síncronas (threads) publicam nele.
+    app.state.hub.iniciar(asyncio.get_running_loop())
+    try:
+        yield
+    finally:
+        await app.state.hub.parar()
 
 
 def criar_api_v1() -> APIRouter:
@@ -60,6 +74,8 @@ def criar_api_v1() -> APIRouter:
     api.include_router(rotas_agenda.router)
     api.include_router(rotas_atendimentos.router)
     api.include_router(rotas_fila.router)
+    api.include_router(rotas_mensagens.router)
+    api.include_router(rotas_tempo_real.router)
     return api
 
 
@@ -75,6 +91,8 @@ def criar_app() -> FastAPI:
     )
     # Limite de tentativas de login (P4), em memória e por instância da aplicação.
     app.state.limite_login = LimiteTentativas()
+    # Hub do SSE (seção 11), em memória: exige 1 processo (o Dockerfile usa --workers 1).
+    app.state.hub = Hub(calcular_visoes)
     registrar_tratadores_de_erro(app)
     app.include_router(criar_api_v1())
     # Por último: a rota coringa do front não pode encobrir nenhuma rota da API.

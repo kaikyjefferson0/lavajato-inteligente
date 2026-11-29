@@ -2,8 +2,9 @@
 
 A tela do cliente usa os dias de funcionamento, a antecedência e o horizonte para montar os
 botões de data; a grade de cada dia vem de GET /horarios-disponiveis. Nesta versão o PATCH
-aceita `vagas`, `previsao_ativa` e `duracoes` (o tempo de cada tipo de lavagem, seção 8), tudo
-numa transação; as outras chaves entram no painel do admin.
+aceita `vagas`, `previsao_ativa`, `duracoes` (o tempo de cada tipo de lavagem, seção 8) e o PIX
+(`pix_chave`, `pix_tipo`, `pix_nome`, seção 13), tudo numa transação; as outras chaves entram no
+painel do admin.
 """
 
 from typing import Annotated, Any
@@ -13,15 +14,19 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.banco import transacao_imediata
 from app.core.erros import ErroApp
+from app.core.esquema import CONFIGURACOES_PIX
 from app.core.relogio import AgoraDep
 from app.modulos.autenticacao.dependencias import AdminDep, ConexaoDep, UsuarioLogadoDep
+from app.modulos.configuracoes.pix import TIPOS_PIX, normalizar_chave, validar_nome
 from app.modulos.configuracoes.previsao import (
     conferir_na_leitura,
     desligar_se_incompleta,
     pendencias_da_previsao,
 )
 from app.modulos.configuracoes.repositorio import Configuracoes, gravar, ler_configuracoes
+from app.modulos.mensagens.textos import TipoDoBot
 from app.modulos.servicos import repositorio as servicos
+from app.modulos.tempo_real.dependencias import HubDep, TextosDep
 
 router = APIRouter(prefix="/configuracoes", tags=["configurações"])
 
@@ -44,6 +49,13 @@ class ConfiguracoesVisiveis(BaseModel):
     prioridade_n: int | None = None  # operador e admin
     whatsapp_avisos: list[str] | None = None  # só admin
     pendencias_previsao: list[Pendencia] | None = None  # só admin: o que falta para ligar
+    # Só admin. O cliente recebe a chave apenas dentro da mensagem do bot (seção 13).
+    pix_chave: str | None = None  # normalizada; "" = sem PIX
+    pix_tipo: str | None = None  # celular, email, cpf_cnpj ou aleatoria
+    pix_nome: str | None = None  # quem recebe
+    # Só admin: o modelo da mensagem de início (config/mensagens-bot.json), para a prévia do PIX
+    # mostrar a mensagem inteira e avisar quando o modelo não tem {pix}.
+    modelo_iniciou: str | None = None
 
 
 class MudancaDeConfiguracoes(BaseModel):
@@ -53,9 +65,51 @@ class MudancaDeConfiguracoes(BaseModel):
     previsao_ativa: bool | None = None
     # {"<id do tipo de lavagem>": minutos}: o "Salvar" da tela grava tudo numa chamada só.
     duracoes: dict[int, Annotated[int, Field(ge=5, le=240)]] | None = None
+    # PIX do lava-jato (seção 13): chave vazia = sem PIX nas mensagens.
+    pix_chave: Annotated[str, Field(max_length=120)] | None = None
+    pix_tipo: Annotated[str, Field(max_length=20)] | None = None
+    pix_nome: Annotated[str, Field(max_length=120)] | None = None
 
 
-def _visiveis(conexao: Any, c: Configuracoes, papel: str) -> dict[str, Any]:
+def _pix_novo(conexao: Any, dados: MudancaDeConfiguracoes) -> dict[str, str]:
+    """Os três valores do PIX já validados e normalizados, ou 422 no campo certo.
+
+    Combina o que foi enviado com o que está gravado: trocar só o tipo confere a chave guardada.
+    Chave vazia desliga o PIX (o tipo e o nome podem ficar vazios)."""
+    linhas = conexao.execute(
+        f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join('?' * 3)})",
+        CONFIGURACOES_PIX,
+    ).fetchall()
+    gravado = {linha["chave"]: linha["valor"] for linha in linhas}
+    enviado = {"pix_chave": dados.pix_chave, "pix_tipo": dados.pix_tipo, "pix_nome": dados.pix_nome}
+    valores = {
+        chave: (enviado[chave] if enviado[chave] is not None else gravado.get(chave, "")).strip()
+        for chave in CONFIGURACOES_PIX
+    }
+    erros: list[dict[str, str]] = []
+    tipo = valores["pix_tipo"]
+    if tipo and tipo not in TIPOS_PIX:
+        erros.append({"campo": "body.pix_tipo", "mensagem": "Escolha o tipo da chave PIX"})
+    elif valores["pix_chave"]:
+        if not tipo:
+            erros.append({"campo": "body.pix_tipo", "mensagem": "Escolha o tipo da chave PIX"})
+        else:
+            try:
+                valores["pix_chave"] = normalizar_chave(tipo, valores["pix_chave"])
+            except ValueError as erro:
+                erros.append({"campo": "body.pix_chave", "mensagem": str(erro)})
+        try:
+            valores["pix_nome"] = validar_nome(valores["pix_nome"])
+        except ValueError as erro:
+            erros.append({"campo": "body.pix_nome", "mensagem": str(erro)})
+    if erros:
+        raise ErroApp(422, "dados_invalidos", "Confira os dados enviados", detalhes=erros)
+    return valores
+
+
+def _visiveis(
+    conexao: Any, c: Configuracoes, papel: str, textos: dict[TipoDoBot, str]
+) -> dict[str, Any]:
     corpo: dict[str, Any] = {
         "vagas": c.vagas,
         "tolerancia_min": c.tolerancia_min,
@@ -72,6 +126,13 @@ def _visiveis(conexao: Any, c: Configuracoes, papel: str) -> dict[str, Any]:
     if papel == "admin":
         corpo["whatsapp_avisos"] = list(c.whatsapp_avisos)
         corpo["pendencias_previsao"] = pendencias_da_previsao(conexao, c.vagas)
+        linhas = conexao.execute(
+            f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join('?' * 3)})",
+            CONFIGURACOES_PIX,
+        ).fetchall()
+        gravado = {linha["chave"]: linha["valor"] for linha in linhas}
+        corpo.update({chave: gravado.get(chave, "") for chave in CONFIGURACOES_PIX})
+        corpo["modelo_iniciou"] = textos["iniciou"]
     return corpo
 
 
@@ -81,10 +142,10 @@ def _visiveis(conexao: Any, c: Configuracoes, papel: str) -> dict[str, Any]:
     response_model_exclude_none=True,
     summary="Configurações visíveis para o meu papel",
 )
-def ler(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep) -> Any:
+def ler(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep, textos: TextosDep) -> Any:
     """O admin recebe também `pendencias_previsao`: o que falta para ligar o tempo previsto."""
     c = conferir_na_leitura(conexao, agora)
-    return _visiveis(conexao, c, usuario.papel)
+    return _visiveis(conexao, c, usuario.papel, textos)
 
 
 @router.patch(
@@ -95,14 +156,24 @@ def ler(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep) -> Any:
     responses={422: {"description": "dados_invalidos ou previsao_incompleta"}},
 )
 def mudar(
-    dados: MudancaDeConfiguracoes, admin: AdminDep, conexao: ConexaoDep, agora: AgoraDep
+    dados: MudancaDeConfiguracoes,
+    admin: AdminDep,
+    conexao: ConexaoDep,
+    agora: AgoraDep,
+    hub: HubDep,
+    textos: TextosDep,
 ) -> Any:
     """Só as chaves enviadas mudam, todas numa transação: se qualquer valor for inválido, nada é
     gravado. `duracoes` grava o tempo de cada tipo (5 a 240 min; tipo inexistente → 422), com uma
     linha em `servicos_historico` por tipo alterado. Ligar `previsao_ativa` exige `vagas ≥ 1` e
     todos os tipos ativos com tempo (já contando os tempos enviados); senão **422**
     `previsao_incompleta`, com a lista do que falta em `detalhes`. Cada chave alterada grava uma
-    linha em `configuracoes_historico`."""
+    linha em `configuracoes_historico`.
+
+    PIX: `pix_tipo` (celular, email, cpf_cnpj, aleatoria), `pix_chave` validada pelo tipo
+    (celular E.164, e-mail, CPF/CNPJ com dígitos verificadores, aleatória no formato UUID) e
+    `pix_nome`; erro → 422 no campo. Depois do commit, a fila é avisada no tempo real (vagas e
+    tempos mudam a previsão)."""
     with transacao_imediata(conexao):
         if dados.duracoes:
             desconhecidos = sorted(set(dados.duracoes) - servicos.ids_existentes(conexao))
@@ -139,5 +210,10 @@ def mudar(
             gravar(
                 conexao, "previsao_ativa", "1" if ligar else "0", usuario_id=admin.id, agora=agora
             )
+        if (dados.pix_chave, dados.pix_tipo, dados.pix_nome) != (None, None, None):
+            for chave, valor in _pix_novo(conexao, dados).items():
+                gravar(conexao, chave, valor, usuario_id=admin.id, agora=agora)
         c = desligar_se_incompleta(conexao, agora)
-    return _visiveis(conexao, c, admin.papel)
+    if dados.vagas is not None or dados.previsao_ativa is not None or dados.duracoes:
+        hub.publicar_fila(agora)
+    return _visiveis(conexao, c, admin.papel, textos)

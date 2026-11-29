@@ -7,6 +7,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { usePlanoB } from './tempo-real'
 import { api, ErroApi } from './api'
 
 export const FUSO = 'America/Recife'
@@ -33,6 +34,12 @@ export type Configuracoes = {
   horizonte_dias: number
   /** Só para o admin: o que falta para ligar o tempo previsto (seção 8). */
   pendencias_previsao?: Pendencia[]
+  /** Só para o admin: o PIX das mensagens (seção 13). Vazios = sem PIX. */
+  pix_chave?: string
+  pix_tipo?: string
+  pix_nome?: string
+  /** Só para o admin: o texto da mensagem de início (config/mensagens-bot.json), para a prévia. */
+  modelo_iniciou?: string
 }
 
 /** Uma pendência do tempo previsto: `campo` é "vagas" ou "servicos.{id}.duracao_min". */
@@ -142,11 +149,10 @@ export const MOTIVO_DA_FILA: Record<MotivoDaFila, string> = {
 }
 
 /**
- * Sem tempo real ainda (o SSE do PR 7 vai substituir isto): as telas de operação e de
- * acompanhamento buscam de novo a cada 15 s. O TanStack Query só faz isso com a aba do navegador
+ * Com o tempo real no ar (seção 11), as telas não buscam de novo sozinhas: o SSE atualiza o cache.
+ * Fora do ar, voltam a buscar a cada 30 s (`usePlanoB`). O TanStack Query só faz isso com a aba
  * visível (`refetchIntervalInBackground` fica false) e busca na hora quando a aba volta.
  */
-export const ATUALIZAR_A_CADA = 15_000
 
 /** Ativos = ocupam a conta e a placa (P2). */
 export const STATUS_ATIVOS: readonly StatusAtendimento[] = [
@@ -206,43 +212,47 @@ export function useGrade(data: string | null) {
 
 /**
  * Atendimentos do cliente logado, o mais recente primeiro (a API recorta pela sessão).
- * Com um pedido ativo, acompanha o status a cada 15 s (o operador muda do outro lado).
+ * Com um pedido ativo, o SSE pede de novo quando o status muda; fora do ar, plano B de 30 s.
  */
 export function useMeusAtendimentos() {
+  const planoB = usePlanoB()
   return useQuery({
     queryKey: CHAVES.meus,
     queryFn: async () => (await api.get<Lista<Atendimento>>('/atendimentos')).itens,
     refetchInterval: (query) =>
-      query.state.data?.some((a) => STATUS_ATIVOS.includes(a.status)) ? ATUALIZAR_A_CADA : false,
+      query.state.data?.some((a) => STATUS_ATIVOS.includes(a.status)) ? planoB : false,
   })
 }
 
-/** Agenda do dia para o operador, atualizada a cada 15 s com a aba visível. */
+/** Agenda do dia para o operador: o SSE pede de novo a cada mudança; fora do ar, a cada 30 s. */
 export function useAtendimentosDoDia(data: string) {
+  const planoB = usePlanoB()
   return useQuery({
     queryKey: CHAVES.doDia(data),
     queryFn: async () =>
       (await api.get<Lista<Atendimento>>(`/atendimentos?data=${data}`)).itens,
-    refetchInterval: ATUALIZAR_A_CADA,
+    refetchInterval: planoB,
   })
 }
 
 /** A fila na ordem calculada, os carros em lavagem e os prontos do dia (operador e admin). */
 export function useFilaDaEquipe() {
+  const planoB = usePlanoB()
   return useQuery({
     queryKey: CHAVES.fila,
     queryFn: () => api.get<FilaDaEquipe>('/fila'),
-    refetchInterval: ATUALIZAR_A_CADA,
+    refetchInterval: planoB,
   })
 }
 
 /** A posição do próprio pedido na fila (cliente). */
 export function useMinhaPosicao(ativo: boolean) {
+  const planoB = usePlanoB()
   return useQuery({
     queryKey: CHAVES.fila,
     queryFn: () => api.get<FilaDoCliente>('/fila'),
     enabled: ativo,
-    refetchInterval: ATUALIZAR_A_CADA,
+    refetchInterval: planoB,
   })
 }
 
@@ -256,11 +266,15 @@ function useAoMudarAtendimentos() {
     ])
 }
 
-/** "Iniciar lavagem": a API escolhe o carro pela ordem da fila (D9). */
+/**
+ * "Iniciar lavagem": a API escolhe o carro pela ordem da fila (D9), mas só se o primeiro ainda for
+ * o que o operador viu (`atendimento_id_esperado`); senão 409 `status_mudou` e nada é iniciado.
+ */
 export function useIniciarProximo() {
   const atualizar = useAoMudarAtendimentos()
   return useMutation({
-    mutationFn: () => api.post<Atendimento>('/fila/proximo', {}),
+    mutationFn: (esperado: number) =>
+      api.post<Atendimento>('/fila/proximo', { atendimento_id_esperado: esperado }),
     // Também no erro: vagas_cheias e fila_vazia dizem que a tela estava velha.
     onSettled: atualizar,
   })
@@ -335,7 +349,8 @@ const MENSAGENS: Record<string, string> = {
   fora_do_funcionamento: 'O lava-jato não atende nesse dia ou horário. Escolha outro.',
   pedido_ativo: 'Você já tem uma lavagem marcada. Remarque ou cancele a atual.',
   placa_ativa: 'Essa placa já tem uma lavagem marcada ou em andamento.',
-  status_mudou: 'Outra pessoa já mudou este atendimento. A lista foi atualizada.',
+  // A ação chega depois da de outra pessoa: a tela já foi atualizada antes do aviso aparecer.
+  status_mudou: 'Outra pessoa já mexeu neste atendimento. A tela já mostra como ficou.',
   fora_do_dia: 'Isso só pode ser feito no dia agendado.',
   fila_vazia: 'Ninguém está esperando na fila. A lista foi atualizada.',
   sem_conexao: 'Sem conexão com o servidor. Confira a internet e tente de novo.',

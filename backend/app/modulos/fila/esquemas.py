@@ -9,6 +9,14 @@ from app.modulos.atendimentos.transicoes import Status
 from app.modulos.fila.ordem import Motivo
 
 
+class InicioDoProximo(BaseModel):
+    """Corpo do POST /fila/proximo: o carro que o operador viu como "Próximo da fila"."""
+
+    # Diferente do primeiro da ordem na hora de gravar → 409 status_mudou e nada é iniciado.
+    # Ausente: inicia o primeiro da ordem, seja quem for (o front sempre manda).
+    atendimento_id_esperado: int | None = None
+
+
 class ItemDaOrdem(BaseModel):
     posicao: int
     motivo: Motivo

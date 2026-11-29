@@ -44,7 +44,9 @@ from app.modulos.autenticacao.dependencias import (
 )
 from app.modulos.autenticacao.repositorio import iso
 from app.modulos.configuracoes.repositorio import ler_configuracoes
+from app.modulos.mensagens import servico as mensagens
 from app.modulos.servicos import repositorio as servicos
+from app.modulos.tempo_real.dependencias import HubDep, TextosDep
 from app.modulos.usuarios import repositorio as usuarios
 
 router = APIRouter(prefix="/atendimentos", tags=["atendimentos"])
@@ -224,6 +226,7 @@ def criar(
     usuario: UsuarioLogadoDep,
     conexao: ConexaoDep,
     agora: AgoraDep,
+    hub: HubDep,
     corpo: Annotated[
         dict[str, Any],
         Body(
@@ -254,6 +257,7 @@ def criar(
     else:
         assert isinstance(dados, NovoBalcao)
         atendimento_id = _cadastrar_balcao(conexao, dados, usuario, agora)
+    hub.publicar_fila(agora)  # depois do commit; agendar não gera mensagem do bot
     return para_dict(repositorio.buscar(conexao, atendimento_id), usuario.papel)
 
 
@@ -262,6 +266,7 @@ def listar(
     usuario: UsuarioLogadoDep,
     conexao: ConexaoDep,
     agora: AgoraDep,
+    hub: HubDep,
     data: date | None = None,
     status_: Annotated[list[Status] | None, Query(alias="status")] = None,
     ativo: bool | None = None,
@@ -279,7 +284,7 @@ def listar(
     Operador e admin: todos, na ordem da agenda, filtrando por `?data=` e `?status=` (repetível).
     `?placa=` busca por parte da placa, só no dia de hoje (Recife): é a busca da tela de operação.
     """
-    varrer_nao_compareceu(conexao, agora)
+    varrer_nao_compareceu(conexao, agora, hub)
     if usuario.papel == "cliente":
         if placa is not None:
             raise ErroApp(403, "sem_permissao", "Você não tem permissão para isso")
@@ -310,9 +315,13 @@ def listar(
 
 @router.get("/{atendimento_id}", response_model=Atendimento, summary="Um atendimento")
 def detalhar(
-    atendimento_id: int, usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep
+    atendimento_id: int,
+    usuario: UsuarioLogadoDep,
+    conexao: ConexaoDep,
+    agora: AgoraDep,
+    hub: HubDep,
 ) -> Any:
-    varrer_nao_compareceu(conexao, agora)
+    varrer_nao_compareceu(conexao, agora, hub)
     return para_dict(_do_usuario(conexao, atendimento_id, usuario), usuario.papel)
 
 
@@ -332,6 +341,7 @@ def remarcar(
     usuario: ClienteDep,
     conexao: ConexaoDep,
     agora: AgoraDep,
+    hub: HubDep,
 ) -> Any:
     """Mesmas validações do agendamento (funcionamento, janela, capacidade), sem contar a si."""
     atual = _do_usuario(conexao, atendimento_id, usuario)
@@ -370,6 +380,7 @@ def remarcar(
                 "para": f"{dados.data.isoformat()} {novo_horario}",
             },
         )
+    hub.publicar_fila(agora)
     return para_dict(repositorio.buscar(conexao, atendimento_id), usuario.papel)
 
 
@@ -446,10 +457,16 @@ def mudar_status(
     usuario: UsuarioLogadoDep,
     conexao: ConexaoDep,
     agora: AgoraDep,
+    hub: HubDep,
+    textos: TextosDep,
 ) -> Any:
     """Transições da tabela de `transicoes.py`. O UPDATE é condicional ao status lido:
     se outro operador mexeu antes, 409 `status_mudou` (também quando `status_atual`, o que a
-    tela mostrava, já não é o atual)."""
+    tela mostrava, já não é o atual).
+
+    Mensagens do bot, na mesma transação: "Concluir" grava a "concluiu"; desfazer o Iniciar ou o
+    Concluir retira a mensagem que aquela ação gerou. Check-in e cancelamento não geram mensagem.
+    Depois do commit, o hub avisa a fila e entrega (ou retira) a mensagem no chat do dono."""
     atual = _do_usuario(conexao, atendimento_id, usuario)
     de: str = atual["status"]
     if dados.status_atual is not None and dados.status_atual != de:
@@ -532,4 +549,17 @@ def mudar_status(
             status_para=dados.status,
             detalhe=detalhe,
         )
-    return para_dict(repositorio.buscar(conexao, atendimento_id), usuario.papel)
+        depois = repositorio.buscar(conexao, atendimento_id)
+        nova = retirada = None
+        if dados.status == "concluido":
+            nova = mensagens.gravar(conexao, textos, "concluiu", depois, agora)
+        elif desfaz_inicio:
+            retirada = mensagens.retirar(conexao, atendimento_id, "iniciou", agora)
+        elif dados.status == "em_lavagem":  # desfazer o Concluir
+            retirada = mensagens.retirar(conexao, atendimento_id, "concluiu", agora)
+    hub.publicar_fila(agora)
+    if nova is not None:
+        hub.publicar_mensagem(nova.usuario_id, nova.dados)
+    if retirada is not None:
+        hub.publicar_mensagem_retirada(retirada.usuario_id, retirada.dados)
+    return para_dict(depois, usuario.papel)

@@ -115,9 +115,10 @@ def entrar(dados: Login, request: Request, response: Response, conexao: ConexaoD
     summary="Sair (logout)",
     response_class=Response,
 )
-def sair(usuario: SessaoValidaDep, conexao: ConexaoDep) -> Response:
+def sair(usuario: SessaoValidaDep, conexao: ConexaoDep, request: Request) -> Response:
     with conexao:
         repositorio.apagar_sessao(conexao, usuario.sessao_id)
+    request.app.state.hub.encerrar_sessao(usuario.sessao_id)  # fecha o SSE desta sessão
     resposta = Response(status_code=status.HTTP_204_NO_CONTENT)
     apagar_cookie(resposta)
     return resposta

@@ -17,6 +17,9 @@ import {
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
+import { AoVivo } from '@/components/estado/AoVivo'
+import { useTempoReal } from '@/lib/tempo-real'
+import { ErroApi } from '@/lib/api'
 import { Carregando, ErroAoCarregar, Esqueleto, Vazio } from '@/components/estado/Estados'
 import { CaixaDeMarcar } from '@/components/formulario/CaixaDeMarcar'
 import { Campo } from '@/components/formulario/Campo'
@@ -366,6 +369,15 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
   const iniciar = useIniciarProximo()
   const mudar = useMudarStatus()
   const cartao = useRef<HTMLDivElement>(null)
+  // O próximo mudou (outro operador, um check-in, um evento): conta as trocas para realçar o
+  // cartão e anunciar quem é agora. A primeira carga não conta.
+  const idDoProximo = fila.data ? (fila.data.ordem[0]?.atendimento.id ?? null) : undefined
+  const [visto, setVisto] = useState<number | null | undefined>(undefined)
+  const [trocas, setTrocas] = useState(0)
+  if (idDoProximo !== undefined && idDoProximo !== visto) {
+    if (visto !== undefined) setTrocas((n) => n + 1)
+    setVisto(idDoProximo)
+  }
 
   if (fila.isPending) {
     return (
@@ -386,12 +398,19 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
   const { ordem, em_lavagem: lavando, vagas } = fila.data
   const proximo = ordem[0]
   const cheias = lavando.length >= vagas
+  const anuncio =
+    trocas === 0
+      ? ''
+      : proximo
+        ? `Próximo da fila agora: ${proximo.atendimento.nome_cliente}, ${proximo.atendimento.placa}.`
+        : 'Ninguém esperando na fila.'
 
   function aoIniciar() {
     // aria-disabled (não disabled) deixa o botão focável e o motivo é lido; o toque é ignorado aqui.
-    if (iniciar.isPending || cheias) return
+    if (iniciar.isPending || cheias || !proximo) return
     iniciar
-      .mutateAsync()
+      // O carro que o operador está vendo: se a fila mudou no instante do toque, a API recusa.
+      .mutateAsync(proximo.atendimento.id)
       .then(
         (a) =>
           // O carro errado na vaga é corrigível na hora: 10 s aqui, a API aceita até 2 min.
@@ -406,7 +425,13 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
                 ),
             },
           }),
-        (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+        (erro: unknown) =>
+          // A tela já buscou a fila de novo (onSettled): o novo próximo aparece realçado e anunciado.
+          toast.error(
+            erro instanceof ErroApi && erro.codigo === 'status_mudou'
+              ? 'A fila mudou. Confira o próximo antes de iniciar.'
+              : mensagemAmigavel(erro),
+          ),
       )
       .finally(() =>
         // Se era o último da fila, o botão some: o foco vai para o cartão, não para o <body>.
@@ -422,8 +447,21 @@ function ProximoDaFila({ fila }: { fila: ReturnType<typeof useFilaDaEquipe> }) {
       tabIndex={-1}
       role="region"
       aria-labelledby={`${id}-titulo`}
-      className="gap-4 border-primary/40 p-4 focus:outline-none sm:p-5"
+      className="relative gap-4 border-primary/40 p-4 focus:outline-none sm:p-5"
     >
+      {trocas > 0 && (
+        // Realce de um instante: a chave nova reinicia a animação a cada troca.
+        <span
+          key={trocas}
+          aria-hidden="true"
+          data-realce
+          className="pointer-events-none absolute inset-0 rounded-xl bg-primary/10 opacity-0 ring-2 ring-primary [animation:realce-que-some_1.8s_ease-out]"
+        />
+      )}
+      {/* Fora do realce: o leitor de tela ouve quem é o próximo agora, sem mover o foco. */}
+      <p aria-live="polite" className="sr-only">
+        {anuncio}
+      </p>
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 space-y-1">
           <h2 id={`${id}-titulo`} className="text-base font-semibold text-muted-foreground">
@@ -1055,11 +1093,12 @@ function Contador({ children, rotulo }: { children: ReactNode; rotulo: string })
 
 /**
  * /operador (operador e admin): o "Próximo da fila" com Iniciar lavagem sempre no topo, a busca
- * por placa e as abas Agenda do dia, Fila, Em lavagem e Prontos. Sem SSE ainda: atualiza a cada
- * 15 s com a aba do navegador visível e depois de cada ação.
+ * por placa e as abas Agenda do dia, Fila, Em lavagem e Prontos. Ao vivo pelo SSE (seção 11): outro
+ * operador agiu, a tela muda sozinha; fora do ar, busca de novo a cada 30 s e depois de cada ação.
  */
 export function Operador() {
   useTituloDaPagina('Operação')
+  useTempoReal()
   const hoje = hojeEmRecife()
   const doDia = useAtendimentosDoDia(hoje)
   const fila = useFilaDaEquipe()
@@ -1136,9 +1175,12 @@ export function Operador() {
     <section aria-labelledby="titulo-pagina" className="space-y-6">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
-            Operação
-          </h1>
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
+              Operação
+            </h1>
+            <AoVivo />
+          </div>
           <p className="mt-1 text-muted-foreground first-letter:uppercase">{diaPorExtenso(hoje)}</p>
         </div>
         <ClienteNoBalcao aoCadastrar={() => setAba('fila')} />

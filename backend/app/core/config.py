@@ -48,14 +48,18 @@ class Settings(BaseSettings):
     WHATSAPP_TOKEN: SecretStr | None = None
     WHATSAPP_PHONE_NUMBER_ID: str | None = None
 
+    # --- Mensagens do bot (seção 13) ---------------------------------------------------
+    # Vazio = ../config/mensagens-bot.json (no Docker: /app/config/mensagens-bot.json).
+    MENSAGENS_BOT: Path | None = None
+
     # --- Front compilado ----------------------------------------------------------------
     # Pasta do build do React. Vazio = ../frontend/dist (no Docker: /app/static).
     FRONTEND_DIST: Path | None = None
 
-    @field_validator("COOKIE_SEGURO", "FRONTEND_DIST", mode="before")
+    @field_validator("COOKIE_SEGURO", "FRONTEND_DIST", "MENSAGENS_BOT", mode="before")
     @classmethod
     def _vazio_e_none(cls, valor: object) -> object:
-        """`COOKIE_SEGURO=` e `FRONTEND_DIST=` vazios (como no .env.example) = usar o padrão."""
+        """`COOKIE_SEGURO=`, `FRONTEND_DIST=` e `MENSAGENS_BOT=` vazios = usar o padrão."""
         if isinstance(valor, str) and not valor.strip():
             return None
         return valor
@@ -89,6 +93,12 @@ class Settings(BaseSettings):
         if self.COOKIE_SEGURO is not None:
             return self.COOKIE_SEGURO
         return self.AMBIENTE == "producao"
+
+    @property
+    def arquivo_mensagens_bot(self) -> Path:
+        if self.MENSAGENS_BOT is not None:
+            return self.MENSAGENS_BOT
+        return RAIZ_REPOSITORIO / "config" / "mensagens-bot.json"
 
     @property
     def pasta_frontend(self) -> Path:

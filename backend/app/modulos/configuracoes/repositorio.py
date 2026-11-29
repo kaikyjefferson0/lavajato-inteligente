@@ -12,8 +12,9 @@ from dataclasses import dataclass
 from datetime import datetime, time
 
 from app.core.banco import Conexao
-from app.core.esquema import CONFIGURACOES_PADRAO
+from app.core.esquema import CONFIGURACOES_PADRAO, CONFIGURACOES_PIX
 from app.modulos.autenticacao.repositorio import iso
+from app.modulos.configuracoes.pix import Pix, normalizar_chave
 
 logger = logging.getLogger(__name__)
 
@@ -138,3 +139,20 @@ def gravar(
         (chave, anterior, valor, iso(agora), usuario_id, motivo),
     )
     return True
+
+
+def ler_pix(conexao: Conexao) -> Pix | None:
+    """A chave PIX cadastrada pelo admin, ou None (falta chave, tipo ou nome, ou está inválida)."""
+    linhas = conexao.execute(
+        "SELECT chave, valor FROM configuracoes "
+        "WHERE chave IN ('pix_chave', 'pix_tipo', 'pix_nome')"
+    ).fetchall()
+    valores = {linha["chave"]: linha["valor"] for linha in linhas}
+    chave, tipo, nome = (valores.get(c, "") for c in CONFIGURACOES_PIX)
+    if not (chave and tipo and nome):
+        return None
+    try:
+        return Pix(chave=normalizar_chave(tipo, chave), tipo=tipo, nome=nome)  # type: ignore[arg-type]
+    except ValueError:
+        logger.warning("Chave PIX inválida no banco (%s); a mensagem sai sem o PIX", tipo)
+        return None

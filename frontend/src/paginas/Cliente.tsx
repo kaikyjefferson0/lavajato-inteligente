@@ -1,8 +1,11 @@
-import { CalendarClock, CarFront, Check, CircleCheck, Droplets, Hourglass, X } from 'lucide-react'
+import { CalendarClock, CarFront, Check, CircleCheck, Droplets, Hourglass, QrCode, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { CartoesDeServico, EscolhaDeData, EscolhaDeHorario } from '@/components/agenda/Escolhas'
+import { ID_DO_PAGAMENTO, MensagensDoBot } from '@/components/chat/MensagensDoBot'
+import { AoVivo } from '@/components/estado/AoVivo'
+import { useMensagens, useTempoReal } from '@/lib/tempo-real'
 import { Carregando, ErroAoCarregar, Esqueleto } from '@/components/estado/Estados'
 import { CaixaDeMarcar } from '@/components/formulario/CaixaDeMarcar'
 import { Campo } from '@/components/formulario/Campo'
@@ -64,9 +67,12 @@ function maiuscula(texto: string): string {
 function Titulo({ texto, apoio }: { texto: string; apoio?: string }) {
   return (
     <header className="mb-6">
-      <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
-        {texto}
-      </h1>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h1 id="titulo-pagina" className="text-2xl font-bold tracking-tight">
+          {texto}
+        </h1>
+        <AoVivo />
+      </div>
       {apoio && <p className="mt-1 text-muted-foreground">{apoio}</p>}
     </header>
   )
@@ -605,6 +611,45 @@ function textoDaPrevisao(lugar: MeuLugar | null): ReactNode {
   )
 }
 
+/**
+ * Lavando ou pronto, com o PIX na mensagem de início: o cartão de status diz que falta pagar e
+ * leva ao painel da mensagem (valor, para quem, chave e o "Copiar chave PIX"), que fica logo abaixo.
+ */
+function AvisoDePagamento({ atendimento }: { atendimento: Atendimento }) {
+  const mensagens = useMensagens(true)
+  const comPix = mensagens.data?.some(
+    (m) => m.atendimento_id === atendimento.id && m.tipo === 'iniciou' && !m.retirada && m.pix !== null,
+  )
+  if (!comPix) return null
+  return (
+    <p className="mt-4 flex items-start gap-3 rounded-lg bg-accent px-3 py-2.5">
+      <QrCode aria-hidden="true" className="mt-0.5 size-5 shrink-0 text-accent-foreground" />
+      <span>
+        Pagamento por PIX
+        {atendimento.preco_centavos !== null && (
+          <>
+            : <span className="numeros font-semibold">{formatarPreco(atendimento.preco_centavos)}</span>
+          </>
+        )}
+        .{' '}
+        <a
+          href={`#${ID_DO_PAGAMENTO}`}
+          onClick={(evento) => {
+            const painel = document.getElementById(ID_DO_PAGAMENTO)
+            if (!painel) return
+            evento.preventDefault()
+            painel.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            painel.focus({ preventScroll: true })
+          }}
+          className="-my-2.5 inline-block py-2.5 font-semibold whitespace-nowrap text-accent-foreground underline underline-offset-2 hover:decoration-2"
+        >
+          Ver a chave PIX
+        </a>
+      </span>
+    </p>
+  )
+}
+
 function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
   const config = useConfiguracoes()
   const naFila = atendimento.status === 'aguardando'
@@ -637,7 +682,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
       </h2>
       <Etapas status={atendimento.status} />
 
-      {/* A frase de status é anunciada quando muda (a tela atualiza sozinha a cada 15 s). */}
+      {/* A frase de status é anunciada quando muda (a tela atualiza sozinha, ao vivo). */}
       <div aria-live="polite" aria-atomic="true">
         {naFila ? (
           <Situacao
@@ -685,6 +730,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
           />
         ) : null}
       </div>
+      {(lavando || atendimento.status === 'concluido') && <AvisoDePagamento atendimento={atendimento} />}
       {agendado ? (
         <div className="mt-6 flex items-start gap-3">
           <CalendarClock aria-hidden="true" className="mt-1 size-7 shrink-0 text-primary" />
@@ -753,6 +799,7 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
  * com pedido, o cartão com o status em linguagem simples, Remarcar e Cancelar (só em agendado).
  */
 export function Cliente() {
+  useTempoReal()
   const meus = useMeusAtendimentos()
   const ativo = meus.data?.find((a) => STATUS_ATIVOS.includes(a.status))
   useTituloDaPagina(meus.data && !ativo ? 'Agendar lavagem' : 'Minha lavagem')
@@ -785,6 +832,7 @@ export function Cliente() {
       <section aria-labelledby="titulo-pagina" className="mx-auto max-w-3xl">
         <Titulo texto="Minha lavagem" />
         <PedidoAtivo atendimento={ativo} />
+        <MensagensDoBot atendimentoId={ativo.id} valorCentavos={ativo.preco_centavos} />
       </section>
     )
   }

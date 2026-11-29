@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleAlert, Construction, Info, Wrench } from 'lucide-react'
+import { CircleAlert, Construction, Info, MessageSquareText, TriangleAlert, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link, useBlocker } from 'react-router'
 import { toast } from 'sonner'
@@ -24,12 +24,26 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, ErroApi } from '@/lib/api'
 import {
   CHAVES,
+  formatarPreco,
   mensagemAmigavel,
   useConfiguracoes,
   type Configuracoes,
   type Pendencia,
   type Servico,
 } from '@/lib/agenda'
+import {
+  ehTipoPix,
+  formatarChave,
+  fraseDoPix,
+  mascararChave,
+  normalizarChave,
+  TECLADO,
+  TIPOS_PIX,
+  validarChave,
+  validarNomeDoPix,
+  type TipoPix,
+} from '@/lib/pix'
+import { montarMensagem, usaVariavel } from '@/lib/mensagens'
 import { registrarPerguntaDeSaida } from '@/lib/saida'
 import { useTituloDaPagina } from '@/lib/titulo'
 import { cn } from '@/lib/utils'
@@ -82,15 +96,22 @@ function pendenciasLocais(vagas: string, servicos: Servico[], tempos: Record<num
   return lista
 }
 
-/** Erros da API por campo do formulário: "vagas" ou o id do tipo de lavagem. */
-function errosDaApi(erro: unknown): { vagas?: string; tempos: Record<number, string> } {
-  const resultado: { vagas?: string; tempos: Record<number, string> } = { tempos: {} }
+type CampoPix = 'pix_tipo' | 'pix_chave' | 'pix_nome'
+const CAMPOS_PIX: CampoPix[] = ['pix_tipo', 'pix_chave', 'pix_nome']
+
+type ErrosDaApi = { vagas?: string; tempos: Record<number, string>; pix: Partial<Record<CampoPix, string>> }
+
+/** Erros da API por campo do formulário: "vagas", o id do tipo de lavagem ou um campo do PIX. */
+function errosDaApi(erro: unknown): ErrosDaApi {
+  const resultado: ErrosDaApi = { tempos: {}, pix: {} }
   if (!(erro instanceof ErroApi) || !Array.isArray(erro.detalhes)) return resultado
   for (const item of erro.detalhes as { campo?: unknown; mensagem?: unknown }[]) {
     if (typeof item.campo !== 'string' || typeof item.mensagem !== 'string') continue
     // "servicos.2.duracao_min" (pendência) ou "body.duracoes.2" (valor inválido no envio)
     const tipo = item.campo.match(/^servicos\.(\d+)\.duracao_min$/) ?? item.campo.match(/^body\.duracoes\.(\d+)$/)
+    const pix = item.campo.replace(/^body\./, '') as CampoPix
     if (tipo) resultado.tempos[Number(tipo[1])] = item.mensagem
+    else if (CAMPOS_PIX.includes(pix)) resultado.pix[pix] = item.mensagem
     else if (item.campo === 'body.vagas' || item.campo === 'vagas') resultado.vagas = item.mensagem
   }
   return resultado
@@ -98,15 +119,23 @@ function errosDaApi(erro: unknown): { vagas?: string; tempos: Record<number, str
 
 // --- Seção "Tempo previsto" -----------------------------------------------------------------
 
+/** Cada cartão manda só o que é dele (a API muda só as chaves enviadas). */
 type Envio = {
-  vagas: number
-  previsao_ativa: boolean
+  vagas?: number
+  previsao_ativa?: boolean
   /** Só os tempos que mudaram: {"<id do tipo>": minutos}. */
-  duracoes: Record<string, number>
+  duracoes?: Record<string, number>
+  /** O PIX só vai quando mudou; chave vazia tira o PIX das mensagens. */
+  pix_tipo?: TipoPix | ''
+  pix_chave?: string
+  pix_nome?: string
 }
 
-/** "Salvar" numa chamada só: vagas, interruptor e tempos entram numa transação (seção 8). */
-function useSalvarTempoPrevisto() {
+/**
+ * PATCH /configuracoes de um cartão: "Salvar tempo previsto" (vagas, interruptor e tempos numa
+ * transação, seção 8) ou "Salvar PIX" (seção 13). Um não leva os campos do outro.
+ */
+function useSalvarConfiguracoes() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (envio: Envio) => api.patch<Configuracoes>('/configuracoes', envio),
@@ -187,10 +216,13 @@ function useSaidaProtegida(alterado: boolean) {
 
 function SairSemSalvar({
   aberto,
+  oQue,
   responder,
   devolverFoco,
 }: {
   aberto: boolean
+  /** "Tempo previsto", "Pagamento por PIX" ou os dois. */
+  oQue: string
   responder: (sair: boolean) => void
   devolverFoco: (evento: Event) => void
 }) {
@@ -203,7 +235,7 @@ function SairSemSalvar({
         <AlertDialogHeader className="place-items-start text-left">
           <AlertDialogTitle className="text-xl leading-snug font-bold">Sair sem salvar?</AlertDialogTitle>
           <AlertDialogDescription className="text-base">
-            As mudanças em Tempo previsto ainda não foram salvas e vão se perder.
+            As mudanças em {oQue} ainda não foram salvas e vão se perder.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter className="flex-col">
@@ -217,9 +249,317 @@ function SairSemSalvar({
   )
 }
 
-function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servicos: Servico[] }) {
+// --- Seção "Pagamento por PIX" (seção 13) ---------------------------------------------------
+
+type PixSalvo = { tipo: TipoPix | ''; chave: string; nome: string }
+
+function pixDe(config: Configuracoes): PixSalvo {
+  const tipo = ehTipoPix(config.pix_tipo ?? '') ? (config.pix_tipo as TipoPix) : ''
+  return { tipo, chave: tipo ? (config.pix_chave ?? '') : '', nome: tipo ? (config.pix_nome ?? '') : '' }
+}
+
+const DICA_DA_CHAVE: Record<TipoPix, string> = {
+  celular: 'Com DDD, do jeito que está cadastrado no banco.',
+  email: 'O e-mail cadastrado como chave no banco.',
+  cpf_cnpj: 'Pode digitar só os números: a pontuação entra sozinha.',
+  aleatoria: 'Cole a chave como aparece no app do banco.',
+}
+
+/** O estado do PIX dentro do formulário da aba: o mesmo "Salvar" envia tudo. */
+function usePix(config: Configuracoes) {
+  const [salvo, setSalvo] = useState(() => pixDe(config))
+  const [tipo, setTipo] = useState<TipoPix | ''>(salvo.tipo)
+  const [chave, setChave] = useState(() => formatarChave(salvo.tipo, salvo.chave))
+  const [nome, setNome] = useState(salvo.nome)
+  const [erros, setErros] = useState<Partial<Record<CampoPix, string | null>>>({})
+
+  const chaveOk = tipo !== '' && validarChave(tipo, chave) === null
+  const normalizada = tipo !== '' && chaveOk ? normalizarChave(tipo, chave) : chave.trim()
+  const alterado =
+    tipo !== salvo.tipo || (tipo !== '' && (normalizada !== salvo.chave || nome.trim() !== salvo.nome))
+  const pronto = tipo !== '' && chaveOk && validarNomeDoPix(nome) === null
+
+  return {
+    tipo,
+    chave,
+    nome,
+    erros,
+    alterado,
+    /** A frase que o cliente vai ler, quando a chave e o nome estão certos. */
+    frase: (valor: string) => (pronto ? fraseDoPix(valor, tipo, normalizada, nome) : null),
+    mudarTipo(novo: string) {
+      const valor = ehTipoPix(novo) ? novo : ''
+      setTipo(valor)
+      // Outra máscara: a chave digitada para o tipo anterior não serve mais.
+      setChave(valor === salvo.tipo ? formatarChave(salvo.tipo, salvo.chave) : '')
+      if (valor === '') setNome(salvo.nome)
+      setErros({})
+    },
+    mudarChave(texto: string) {
+      const mascarada = mascararChave(tipo, texto)
+      setChave(mascarada)
+      if (erros.pix_chave) setErros((e) => ({ ...e, pix_chave: validarChave(tipo, mascarada) }))
+    },
+    mudarNome(texto: string) {
+      setNome(texto)
+      if (erros.pix_nome) setErros((e) => ({ ...e, pix_nome: validarNomeDoPix(texto) }))
+    },
+    conferir(campo: 'pix_chave' | 'pix_nome') {
+      if (campo === 'pix_chave' && chave) setErros((e) => ({ ...e, pix_chave: validarChave(tipo, chave) }))
+      if (campo === 'pix_nome' && nome) setErros((e) => ({ ...e, pix_nome: validarNomeDoPix(nome) }))
+    },
+    /** Confere tudo antes do envio; devolve o primeiro campo com erro. */
+    validar(): CampoPix | undefined {
+      if (tipo === '') {
+        setErros({})
+        return undefined
+      }
+      const novos = { pix_chave: validarChave(tipo, chave), pix_nome: validarNomeDoPix(nome) }
+      setErros(novos)
+      return novos.pix_chave ? 'pix_chave' : novos.pix_nome ? 'pix_nome' : undefined
+    },
+    envio(): Pick<Envio, 'pix_tipo' | 'pix_chave' | 'pix_nome'> {
+      if (!alterado) return {}
+      if (tipo === '') return { pix_tipo: '', pix_chave: '', pix_nome: '' }
+      return { pix_tipo: tipo, pix_chave: normalizarChave(tipo, chave), pix_nome: nome.trim().replace(/\s+/g, ' ') }
+    },
+    aoSalvar(config: Configuracoes) {
+      const novo = pixDe(config)
+      setSalvo(novo)
+      setTipo(novo.tipo)
+      setChave(formatarChave(novo.tipo, novo.chave))
+      setNome(novo.nome)
+    },
+    mostrarErros(daApi: Partial<Record<CampoPix, string>>) {
+      if (Object.keys(daApi).length) setErros((e) => ({ ...e, ...daApi }))
+    },
+  }
+}
+
+type Pix = ReturnType<typeof usePix>
+
+/** O texto que o cliente lê quando a lavagem começa, com valores de exemplo (prévia do admin). */
+function exemploDaMensagem(modelo: string, pix: Pix, config: Configuracoes, exemplo: Servico | undefined) {
+  const valor = exemplo ? formatarPreco(exemplo.preco_centavos) : 'R$ 30,00'
+  return montarMensagem(modelo, {
+    nome: 'Maria',
+    placa: 'ABC1D23',
+    modelo: 'Gol',
+    tipo_lavagem: exemplo?.nome ?? 'Lavagem simples',
+    valor,
+    previsao: config.previsao_ativa ? 'Pronto por volta de 14:35.' : '',
+    pix: pix.frase(valor) ?? '',
+  })
+}
+
+function PreviaDaMensagem({
+  config,
+  pix,
+  exemplo,
+}: {
+  config: Configuracoes
+  pix: Pix
+  exemplo: Servico | undefined
+}) {
+  const modelo = config.modelo_iniciou
+  if (!modelo) return null
+  const semPix = !usaVariavel(modelo, 'pix')
+  return (
+    <figure className="space-y-2">
+      <figcaption className="flex items-center gap-2 text-sm font-semibold">
+        <MessageSquareText aria-hidden="true" className="size-4 text-muted-foreground" />
+        Prévia: a mensagem de início, como o cliente vai ler
+      </figcaption>
+      {/* O mesmo balão do chat do cliente. */}
+      <div className="max-w-[36rem] rounded-2xl rounded-tl-sm bg-muted px-4 py-3">
+        <p className="text-sm font-semibold">Lava-jato</p>
+        <p className="mt-1 break-words whitespace-pre-line">{exemploDaMensagem(modelo, pix, config, exemplo)}</p>
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Exemplo com a {exemplo?.nome ?? 'lavagem'} de uma cliente fictícia; na mensagem real entram os dados de cada
+        lavagem.
+        {pix.tipo !== '' && !semPix && !pix.frase('') && ' A frase do PIX entra quando a chave e o nome estiverem certos.'}
+      </p>
+      {semPix && pix.tipo !== '' && (
+        <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-sm font-medium text-warning">
+          <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          <span>
+            O texto da mensagem de início não tem <code className="font-mono">{'{pix}'}</code>: a chave não vai aparecer
+            para o cliente. Para mostrar, inclua <code className="font-mono">{'{pix}'}</code> no texto &quot;iniciou&quot;
+            de config/mensagens-bot.json.
+          </span>
+        </p>
+      )}
+    </figure>
+  )
+}
+
+/** Cartão "Pagamento por PIX", com o próprio "Salvar PIX": um erro no tempo previsto não o bloqueia. */
+function FormPix({
+  config,
+  exemplo,
+  aoMudarAlterado,
+}: {
+  config: Configuracoes
+  exemplo: Servico | undefined
+  aoMudarAlterado: (alterado: boolean) => void
+}) {
   const id = useId()
-  const salvar = useSalvarTempoPrevisto()
+  const salvar = useSalvarConfiguracoes()
+  const pix = usePix(config)
+  const pressionouEnviar = useRef(false)
+  const [erroGeral, setErroGeral] = useState<string | null>(null)
+  const idTipo = `${id}-pix_tipo`
+  const erroTipo = pix.erros.pix_tipo
+  const teclado = pix.tipo ? TECLADO[pix.tipo] : null
+  const pendente = pix.alterado && !salvar.isPending
+
+  useEffect(() => aoMudarAlterado(pendente), [pendente, aoMudarAlterado])
+
+  function focar(campo: CampoPix) {
+    document.getElementById(`${id}-${campo}`)?.focus()
+  }
+
+  function enviar(evento: FormEvent) {
+    evento.preventDefault()
+    pressionouEnviar.current = false
+    if (salvar.isPending) return
+    setErroGeral(null)
+    const primeiro = pix.validar()
+    if (primeiro) return focar(primeiro)
+    const envio = pix.envio()
+    if (!Object.keys(envio).length) {
+      toast('O PIX já está salvo assim')
+      return
+    }
+    salvar.mutateAsync(envio).then(
+      (salvo) => {
+        pix.aoSalvar(salvo)
+        toast('PIX salvo')
+      },
+      (erro: unknown) => {
+        const porCampo = errosDaApi(erro).pix
+        pix.mostrarErros(porCampo)
+        const campo = CAMPOS_PIX.find((c) => porCampo[c])
+        if (campo) focar(campo)
+        else setErroGeral(mensagemAmigavel(erro))
+      },
+    )
+  }
+
+  return (
+    <form
+      noValidate
+      onSubmit={enviar}
+      aria-labelledby={`${id}-titulo`}
+      className="space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-6"
+    >
+      <div>
+        <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
+          Pagamento por PIX
+        </h2>
+        <p className="mt-1 text-muted-foreground">
+          A chave vai na mensagem de início da lavagem, com o botão &quot;Copiar chave PIX&quot;. Sem chave, a
+          mensagem sai sem o PIX.
+        </p>
+      </div>
+
+      <div className="max-w-xs space-y-1.5">
+        <Label htmlFor={idTipo} className="text-base font-semibold">
+          Tipo da chave
+        </Label>
+        <select
+          id={idTipo}
+          value={pix.tipo}
+          onChange={(e) => pix.mudarTipo(e.target.value)}
+          aria-invalid={erroTipo ? true : undefined}
+          aria-describedby={erroTipo ? `${idTipo}-erro` : undefined}
+          className="h-11 w-full rounded-lg border border-input bg-card px-3 text-base focus-visible:border-ring focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
+        >
+          <option value="">Sem PIX</option>
+          {TIPOS_PIX.map((t) => (
+            <option key={t.valor} value={t.valor}>
+              {t.rotulo}
+            </option>
+          ))}
+        </select>
+        <p id={`${idTipo}-erro`} aria-live="polite" className="text-sm font-medium text-destructive empty:hidden">
+          {erroTipo && (
+            <span className="flex items-start gap-1.5">
+              <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              {erroTipo}
+            </span>
+          )}
+        </p>
+      </div>
+
+      {pix.tipo && teclado && (
+        <div className="grid gap-4 sm:grid-cols-2 sm:items-start">
+          <Campo
+            id={`${id}-pix_chave`}
+            rotulo="Chave PIX"
+            inputMode={teclado.inputMode}
+            placeholder={teclado.placeholder}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="next"
+            className={pix.tipo === 'email' ? undefined : 'numeros'}
+            dica={DICA_DA_CHAVE[pix.tipo]}
+            value={pix.chave}
+            onChange={(e) => pix.mudarChave(e.target.value)}
+            onBlur={() => !pressionouEnviar.current && pix.conferir('pix_chave')}
+            erro={pix.erros.pix_chave}
+          />
+          <Campo
+            id={`${id}-pix_nome`}
+            rotulo="Nome de quem recebe"
+            autoComplete="off"
+            autoCapitalize="words"
+            enterKeyHint="done"
+            maxLength={80}
+            dica="Como aparece no app do banco na hora de pagar."
+            value={pix.nome}
+            onChange={(e) => pix.mudarNome(e.target.value)}
+            onBlur={() => !pressionouEnviar.current && pix.conferir('pix_nome')}
+            erro={pix.erros.pix_nome}
+          />
+        </div>
+      )}
+
+      <PreviaDaMensagem config={config} pix={pix} exemplo={exemplo} />
+
+      <div className="space-y-3 border-t pt-5">
+        <ErroDoEnvio mensagem={erroGeral} />
+        <p aria-live="polite" className="text-sm text-muted-foreground empty:hidden">
+          {pendente ? 'Há alterações no PIX ainda não salvas.' : ''}
+        </p>
+        <div className="sm:max-w-xs">
+          <BotaoEnviar
+            enviando={salvar.isPending}
+            texto="Salvar PIX"
+            textoEnviando="Salvando…"
+            aoPressionar={() => (pressionouEnviar.current = true)}
+          />
+        </div>
+      </div>
+    </form>
+  )
+}
+
+/** Cartão "Tempo previsto", com o próprio "Salvar tempo previsto". */
+function FormTempoPrevisto({
+  config,
+  servicos,
+  aoMudarAlterado,
+}: {
+  config: Configuracoes
+  servicos: Servico[]
+  aoMudarAlterado: (alterado: boolean) => void
+}) {
+  const id = useId()
+  const salvar = useSalvarConfiguracoes()
   const [vagas, setVagas] = useState(String(config.vagas))
   const [tempos, setTempos] = useState<Record<number, string>>(() =>
     Object.fromEntries(servicos.map((s) => [s.id, s.duracao_min === null ? '' : String(s.duracao_min)])),
@@ -241,7 +581,9 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
     vagas !== String(config.vagas) ||
     ligada !== config.previsao_ativa ||
     servicos.some((s) => (tempos[s.id] ?? '') !== (s.duracao_min === null ? '' : String(s.duracao_min)))
-  const saida = useSaidaProtegida(alterado && !salvar.isPending)
+  const pendente = alterado && !salvar.isPending
+
+  useEffect(() => aoMudarAlterado(pendente), [pendente, aoMudarAlterado])
 
   function mudarTempo(servicoId: number, valor: string) {
     const limpo = valor.replace(/\D/g, '').slice(0, 3)
@@ -299,7 +641,7 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
       (salvo) => {
         setVagas(String(salvo.vagas))
         setLigada(salvo.previsao_ativa)
-        toast('Configurações salvas')
+        toast('Tempo previsto salvo')
       },
       (erro: unknown) => {
         const causa = erro
@@ -327,7 +669,6 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
       aria-labelledby={`${id}-titulo`}
       className="space-y-6 rounded-xl border bg-card p-4 shadow-sm sm:p-6"
     >
-      <SairSemSalvar aberto={saida.perguntando} responder={saida.responder} devolverFoco={saida.devolverFoco} />
       <div>
         <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
           Tempo previsto
@@ -462,15 +803,15 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
         )}
       </div>
 
-      <div className="space-y-3">
+      <div className="space-y-3 border-t pt-5">
         <ErroDoEnvio mensagem={erroGeral} />
         <p aria-live="polite" className="text-sm text-muted-foreground empty:hidden">
-          {alterado && !salvar.isPending ? 'Há alterações ainda não salvas.' : ''}
+          {pendente ? 'Há alterações no tempo previsto ainda não salvas.' : ''}
         </p>
         <div className="sm:max-w-xs">
           <BotaoEnviar
             enviando={salvar.isPending}
-            texto="Salvar"
+            texto="Salvar tempo previsto"
             textoEnviando="Salvando…"
             aoPressionar={() => (pressionouEnviar.current = true)}
           />
@@ -483,6 +824,11 @@ function FormTempoPrevisto({ config, servicos }: { config: Configuracoes; servic
 function AbaConfiguracoes() {
   const config = useConfiguracoes()
   const servicos = useTodosOsServicos()
+  // Cada cartão tem o seu "Salvar"; sair da tela pergunta se qualquer um deles tiver mudança.
+  const [tempoAlterado, setTempoAlterado] = useState(false)
+  const [pixAlterado, setPixAlterado] = useState(false)
+  const saida = useSaidaProtegida(tempoAlterado || pixAlterado)
+  const oQue = [tempoAlterado && 'Tempo previsto', pixAlterado && 'Pagamento por PIX'].filter(Boolean).join(' e ')
 
   if (config.isPending || servicos.isPending) {
     return (
@@ -500,9 +846,20 @@ function AbaConfiguracoes() {
       />
     )
   }
-  // O formulário monta uma vez com o que veio do servidor; depois de salvar, ele mesmo se
+  // Os formulários montam uma vez com o que veio do servidor; depois de salvar, cada um se
   // atualiza com a resposta (recriar perderia os erros e o foco).
-  return <FormTempoPrevisto config={config.data} servicos={servicos.data} />
+  return (
+    <div className="space-y-6">
+      <SairSemSalvar
+        aberto={saida.perguntando}
+        oQue={oQue || 'Configurações'}
+        responder={saida.responder}
+        devolverFoco={saida.devolverFoco}
+      />
+      <FormTempoPrevisto config={config.data} servicos={servicos.data} aoMudarAlterado={setTempoAlterado} />
+      <FormPix config={config.data} exemplo={servicos.data.find((s) => s.ativo)} aoMudarAlterado={setPixAlterado} />
+    </div>
+  )
 }
 
 function EmConstrucao() {

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from app.core.banco import Conexao, ConexaoTurso
-from app.core.esquema import CONFIGURACOES_PADRAO
+from app.core.esquema import CONFIGURACOES_PADRAO, CONFIGURACOES_PIX
 from app.core.migracoes import (
     MIGRACOES,
     TABELAS_DE_NEGOCIO,
@@ -146,20 +146,20 @@ def test_rodar_de_novo_nao_reaplica_nem_duplica_os_dados_iniciais(
     assert executar_migracoes(conexao) == []
     assert versao_atual(conexao) == len(MIGRACOES)
     assert _contar(conexao, "schema_migracoes") == len(MIGRACOES)
-    assert (_contar(conexao, "servicos"), _contar(conexao, "configuracoes")) == antes == (3, 11)
+    assert (_contar(conexao, "servicos"), _contar(conexao, "configuracoes")) == antes == (3, 14)
 
 
 def test_comandos_de_dados_iniciais_repetidos_nao_duplicam(conexao: sqlite3.Connection) -> None:
     """Mesmo que um INSERT inicial rode de novo, nada duplica (INSERT OR IGNORE)."""
     sementes = [c for m in MIGRACOES for c in m.comandos if "INSERT OR IGNORE" in c]
-    assert len(sementes) == 2
+    assert len(sementes) == 3  # tipos de lavagem, configurações (v4) e chaves do PIX (v9)
 
     for comando in sementes:
         conexao.execute(comando)
     conexao.commit()
 
     assert _contar(conexao, "servicos") == 3
-    assert _contar(conexao, "configuracoes") == len(CONFIGURACOES_PADRAO)
+    assert _contar(conexao, "configuracoes") == len(CONFIGURACOES_PADRAO) + len(CONFIGURACOES_PIX)
 
 
 def test_configuracoes_padrao(conexao: sqlite3.Connection) -> None:
@@ -177,6 +177,10 @@ def test_configuracoes_padrao(conexao: sqlite3.Connection) -> None:
         "antecedencia_min": "30",
         "horizonte_dias": "30",
         "whatsapp_avisos": "concluiu,entrega",
+        # v9: o PIX começa vazio, até o admin cadastrar
+        "pix_chave": "",
+        "pix_tipo": "",
+        "pix_nome": "",
     }
     assert all(linha["atualizado_em"].endswith("+00:00") for linha in linhas)
 
@@ -405,7 +409,9 @@ def test_migracoes_pelo_adaptador_do_turso(tmp_path: Path) -> None:
         assert versao_atual(conexao) == len(MIGRACOES)
         assert tabelas_faltando(conexao) == []
         assert _contar(conexao, "servicos") == 3
-        assert _contar(conexao, "configuracoes") == len(CONFIGURACOES_PADRAO)
+        assert _contar(conexao, "configuracoes") == len(CONFIGURACOES_PADRAO) + len(
+            CONFIGURACOES_PIX
+        )
 
         operador = _operador(conexao)
         _atendimento(conexao, operador, placa="TUR5O00")
