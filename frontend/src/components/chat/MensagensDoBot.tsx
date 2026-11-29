@@ -1,8 +1,9 @@
-import { Ban, Copy, Droplets } from 'lucide-react'
+import { Ban, Check, Copy, Droplets } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { horaEmRecife } from '@/lib/agenda'
+import { formatarPreco, horaEmRecife } from '@/lib/agenda'
+import { formatarChave } from '@/lib/pix'
 import { useMensagens, type MensagemDoBot, type PixDaMensagem } from '@/lib/tempo-real'
 
 export const TITULO_CARRO_PRONTO = '✓ Carro pronto — lavajato inteligente'
@@ -61,7 +62,15 @@ function useAvisoDeCarroPronto(itens: MensagemDoBot[] | undefined) {
 function CopiarChavePix({ pix }: { pix: PixDaMensagem }) {
   const id = useId()
   const [manual, setManual] = useState(false)
+  // Confirmação no próprio botão (além do toast) por 2 s; depois volta a "Copiar chave PIX".
+  const [copiada, setCopiada] = useState(false)
   const campo = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!copiada) return
+    const voltar = setTimeout(() => setCopiada(false), 2000)
+    return () => clearTimeout(voltar)
+  }, [copiada])
 
   useEffect(() => {
     if (!manual) return
@@ -78,6 +87,7 @@ function CopiarChavePix({ pix }: { pix: PixDaMensagem }) {
         navigator.clipboard.writeText(pix.chave),
         new Promise((_, falhar) => setTimeout(() => falhar(new Error('a cópia não respondeu')), 2000)),
       ])
+      setCopiada(true)
       toast.success('Chave PIX copiada')
     } catch {
       setManual(true)
@@ -106,14 +116,47 @@ function CopiarChavePix({ pix }: { pix: PixDaMensagem }) {
     )
   }
   return (
-    <Button type="button" variant="outline" className="mt-3 w-full bg-card sm:w-auto" onClick={() => void copiar()}>
-      <Copy aria-hidden="true" className="size-5" />
-      Copiar chave PIX
+    <Button type="button" size="lg" className="mt-3 w-full sm:w-auto" onClick={() => void copiar()}>
+      {copiada ? <Check aria-hidden="true" className="size-5" /> : <Copy aria-hidden="true" className="size-5" />}
+      {copiada ? 'Chave copiada' : 'Copiar chave PIX'}
     </Button>
   )
 }
 
-function Balao({ mensagem }: { mensagem: MensagemDoBot }) {
+/** O id do painel de pagamento: o cartão de status tem um link "Ver a chave PIX" para ele. */
+export const ID_DO_PAGAMENTO = 'pagamento-pix'
+
+/**
+ * O que a pessoa precisa para pagar, fora do meio da frase: o valor em destaque, para quem e a
+ * chave. Vale para quem volta do app do banco e só quer conferir o valor.
+ */
+function Pagamento({ pix, valorCentavos }: { pix: PixDaMensagem; valorCentavos: number | null }) {
+  return (
+    <div
+      id={ID_DO_PAGAMENTO}
+      tabIndex={-1}
+      role="group"
+      aria-label="Pagamento por PIX"
+      className="mt-3 rounded-md border-t border-border pt-3 focus:outline-2 focus:outline-offset-4 focus:outline-ring"
+    >
+      <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1">
+        {valorCentavos !== null && (
+          <>
+            <dt className="text-sm text-muted-foreground">Valor</dt>
+            <dd className="numeros text-2xl font-bold tracking-tight">{formatarPreco(valorCentavos)}</dd>
+          </>
+        )}
+        <dt className="text-sm text-muted-foreground">Para</dt>
+        <dd className="font-semibold break-words">{pix.nome}</dd>
+        <dt className="text-sm text-muted-foreground">Chave</dt>
+        <dd className="numeros break-all">{formatarChave(pix.tipo, pix.chave)}</dd>
+      </dl>
+      <CopiarChavePix pix={pix} />
+    </div>
+  )
+}
+
+function Balao({ mensagem, valorCentavos }: { mensagem: MensagemDoBot; valorCentavos: number | null }) {
   return (
     <li className="flex items-start gap-2.5">
       <span
@@ -145,7 +188,7 @@ function Balao({ mensagem }: { mensagem: MensagemDoBot }) {
           <p className="mt-1 break-words whitespace-pre-line">{mensagem.texto}</p>
         )}
         {mensagem.tipo === 'iniciou' && !mensagem.retirada && mensagem.pix && (
-          <CopiarChavePix pix={mensagem.pix} />
+          <Pagamento pix={mensagem.pix} valorCentavos={valorCentavos} />
         )}
       </div>
     </li>
@@ -157,7 +200,14 @@ function Balao({ mensagem }: { mensagem: MensagemDoBot }) {
  * de status. A lista é uma região `log` (aria-live polite): só as mensagens novas são lidas, sem
  * tirar o foco de onde a pessoa está. A retirada (o operador desfez) fica no lugar, como cancelada.
  */
-export function MensagensDoBot({ atendimentoId }: { atendimentoId: number }) {
+export function MensagensDoBot({
+  atendimentoId,
+  valorCentavos,
+}: {
+  atendimentoId: number
+  /** O preço da lavagem, para o painel de pagamento (o mesmo valor que entrou na frase). */
+  valorCentavos: number | null
+}) {
   const mensagens = useMensagens(true)
   // Só as do pedido na tela: uma mensagem de outro atendimento nunca aparece aqui.
   const itens = mensagens.data?.filter((m) => m.atendimento_id === atendimentoId)
@@ -170,9 +220,12 @@ export function MensagensDoBot({ atendimentoId }: { atendimentoId: number }) {
         Mensagens
       </h2>
       {/* A região existe desde o início (vazia), para o leitor de tela anunciar a primeira que chegar. */}
-      <ol role="log" aria-live="polite" aria-labelledby="mensagens-titulo" className="mt-3 space-y-3">
-        {itens?.map((m) => <Balao key={m.id} mensagem={m} />)}
-      </ol>
+      {/* O `log` fica em volta da lista (no próprio <ol> ele apagaria a semântica de lista). */}
+      <div role="log" aria-live="polite" aria-labelledby="mensagens-titulo" className="mt-3">
+        <ol className="space-y-3">
+          {itens?.map((m) => <Balao key={m.id} mensagem={m} valorCentavos={valorCentavos} />)}
+        </ol>
+      </div>
       {vazio && <p className="mt-2 text-muted-foreground">As mensagens do lava-jato aparecem aqui.</p>}
     </section>
   )

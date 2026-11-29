@@ -107,6 +107,7 @@ describe('/cliente: Mensagens', () => {
     expect(within(chat).getByText('Se você já fez o PIX, avise no balcão.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Copiar chave PIX' })).not.toBeInTheDocument()
     expect(screen.queryByText('(81) 98888-7777')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Ver a chave PIX' })).not.toBeInTheDocument()
   })
 
   it('GET /mensagens traz a retirada (ex.: depois de recarregar a tela) já como cancelada', async () => {
@@ -124,6 +125,34 @@ describe('/cliente: Mensagens', () => {
 
     expect(await screen.findByText('Chave PIX copiada')).toBeInTheDocument()
     expect(await navigator.clipboard.readText()).toBe('+5581988887777')
+    // O próprio botão confirma (e volta a "Copiar chave PIX" depois de 2 s).
+    expect(screen.getByRole('button', { name: 'Chave copiada' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Copiar chave PIX' }, { timeout: 3000 })).toBeInTheDocument()
+  })
+
+  it('o pagamento fica fora da frase: valor, para quem e a chave, e o cartão de status leva até ele', async () => {
+    await abrir({ mensagens: [mensagem()] })
+    const usuario = userEvent.setup()
+
+    const painel = (await screen.findByRole('button', { name: 'Copiar chave PIX' })).parentElement!
+    expect(within(painel).getByText('R$ 30,00')).toBeInTheDocument()
+    expect(within(painel).getByText('Lava Jato do Davi')).toBeInTheDocument()
+    expect(within(painel).getByText('(81) 98888-7777')).toBeInTheDocument()
+
+    const link = screen.getByRole('link', { name: 'Ver a chave PIX' })
+    expect(link.closest('p')).toHaveTextContent('Pagamento por PIX: R$ 30,00. Ver a chave PIX')
+    painel.scrollIntoView = vi.fn()
+    await usuario.click(link)
+    expect(painel).toHaveFocus()
+    // Um botão de copiar só: o leitor de tela não ouve dois iguais.
+    expect(screen.getAllByRole('button', { name: 'Copiar chave PIX' })).toHaveLength(1)
+  })
+
+  it('sem PIX na mensagem, o cartão não fala de pagamento', async () => {
+    await abrir({ mensagens: [mensagem({ pix: null })] })
+
+    expect(await screen.findByText(/A lavagem do seu Gol/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Ver a chave PIX' })).not.toBeInTheDocument()
   })
 
   it('se a cópia ficar pendurada (sem resposta do navegador), em 2 s mostra a chave para copiar à mão', async () => {
