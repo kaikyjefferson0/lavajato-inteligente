@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import entrar
+from tests.conftest import TEXTOS_DE_TESTE, entrar
 
 
 def test_servicos_ativos_em_ordem(
@@ -76,6 +76,12 @@ def test_configuracoes_recortadas_pelo_papel(
     assert do_admin == do_operador | {
         "whatsapp_avisos": ["concluiu", "entrega"],
         "pendencias_previsao": [],
+        # PIX (seção 13): só o admin lê; vazio até ser cadastrado
+        "pix_chave": "",
+        "pix_tipo": "",
+        "pix_nome": "",
+        # a prévia do PIX mostra a mensagem de início inteira (o texto fixo dos testes)
+        "modelo_iniciou": TEXTOS_DE_TESTE["iniciou"],
     }
 
 

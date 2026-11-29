@@ -8,7 +8,8 @@
  *
  * Só cobre as regras que as telas mostram; as regras completas são testadas no backend.
  * O tempo previsto (seção 8) usa a mesma fórmula de `calcular_previsao` e as mesmas pendências
- * do PATCH /configuracoes.
+ * do PATCH /configuracoes. O PIX (seção 13) usa as mesmas regras de lib/pix.ts, e GET /mensagens
+ * devolve só as do pedido ativo do cliente (o tempo real vem do EventSource falso).
  */
 
 import { vi } from 'vitest'
@@ -22,6 +23,8 @@ import type {
   StatusAtendimento,
 } from '@/lib/agenda'
 import type { Usuario } from '@/lib/auth'
+import { ehTipoPix, normalizarChave, validarChave, validarNomeDoPix } from '@/lib/pix'
+import type { MensagemDoBot } from '@/lib/tempo-real'
 import { respostaJson, usuarioFalso } from '@/test/renderizar'
 
 /** Quarta, 10/03/2027, 09:00 em Recife. */
@@ -40,6 +43,10 @@ export const SERVICOS: Servico[] = [
   { id: 2, nome: 'Lavagem completa', descricao: 'Externa, aspiração e painel', preco_centavos: 5000, duracao_min: 60, ativo: true, ordem: 2 },
   { id: 3, nome: 'Completa com cera', descricao: 'Completa mais enceramento', preco_centavos: 8000, duracao_min: 90, ativo: true, ordem: 3 },
 ]
+
+/** O texto "iniciou" de config/mensagens-bot.json (o admin recebe para a prévia do PIX). */
+export const MODELO_INICIOU =
+  'Olá, {nome}! A lavagem do seu {modelo} ({placa}) foi iniciada e está em andamento. {previsao}\n{pix}'
 
 export const CONFIGURACOES: Configuracoes = {
   vagas: 2,
@@ -178,6 +185,8 @@ type Opcoes = {
   jaVieram?: string[]
   /** Vagas de lavagem (D8); o padrão é o das configurações (2). */
   vagas?: number
+  /** O chat do bot, de todos os atendimentos (GET /mensagens filtra pelo do cliente). */
+  mensagens?: MensagemDoBot[]
 }
 
 type Corpo = Record<string, unknown>
@@ -201,7 +210,16 @@ export function servidorFalso(opcoes: Opcoes = {}) {
     atendimentos: [...(opcoes.atendimentos ?? [])],
     ocupados: { ...(opcoes.ocupados ?? {}) },
     jaVieram: new Set(opcoes.jaVieram ?? []),
-    config: { ...CONFIGURACOES, ...(opcoes.vagas ? { vagas: opcoes.vagas } : {}), ...opcoes.config },
+    config: {
+      ...CONFIGURACOES,
+      pix_chave: '',
+      pix_tipo: '',
+      pix_nome: '',
+      modelo_iniciou: MODELO_INICIOU,
+      ...(opcoes.vagas ? { vagas: opcoes.vagas } : {}),
+      ...opcoes.config,
+    } as Configuracoes,
+    mensagens: [...(opcoes.mensagens ?? [])],
     servicos: (opcoes.servicos ?? SERVICOS).map((s) => ({ ...s })),
     /** Chamado no início de cada requisição: simula outra pessoa agindo ao mesmo tempo. */
     antes: null as null | ((metodo: string, caminho: string) => void),
@@ -239,10 +257,38 @@ export function servidorFalso(opcoes: Opcoes = {}) {
   }
 
   function configVisivel() {
-    const { pendencias_previsao: _, ...base } = estado.config
+    const { pendencias_previsao: _, pix_chave, pix_tipo, pix_nome, modelo_iniciou, ...base } = estado.config
     void _
-    if (estado.usuario.papel === 'admin') return { ...base, pendencias_previsao: pendencias(base.vagas) }
+    if (estado.usuario.papel === 'admin') {
+      return { ...base, pendencias_previsao: pendencias(base.vagas), pix_chave, pix_tipo, pix_nome, modelo_iniciou }
+    }
     return base
+  }
+
+  /** As mesmas regras de `_pix_novo`: junta o enviado com o gravado; 422 no campo certo. */
+  function pixNovo(corpo: Corpo): Response | Pick<Configuracoes, 'pix_chave' | 'pix_tipo' | 'pix_nome'> {
+    const texto = (chave: 'pix_chave' | 'pix_tipo' | 'pix_nome') =>
+      (typeof corpo[chave] === 'string' ? (corpo[chave] as string) : (estado.config[chave] ?? '')).trim()
+    let chave = texto('pix_chave')
+    const tipo = texto('pix_tipo')
+    let nome = texto('pix_nome')
+    const erros: { campo: string; mensagem: string }[] = []
+    if (tipo && !ehTipoPix(tipo)) erros.push({ campo: 'body.pix_tipo', mensagem: 'Escolha o tipo da chave PIX' })
+    else if (chave) {
+      if (!ehTipoPix(tipo)) erros.push({ campo: 'body.pix_tipo', mensagem: 'Escolha o tipo da chave PIX' })
+      else {
+        const problema = validarChave(tipo, chave)
+        if (problema) erros.push({ campo: 'body.pix_chave', mensagem: problema })
+        else chave = normalizarChave(tipo, chave)
+      }
+      const problemaNome = validarNomeDoPix(nome)
+      if (problemaNome) erros.push({ campo: 'body.pix_nome', mensagem: problemaNome })
+      else nome = nome.replace(/\s+/g, ' ')
+    }
+    if (erros.length) {
+      return respostaJson(422, { erro: { codigo: 'dados_invalidos', mensagem: 'Confira os dados enviados', detalhes: erros } })
+    }
+    return { pix_chave: chave, pix_tipo: tipo, pix_nome: nome }
   }
 
   /** Como a API: atual do tipo, cópia do atendimento como reserva. */
@@ -312,9 +358,12 @@ export function servidorFalso(opcoes: Opcoes = {}) {
           },
         })
       }
+      const pix = 'pix_chave' in corpo || 'pix_tipo' in corpo || 'pix_nome' in corpo ? pixNovo(corpo) : {}
+      if (pix instanceof Response) return pix
       estado.servicos = tentativa
       estado.config = {
         ...estado.config,
+        ...pix,
         vagas,
         ...(typeof corpo.previsao_ativa === 'boolean' ? { previsao_ativa: corpo.previsao_ativa } : {}),
       }
@@ -438,6 +487,11 @@ export function servidorFalso(opcoes: Opcoes = {}) {
     if (chave === 'POST /fila/proximo') {
       const primeiro = ordemDaFila(estado.atendimentos, HOJE)[0]
       if (!primeiro) return erro(409, 'fila_vazia', 'Ninguém está esperando na fila')
+      // Como a API: o carro que o operador viu precisa ainda ser o primeiro.
+      const esperado = corpo.atendimento_id_esperado
+      if (typeof esperado === 'number' && esperado !== primeiro.a.id) {
+        return erro(409, 'status_mudou', 'A fila mudou. Confira o próximo antes de iniciar')
+      }
       const ocupadas = estado.atendimentos.filter((a) => a.status === 'em_lavagem').length
       if (ocupadas >= estado.config.vagas) {
         return erro(409, 'vagas_cheias', `Todas as vagas estão ocupadas (${ocupadas} de ${estado.config.vagas})`)
@@ -503,6 +557,12 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       return respostaJson(200, alvo)
     }
 
+    if (chave === 'GET /mensagens') {
+      if (estado.usuario.papel !== 'cliente') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const meu = ativoDoCliente()
+      return respostaJson(200, { itens: meu ? estado.mensagens.filter((m) => m.atendimento_id === meu.id) : [] })
+    }
+
     if (chave === 'GET /health') return respostaJson(200, { status: 'ok' })
     return erro(404, 'nao_encontrado', `Rota falsa ausente: ${chave}`)
   }
@@ -526,5 +586,10 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       .map(([, init]) => (init?.body ? (JSON.parse(String(init.body)) as Corpo) : {}))
   }
 
-  return { estado, fetchFalso, enviados }
+  /** O corpo que a API falsa daria agora para "GET /caminho": o que um evento do tempo real traria. */
+  function consultar<T = unknown>(caminho: string): Promise<T> {
+    return responder('GET', new URL(`/api/v1${caminho}`, 'http://teste'), {}).json() as Promise<T>
+  }
+
+  return { estado, fetchFalso, enviados, consultar }
 }

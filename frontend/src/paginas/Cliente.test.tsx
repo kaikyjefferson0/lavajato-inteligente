@@ -353,14 +353,14 @@ describe('Acompanhar a lavagem', () => {
     const { queryClient } = renderizarEm('/cliente')
     await screen.findByText('Seu carro está sendo lavado')
 
-    // Do outro lado, o operador toca "Concluir"; o polling de 15 s busca de novo.
+    // Do outro lado, o operador toca "Concluir"; o SSE (ou o plano B) busca de novo.
     Object.assign(estado.atendimentos[0]!, { status: 'concluido', concluido_em: '2027-03-10T12:00:00+00:00' })
     await queryClient.refetchQueries({ queryKey: ['atendimentos'] })
 
     expect(await screen.findByText('Seu carro está pronto para retirada')).toBeInTheDocument()
   })
 
-  it('a consulta do pedido ativo repete a cada 15 s', async () => {
+  it('sem o tempo real no ar, a consulta do pedido ativo repete a cada 30 s (plano B)', async () => {
     servidorFalso({
       atendimentos: [atendimentoFalso({ status: 'aguardando', data_agendada: HOJE, chegada_em: '2027-03-10T11:58:00+00:00', cliente_novo: true })],
     })
@@ -371,7 +371,7 @@ describe('Acompanhar a lavagem', () => {
       refetchInterval: (q: unknown) => number | false
     }
     const consulta = queryClient.getQueryCache().find({ queryKey: ['atendimentos', 'meus'] })!
-    expect(opcoes.refetchInterval(consulta)).toBe(15_000)
-    expect(queryClient.getQueryCache().find({ queryKey: ['fila'] })!.options).toMatchObject({ refetchInterval: 15_000 })
+    expect(opcoes.refetchInterval(consulta)).toBe(30_000)
+    expect(queryClient.getQueryCache().find({ queryKey: ['fila'] })!.options).toMatchObject({ refetchInterval: 30_000 })
   })
 })

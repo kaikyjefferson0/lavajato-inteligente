@@ -13,6 +13,7 @@ from app.modulos.agenda.servico import montar_grade
 from app.modulos.atendimentos.varredura import varrer_nao_compareceu
 from app.modulos.autenticacao.dependencias import ConexaoDep, UsuarioLogadoDep
 from app.modulos.configuracoes.repositorio import ler_configuracoes
+from app.modulos.tempo_real.dependencias import HubDep
 
 router = APIRouter(tags=["agenda"])
 
@@ -40,13 +41,13 @@ class GradeDoDia(BaseModel):
     summary="Horários de um dia e as vagas livres",
 )
 def horarios_disponiveis(
-    data: date, _: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep
+    data: date, _: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep, hub: HubDep
 ) -> Any:
     """Só os horários dentro da janela (antecedência e horizonte, fuso de Recife).
 
     Dia fechado, data passada ou além do horizonte → lista vazia com o `motivo`.
     """
-    varrer_nao_compareceu(conexao, agora)
+    varrer_nao_compareceu(conexao, agora, hub)
     grade = montar_grade(conexao, ler_configuracoes(conexao), data, agora)
     motivo = (
         None

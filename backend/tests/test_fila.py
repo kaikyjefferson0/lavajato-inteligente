@@ -711,3 +711,71 @@ def test_cliente_nao_desfaz_o_inicio(cliente: TestClient, pessoas: dict[str, int
     resposta = status(como(cliente, "ana"), pedido["id"], "aguardando")
 
     assert resposta.status_code == 403
+
+
+# --- Iniciar o carro certo: atendimento_id_esperado ----------------------------------------
+
+
+def iniciar_esperando(http: TestClient, atendimento_id: int) -> Any:
+    return http.post(f"{API}/fila/proximo", json={"atendimento_id_esperado": atendimento_id})
+
+
+def test_id_esperado_certo_inicia(cliente: TestClient, pessoas: dict[str, int]) -> None:
+    op = como(cliente, "operador")
+    primeiro = no_balcao(op, "Primeiro", "PPP1111")
+    no_balcao(op, "Segundo", "SSS2222")
+
+    resposta = iniciar_esperando(op, primeiro["id"])
+
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["id"] == primeiro["id"]
+    assert resposta.json()["status"] == "em_lavagem"
+
+
+def test_id_esperado_diferente_da_409_e_nao_muda_nada(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar
+) -> None:
+    op = como(cliente, "operador")
+    no_balcao(op, "Primeiro", "PPP1111")
+    segundo = no_balcao(op, "Segundo", "SSS2222")
+    antes = op.get(f"{API}/fila").json()
+
+    resposta = iniciar_esperando(op, segundo["id"])
+
+    assert resposta.status_code == 409
+    assert erro(resposta) == "status_mudou"
+    assert resposta.json()["erro"]["mensagem"] == "A fila mudou. Confira o próximo antes de iniciar"
+    assert op.get(f"{API}/fila").json() == antes
+    assert consultar("SELECT 1 FROM atendimento_eventos WHERE status_para = 'em_lavagem'") == []
+    assert consultar("SELECT 1 FROM mensagens_bot") == []
+
+
+def test_corrida_dois_operadores_viram_o_mesmo_proximo_so_um_inicia(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar
+) -> None:
+    """Os dois veem "Primeiro" e tocam juntos com vaga sobrando: sem o id esperado, o segundo
+    iniciaria o "Segundo" sem ter visto. Com ele, o segundo recebe 409 e nada muda."""
+    op = como(cliente, "operador")
+    primeiro = no_balcao(op, "Primeiro", "PPP1111")
+    segundo = no_balcao(op, "Segundo", "SSS2222")
+    app = cliente.app
+    um, outro = TestClient(app), TestClient(app)
+    como(um, "operador")
+    como(outro, "admin")
+    largada = threading.Barrier(2)
+
+    def tentar(http: TestClient) -> tuple[int, str]:
+        largada.wait()
+        r = iniciar_esperando(http, primeiro["id"])
+        return r.status_code, r.json().get("erro", {}).get("codigo", "")
+
+    with ThreadPoolExecutor(max_workers=2) as grupo:
+        resultados = sorted(grupo.map(tentar, [um, outro]))
+
+    assert resultados == [(200, ""), (409, "status_mudou")]
+    iniciados = consultar(
+        "SELECT atendimento_id FROM atendimento_eventos WHERE status_para = 'em_lavagem'"
+    )
+    assert [linha["atendimento_id"] for linha in iniciados] == [primeiro["id"]]
+    fila = op.get(f"{API}/fila").json()
+    assert [i["atendimento"]["id"] for i in fila["ordem"]] == [segundo["id"]]

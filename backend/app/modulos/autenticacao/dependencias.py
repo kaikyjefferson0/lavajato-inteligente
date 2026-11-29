@@ -47,7 +47,9 @@ DESTINO_POR_PAPEL: dict[str, str] = {
     "admin": "/admin",
 }
 
-ConexaoDep = Annotated[Conexao, Depends(get_conexao)]
+# scope="function": a conexão fecha quando a rota termina, antes de a resposta ser enviada.
+# Sem isso, uma resposta em streaming (o SSE de /eventos) seguraria a conexão aberta até o fim.
+ConexaoDep = Annotated[Conexao, Depends(get_conexao, scope="function")]
 
 
 def agora_utc() -> datetime:

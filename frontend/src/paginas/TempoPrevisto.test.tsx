@@ -79,9 +79,9 @@ describe('/admin: Configurações > Tempo previsto', () => {
     await usuario.click(interruptor)
     await usuario.clear(screen.getByLabelText('Carros lavados ao mesmo tempo'))
     await usuario.type(screen.getByLabelText('Carros lavados ao mesmo tempo'), '3')
-    await usuario.click(screen.getByRole('button', { name: 'Salvar' }))
+    await usuario.click(screen.getByRole('button', { name: 'Salvar tempo previsto' }))
 
-    expect(await screen.findByText('Configurações salvas')).toBeInTheDocument()
+    expect(await screen.findByText('Tempo previsto salvo')).toBeInTheDocument()
     // Uma chamada: vagas, interruptor e só os tempos que mudaram.
     expect(enviados('PATCH', '/configuracoes')).toEqual([{ vagas: 3, previsao_ativa: true, duracoes: { '2': 75 } }])
     expect(enviados('PATCH', /^\/servicos\//)).toEqual([])
@@ -121,7 +121,7 @@ describe('/admin: Configurações > Tempo previsto', () => {
     const vagas = screen.getByLabelText('Carros lavados ao mesmo tempo')
     await usuario.clear(vagas)
     await usuario.type(vagas, '4')
-    expect(screen.getByText('Há alterações ainda não salvas.')).toBeInTheDocument()
+    expect(screen.getByText('Há alterações no tempo previsto ainda não salvas.')).toBeInTheDocument()
 
     await usuario.click(screen.getByRole('tab', { name: 'Ao vivo' }))
     await usuario.click(screen.getByRole('tab', { name: 'Configurações' }))
@@ -185,7 +185,7 @@ describe('/admin: Configurações > Tempo previsto', () => {
     const vagas = screen.getByLabelText('Carros lavados ao mesmo tempo')
     await usuario.clear(vagas)
     await usuario.type(vagas, '25')
-    await usuario.click(screen.getByRole('button', { name: 'Salvar' }))
+    await usuario.click(screen.getByRole('button', { name: 'Salvar tempo previsto' }))
 
     expect(await screen.findByText('Informe um número de 1 a 20')).toBeInTheDocument()
     expect(vagas).toHaveFocus()
@@ -203,7 +203,7 @@ describe('/admin: Configurações > Tempo previsto', () => {
     await abrir()
 
     await usuario.click(screen.getByRole('switch', { name: 'Mostrar tempo previsto para o cliente' }))
-    await usuario.click(screen.getByRole('button', { name: 'Salvar' }))
+    await usuario.click(screen.getByRole('button', { name: 'Salvar tempo previsto' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Não deu para ligar o tempo previsto')
     const campo = screen.getByLabelText('Completa com cera: Tempo (minutos)')

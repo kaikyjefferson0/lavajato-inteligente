@@ -35,3 +35,6 @@ Thumbs.db
 
 # Ferramentas locais
 .impeccable/
+
+# Configuração local do Claude Code (pessoal, fora do git)
+.claude/settings.local.json

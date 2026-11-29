@@ -289,3 +289,11 @@ def ativo_do_cliente(conexao: Conexao, usuario_id: int) -> Any:
         f"SELECT * FROM atendimentos WHERE usuario_id = ? AND {_ATIVOS} LIMIT 1",
         (usuario_id, *STATUS_ATIVOS),
     ).fetchone()
+
+
+def ativos_de_clientes(conexao: Conexao) -> list[Any]:
+    """O pedido ativo de cada conta de cliente (o balcão não tem conta e fica de fora)."""
+    return conexao.execute(
+        f"SELECT * FROM atendimentos WHERE usuario_id IS NOT NULL AND {_ATIVOS}",
+        STATUS_ATIVOS,
+    ).fetchall()

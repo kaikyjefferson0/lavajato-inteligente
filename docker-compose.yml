@@ -18,6 +18,8 @@ services:
       WATCHFILES_FORCE_POLLING: "true"
     volumes:
       - ./backend:/app/backend
+      # Textos do bot (seção 13): a API lê /app/config/mensagens-bot.json na subida.
+      - ./config:/app/config:ro
     ports:
       - "8000:8000"
     healthcheck:

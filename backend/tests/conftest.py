@@ -14,6 +14,7 @@ os.environ["ADMIN_EMAIL"] = ""
 os.environ["ADMIN_SENHA"] = ""
 os.environ["COOKIE_SEGURO"] = "false"
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -32,12 +33,26 @@ from app.modulos.usuarios.repositorio import criar_usuario
 SENHA_PADRAO = "senha123"
 
 
+# Textos do bot dos testes: uma cópia fixa, para os testes não dependerem do que o dono escrever
+# em config/mensagens-bot.json (o arquivo real é conferido em test_chatbot.py).
+TEXTOS_DE_TESTE = {
+    "iniciou": (
+        "Olá, {nome}! A lavagem do seu {modelo} ({placa}) foi iniciada e está em andamento. "
+        "{previsao}\n{pix}"
+    ),
+    "concluiu": "Lavagem concluída! Seu {modelo} ({placa}) está pronto. Pode vir buscar o veículo.",
+}
+
+
 @pytest.fixture(autouse=True)
 def banco_temporario(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Cada teste usa o seu próprio arquivo SQLite, criado pelas migrações na subida."""
     caminho = tmp_path / "teste.db"
     monkeypatch.setattr(settings, "SQLITE_PATH", caminho)
     monkeypatch.setattr(settings, "FRONTEND_DIST", tmp_path / "sem-front")
+    textos = tmp_path / "mensagens-bot.json"
+    textos.write_text(json.dumps(TEXTOS_DE_TESTE, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(settings, "MENSAGENS_BOT", textos)
     return caminho
 
 

@@ -196,7 +196,7 @@ describe('Agenda do dia', () => {
     estado.atendimentos[0]!.status = 'aguardando'
     await usuario.click(within(lista).getByRole('button', { name: 'Chegou' }))
 
-    expect(await screen.findByText('Outra pessoa já mudou este atendimento. A lista foi atualizada.')).toBeInTheDocument()
+    expect(await screen.findByText('Outra pessoa já mexeu neste atendimento. A tela já mostra como ficou.')).toBeInTheDocument()
     expect(within(await jaPassaram(usuario, 1)).getByText('Na fila')).toBeInTheDocument()
   })
 
