@@ -809,6 +809,13 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
  * Depois da entrega, a jornada fecha aqui: o agradecimento do lava-jato e o caminho para a
  * próxima lavagem. Fica na tela (e o chat também) até o cliente agendar de novo.
  */
+const COMO_PAGOU: Record<NonNullable<Atendimento['forma_pagamento']>, string> = {
+  pix: 'pago no PIX',
+  dinheiro: 'pago em dinheiro',
+  debito: 'pago no débito',
+  credito: 'pago no crédito',
+}
+
 function LavagemEntregue({ atendimento, aoAgendar }: { atendimento: Atendimento; aoAgendar: () => void }) {
   const mensagens = useMensagens(true)
   const agradecimento = mensagens.data
@@ -832,10 +839,18 @@ function LavagemEntregue({ atendimento, aoAgendar }: { atendimento: Atendimento;
               <span className="numeros">{horaEmRecife(atendimento.entregue_em)}</span>.
             </p>
           )}
+          {/* O comprovante que o agradecimento não traz (ele nunca fala de dinheiro): o que foi pago. */}
+          {atendimento.preco_centavos !== null && atendimento.forma_pagamento && (
+            <p className="mt-1 font-semibold">
+              {atendimento.servico_nome} ·{' '}
+              <span className="numeros whitespace-nowrap">{formatarPreco(atendimento.preco_centavos)}</span> ·{' '}
+              {COMO_PAGOU[atendimento.forma_pagamento]}
+            </p>
+          )}
         </div>
       </div>
       {agradecimento?.texto && (
-        <blockquote className="mt-5 rounded-lg border-l-4 border-primary bg-muted px-4 py-3 break-words whitespace-pre-line">
+        <blockquote className="mt-5 rounded-lg bg-muted px-4 py-3 break-words whitespace-pre-line">
           {agradecimento.texto}
         </blockquote>
       )}

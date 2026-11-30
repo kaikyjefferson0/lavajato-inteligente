@@ -65,7 +65,8 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Entregar' }))
     const dialogo = await screen.findByRole('dialog', { name: 'Entregar CCC1D23' })
     expect(within(dialogo).getByText('Valor a cobrar').parentElement).toHaveTextContent('Valor a cobrar R$ 30,00')
-    const formas = within(dialogo).getByRole('group', { name: 'Forma de pagamento' })
+    // A legenda diz que a escolha é obrigatória (não só o erro depois).
+    const formas = within(dialogo).getByRole('group', { name: 'Forma de pagamento (obrigatória)' })
     expect(within(formas).getAllByRole('radio').map((r) => r.closest('label')!.textContent)).toEqual([
       'PIX',
       'Dinheiro',
@@ -82,7 +83,8 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
 
     await usuario.click(within(formas).getByRole('radio', { name: 'Débito' }))
     expect(within(dialogo).queryByText('Escolha a forma de pagamento')).not.toBeInTheDocument()
-    await usuario.click(within(dialogo).getByRole('button', { name: 'Confirmar entrega' }))
+    // O botão repete a escolha: a última olhada antes de confirmar.
+    await usuario.click(within(dialogo).getByRole('button', { name: 'Confirmar entrega · Débito' }))
 
     expect(await screen.findByText('Entregue — Carlos (CCC1D23) · Débito')).toBeInTheDocument()
     expect(enviados('PATCH', /\/status$/)).toEqual([
@@ -106,7 +108,7 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
     await usuario.keyboard('{ArrowRight}{ArrowLeft}')
     expect(within(dialogo).getByRole('radio', { name: 'PIX' })).toBeChecked()
     await usuario.tab()
-    expect(within(dialogo).getByRole('button', { name: 'Confirmar entrega' })).toHaveFocus()
+    expect(within(dialogo).getByRole('button', { name: 'Confirmar entrega · PIX' })).toHaveFocus()
     await usuario.keyboard('{Enter}')
 
     expect(await screen.findByText('Entregue — Carlos (CCC1D23) · PIX')).toBeInTheDocument()
@@ -119,7 +121,7 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Entregar' }))
     const dialogo = await screen.findByRole('dialog')
     await usuario.click(within(dialogo).getByRole('radio', { name: 'PIX' }))
-    await usuario.click(within(dialogo).getByRole('button', { name: 'Confirmar entrega' }))
+    await usuario.click(within(dialogo).getByRole('button', { name: /^Confirmar entrega/ }))
     await screen.findByText('Entregue — Carlos (CCC1D23) · PIX')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
@@ -141,9 +143,13 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
     await usuario.click(within(lista).getByRole('button', { name: 'Entregar' }))
     const dialogo = await screen.findByRole('dialog')
     await usuario.click(within(dialogo).getByRole('radio', { name: 'Dinheiro' }))
-    await usuario.click(within(dialogo).getByRole('button', { name: 'Confirmar entrega' }))
+    await usuario.click(within(dialogo).getByRole('button', { name: /^Confirmar entrega/ }))
 
     const entregue = await screen.findByRole('dialog', { name: 'Entregue — CCC1D23' })
+    // O botão focado sumiu com o formulário: o foco vai para o "Copiar mensagem".
+    await waitFor(() => expect(within(entregue).getByRole('button', { name: 'Copiar mensagem' })).toHaveFocus())
+    // Sem consentimento do WhatsApp, não há o atalho para abrir a conversa (seção 5.1).
+    expect(within(entregue).queryByRole('link', { name: /Abrir no WhatsApp/ })).not.toBeInTheDocument()
     const texto = within(entregue).getByText(/Obrigado pela preferência/)
     expect(texto).toHaveClass('whitespace-pre-line')
     expect(texto).toHaveTextContent('Olá, Carlos!')
@@ -154,13 +160,38 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
 
     await usuario.click(within(entregue).getByRole('button', { name: 'Copiar mensagem' }))
 
-    // O próprio botão confirma, e o aviso também (fora do Dialog).
+    // O próprio botão confirma e uma região avisa o leitor de tela; sem toast, que empurraria o
+    // aviso da entrega (o que tem Desfazer).
     expect(await within(entregue).findByRole('button', { name: 'Mensagem copiada' })).toBeInTheDocument()
-    expect(screen.getAllByText('Mensagem copiada')).toHaveLength(2)
+    expect(within(entregue).getByRole('status')).toHaveTextContent('Mensagem copiada')
+    expect(screen.getByText('Entregue — Carlos (CCC1D23) · Dinheiro')).toBeInTheDocument()
     expect(await navigator.clipboard.readText()).toBe(texto.textContent)
 
     await usuario.click(within(entregue).getByRole('button', { name: 'Voltar para Prontos' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('balcão com celular e consentimento: "Abrir no WhatsApp" com o texto pronto vem primeiro', async () => {
+    servidorFalso({
+      usuario: operador,
+      atendimentos: [
+        pronto({ origem: 'balcao', horario_agendado: null, celular: '+5581977776666', whatsapp_consentimento: true }),
+      ],
+    })
+    const { usuario, lista } = await abrirProntos()
+    expect(within(lista).getByText('Balcão')).toBeInTheDocument()
+    await usuario.click(within(lista).getByRole('button', { name: 'Entregar' }))
+    const dialogo = await screen.findByRole('dialog')
+    await usuario.click(within(dialogo).getByRole('radio', { name: 'PIX' }))
+    await usuario.click(within(dialogo).getByRole('button', { name: /^Confirmar entrega/ }))
+
+    const entregue = await screen.findByRole('dialog', { name: 'Entregue — CCC1D23' })
+    const link = within(entregue).getByRole('link', { name: 'Abrir no WhatsApp (abre em outra aba)' })
+    await waitFor(() => expect(link).toHaveFocus())
+    const texto = within(entregue).getByText(/Obrigado pela preferência/).textContent!
+    expect(link).toHaveAttribute('href', `https://wa.me/5581977776666?text=${encodeURIComponent(texto)}`)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(within(entregue).getByRole('button', { name: 'Copiar mensagem' })).toBeInTheDocument()
   })
 
   it('pronto de outro dia ganha o selo com texto: "Pronto desde ontem" ou "Pronto desde 08/03"', async () => {
@@ -183,6 +214,11 @@ describe('/operador: aba Prontos e o Dialog de entrega', () => {
     expect(porPlaca('ONT1E00')).toHaveTextContent('Pronto desde ontem')
     expect(porPlaca('ANT1E00')).toHaveTextContent('Pronto desde 08/03')
     expect(screen.getByRole('tab', { name: /Prontos/ })).toHaveTextContent('3')
+    // Quem espera há mais tempo vem primeiro (a API manda o mais recente primeiro).
+    const ordem = within(lista)
+      .getAllByRole('listitem')
+      .map((li) => ['ANT1E00', 'ONT1E00', 'HOJ1E00'].find((p) => li.textContent?.includes(p)))
+    expect(ordem).toEqual(['ANT1E00', 'ONT1E00', 'HOJ1E00'])
   })
 })
 
@@ -229,6 +265,8 @@ describe('/cliente: depois da entrega', () => {
 
     const cartao = await screen.findByRole('article', { name: 'Lavagem entregue' })
     expect(cartao).toHaveTextContent('Gol · ABC1D23 · entregue hoje às 09:00.')
+    // O comprovante fica no cartão (o agradecimento nunca fala de dinheiro).
+    expect(cartao).toHaveTextContent('Lavagem simples · R$ 30,00 · pago no PIX')
     const agradecimento = within(cartao).getByText(/Obrigado pela preferência/)
     expect(agradecimento).toHaveTextContent('Olá, Ana Lima!')
     expect(agradecimento).toHaveClass('whitespace-pre-line')
