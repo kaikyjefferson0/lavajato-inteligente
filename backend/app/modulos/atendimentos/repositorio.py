@@ -274,12 +274,11 @@ def iniciados_desde(conexao: Conexao, inicio: datetime) -> list[Any]:
     ).fetchall()
 
 
-def concluidos_desde(conexao: Conexao, inicio: datetime) -> list[Any]:
-    """Prontos do dia (`concluido`, ainda não entregues), o mais recente primeiro."""
+def prontos_para_entrega(conexao: Conexao) -> list[Any]:
+    """Todo `concluido` ainda não entregue, de qualquer dia (o carro pronto ontem continua na
+    lista até sair), o mais recente primeiro."""
     return conexao.execute(
-        "SELECT * FROM atendimentos WHERE status = 'concluido' AND concluido_em >= ? "
-        "ORDER BY concluido_em DESC, id DESC",
-        (iso(inicio),),
+        "SELECT * FROM atendimentos WHERE status = 'concluido' ORDER BY concluido_em DESC, id DESC"
     ).fetchall()
 
 

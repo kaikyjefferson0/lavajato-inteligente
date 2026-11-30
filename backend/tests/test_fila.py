@@ -142,7 +142,7 @@ def test_fila_da_equipe_mostra_a_ordem_com_o_motivo(
     assert (corpo["em_lavagem"], corpo["concluidos"]) == ([], [])
 
 
-def test_fila_mostra_em_lavagem_e_os_prontos_de_hoje(
+def test_fila_mostra_em_lavagem_e_os_prontos(
     cliente: TestClient, pessoas: dict[str, int], relogio: Relogio, consultar: Consultar
 ) -> None:
     op = como(cliente, "operador")
@@ -160,9 +160,12 @@ def test_fila_mostra_em_lavagem_e_os_prontos_de_hoje(
     assert corpo["em_lavagem"][0]["iniciado_em"] == "2027-03-10T12:00:00+00:00"
     assert [a["id"] for a in corpo["concluidos"]] == [pronto["id"]]
     assert corpo["concluidos"][0]["concluido_em"] == "2027-03-10T12:30:00+00:00"
-    # No dia seguinte, o pronto de ontem não aparece entre os prontos do dia.
+    # O operador vê o valor a cobrar só nos prontos (D16), nunca o preco_centavos.
+    assert corpo["concluidos"][0]["valor_a_cobrar_centavos"] == 3000
+    assert corpo["concluidos"][0]["preco_centavos"] is None
+    # No dia seguinte, o pronto de ontem continua na lista até ser entregue.
     relogio.ir_para("2027-03-11 09:00")
-    assert op.get(f"{API}/fila").json()["concluidos"] == []
+    assert [a["id"] for a in op.get(f"{API}/fila").json()["concluidos"]] == [pronto["id"]]
 
 
 # --- POST /fila/proximo ------------------------------------------------------------------

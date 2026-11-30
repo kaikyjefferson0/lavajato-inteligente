@@ -63,6 +63,41 @@ export const CONFIGURACOES: Configuracoes = {
 const OCUPAM_VAGA: StatusAtendimento[] = ['agendado', 'aguardando', 'em_lavagem', 'concluido', 'entregue']
 
 let proximoId = 100
+let proximaMensagem = 5000
+
+/** O texto "entrega" de config/mensagens-bot.json, montado como a API (datas em Recife). */
+export const MODELO_ENTREGA =
+  'Olá, {nome}! 🚗✨\nSeu {modelo} ({placa}) está pronto e já foi entregue.\n\nLavagem realizada: {tipo_lavagem}\nChegada: {data_entrada}\nEntrega: {data_saida}\n\nObrigado pela preferência e volte sempre!'
+
+function dataHoraEmRecife(iso: string | null): string {
+  if (!iso) return ''
+  const partes = Object.fromEntries(
+    new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Recife',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(new Date(iso))
+      .map((p) => [p.type, p.value]),
+  )
+  return `${partes.day}/${partes.month}/${partes.year} - ${partes.hour}:${partes.minute}`
+}
+
+function agradecimento(a: Atendimento): string {
+  const valores: Record<string, string> = {
+    nome: a.nome_cliente,
+    modelo: a.modelo,
+    placa: a.placa,
+    tipo_lavagem: a.servico_nome,
+    data_entrada: dataHoraEmRecife(a.chegada_em),
+    data_saida: dataHoraEmRecife(a.entregue_em),
+  }
+  return MODELO_ENTREGA.replace(/\{(\w+)\}/g, (inteira, nome: string) => valores[nome] ?? inteira)
+}
 
 export function atendimentoFalso(extra: Partial<Atendimento> = {}): Atendimento {
   const id = extra.id ?? proximoId++
@@ -88,6 +123,8 @@ export function atendimentoFalso(extra: Partial<Atendimento> = {}): Atendimento 
     concluido_em: null,
     cancelado_em: null,
     nao_compareceu_em: null,
+    entregue_em: null,
+    forma_pagamento: null,
     criado_em: '2027-03-09T12:00:00+00:00',
     ...extra,
   }
@@ -296,6 +333,10 @@ export function servidorFalso(opcoes: Opcoes = {}) {
     return estado.servicos.find((s) => s.id === a.servico_id)?.duracao_min ?? a.duracao_min ?? 0
   }
 
+  function precoDe(a: Atendimento): number {
+    return a.preco_centavos ?? SERVICOS.find((s) => s.id === a.servico_id)?.preco_centavos ?? 0
+  }
+
   function ativoDoCliente() {
     return estado.atendimentos.find(
       (a) => a.origem === 'app' && ['agendado', 'aguardando', 'em_lavagem', 'concluido'].includes(a.status),
@@ -476,9 +517,11 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         previsao_ativa: ligada,
         ordem: ordem.map((o, i) => ({ posicao: i + 1, motivo: o.motivo, atendimento: o.a, ...campos(o.a.id) })),
         em_lavagem: emLavagem.map((a) => ({ ...a, ...campos(a.id) })),
+        // Como a API: todo pronto de qualquer dia, com o valor a cobrar (D16: só na entrega).
         concluidos: estado.atendimentos
           .filter((a) => a.status === 'concluido')
-          .sort((x, y) => (y.concluido_em ?? '').localeCompare(x.concluido_em ?? '')),
+          .sort((x, y) => (y.concluido_em ?? '').localeCompare(x.concluido_em ?? ''))
+          .map((a) => ({ ...a, valor_a_cobrar_centavos: precoDe(a) })),
         vagas: estado.config.vagas,
         prioridade_n: PRIORIDADE_N,
       })
@@ -508,6 +551,40 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         return erro(409, 'status_mudou', 'Outra pessoa já mudou este atendimento')
       }
       const para = corpo.status as StatusAtendimento
+      if (para === 'entregue') {
+        if (estado.usuario.papel === 'cliente') return erro(403, 'sem_permissao', 'Você não tem permissão para isso')
+        if (alvo.status !== 'concluido') {
+          return erro(409, 'transicao_invalida', 'Só dá para entregar um carro que está pronto')
+        }
+        const forma = corpo.forma_pagamento
+        if (!['pix', 'dinheiro', 'debito', 'credito'].includes(String(forma))) {
+          return erro(422, 'pagamento_obrigatorio', 'Escolha a forma de pagamento: PIX, dinheiro, débito ou crédito')
+        }
+        Object.assign(alvo, { status: 'entregue', entregue_em: agora, forma_pagamento: forma })
+        const mensagem: MensagemDoBot = {
+          id: proximaMensagem++,
+          atendimento_id: alvo.id,
+          tipo: 'entrega',
+          texto: agradecimento(alvo),
+          criado_em: agora,
+          pix: null,
+          com_pix: false,
+          retirada: false,
+        }
+        estado.mensagens.push(mensagem)
+        return respostaJson(200, { ...alvo, mensagem_entrega: alvo.origem === 'balcao' ? mensagem.texto : null })
+      }
+      if (para === 'concluido' && alvo.status === 'entregue') {
+        // Desfazer a entrega, como a API: até 2 min; retira o agradecimento do chat.
+        const passou = alvo.entregue_em ? Date.now() - new Date(alvo.entregue_em).getTime() : Infinity
+        if (passou > 2 * 60_000) {
+          return erro(409, 'desfazer_indisponivel', 'Não dá mais para desfazer: já passaram 2 minutos desde a entrega')
+        }
+        Object.assign(alvo, { status: 'concluido', entregue_em: null, forma_pagamento: null })
+        const ultima = [...estado.mensagens].reverse().find((m) => m.atendimento_id === alvo.id && m.tipo === 'entrega' && !m.retirada)
+        if (ultima) Object.assign(ultima, { retirada: true, texto: null })
+        return respostaJson(200, alvo)
+      }
       if (para === 'em_lavagem') {
         // Só o desfazer do "Concluir", como a API: até 2 min depois e antes da entrega.
         const passou = alvo.concluido_em ? Date.now() - new Date(alvo.concluido_em).getTime() : Infinity
@@ -559,7 +636,9 @@ export function servidorFalso(opcoes: Opcoes = {}) {
 
     if (chave === 'GET /mensagens') {
       if (estado.usuario.papel !== 'cliente') return erro(403, 'sem_permissao', 'Você não tem permissão')
-      const meu = ativoDoCliente()
+      // Como a API: o ativo; sem ele, o último atendimento se foi entregue (até agendar de novo).
+      const ultimo = [...estado.atendimentos].reverse().find((a) => a.origem === 'app')
+      const meu = ativoDoCliente() ?? (ultimo?.status === 'entregue' ? ultimo : undefined)
       return respostaJson(200, { itens: meu ? estado.mensagens.filter((m) => m.atendimento_id === meu.id) : [] })
     }
 

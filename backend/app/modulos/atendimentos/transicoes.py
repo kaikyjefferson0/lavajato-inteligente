@@ -2,7 +2,7 @@
 
 `aguardando → em_lavagem` NÃO está aqui: só acontece por POST /fila/proximo (D9), que escolhe o
 carro pela ordem da fila. Por isso o PATCH /status recusa esse destino a partir de `aguardando`.
-`concluido → entregue` chega no PR da entrega, acrescentando uma linha aqui.
+`concluido → entregue` exige a forma de pagamento (rotas.py: 422 `pagamento_obrigatorio`).
 """
 
 from datetime import timedelta
@@ -30,6 +30,9 @@ TRANSICOES: dict[tuple[Status, Status], frozenset[Papel]] = {
     ("em_lavagem", "cancelado"): EQUIPE,  # D7: "Cancelar lavagem", com confirmação na tela
     # Desfazer o "Concluir": só antes da entrega e até PRAZO_DESFAZER_CONCLUIR (rotas.py confere)
     ("concluido", "em_lavagem"): EQUIPE,
+    ("concluido", "entregue"): EQUIPE,  # "Entregar", com a forma de pagamento obrigatória
+    # Desfazer a entrega: até PRAZO_DESFAZER_ENTREGA (rotas.py confere)
+    ("entregue", "concluido"): EQUIPE,
 }
 
 # Janela para desfazer um check-in feito na linha errada.
@@ -38,6 +41,10 @@ PRAZO_DESFAZER_CHECK_IN = timedelta(minutes=2)
 PRAZO_DESFAZER_INICIO = timedelta(minutes=2)
 # Janela para desfazer um "Concluir" tocado por engano (o aviso ao cliente chega no PR do SSE).
 PRAZO_DESFAZER_CONCLUIR = timedelta(minutes=2)
+# Janela para desfazer uma entrega registrada por engano (carro ou forma de pagamento errados).
+PRAZO_DESFAZER_ENTREGA = timedelta(minutes=2)
+
+type FormaPagamento = Literal["pix", "dinheiro", "debito", "credito"]
 
 # Ocupam a vaga do horário (6.5) e, os quatro primeiros, a conta e a placa (P2).
 STATUS_QUE_OCUPAM_VAGA: tuple[Status, ...] = (

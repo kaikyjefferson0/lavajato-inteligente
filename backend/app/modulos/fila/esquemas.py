@@ -30,11 +30,16 @@ class EmLavagem(Atendimento):
     atrasado: bool | None = None  # true: passou do tempo previsto
 
 
+class ProntoParaEntrega(Atendimento):
+    valor_a_cobrar_centavos: int  # D16: o operador vê o valor daquele atendimento na entrega
+
+
 class FilaDaEquipe(BaseModel):
     visao: Literal["equipe"] = "equipe"
     ordem: list[ItemDaOrdem]
     em_lavagem: list[EmLavagem]  # o que entrou primeiro na vaga vem primeiro
-    concluidos: list[Atendimento]  # prontos de hoje, o mais recente primeiro
+    # Todo concluído ainda não entregue, de qualquer dia, o mais recente primeiro.
+    concluidos: list[ProntoParaEntrega]
     vagas: int
     prioridade_n: int
     previsao_ativa: bool

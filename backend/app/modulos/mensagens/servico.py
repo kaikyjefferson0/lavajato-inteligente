@@ -12,10 +12,11 @@ from typing import Any
 
 from app.core.banco import Conexao
 from app.core.config import settings
+from app.modulos.atendimentos import repositorio as atendimentos
 from app.modulos.autenticacao.repositorio import iso
 from app.modulos.configuracoes.pix import Pix, formatar_chave
 from app.modulos.configuracoes.repositorio import ler_pix
-from app.modulos.mensagens.textos import TipoDoBot, montar, usa_variavel
+from app.modulos.mensagens.textos import VARIAVEIS_DA_ENTREGA, TipoDoBot, montar, usa_variavel
 
 
 def formatar_reais(centavos: int) -> str:
@@ -122,6 +123,58 @@ def gravar(
         "SELECT * FROM mensagens_bot WHERE id = ?", (cursor.lastrowid,)
     ).fetchone()
     return MensagemNova(atendimento["usuario_id"], para_dict(linha))
+
+
+def formatar_data_hora(iso_utc: str) -> str:
+    """ "2027-03-10T12:05:00+00:00" → "10/03/2027 - 09:05" (DD/MM/AAAA - HH:MM, fuso de Recife)."""
+    return f"{datetime.fromisoformat(iso_utc).astimezone(settings.fuso):%d/%m/%Y - %H:%M}"
+
+
+def valores_da_entrega(atendimento: Any) -> dict[str, str]:
+    """SOMENTE as 6 variáveis da entrega. Nada de valor, forma de pagamento, número do
+    atendimento, CNPJ nem permanência: o que não está aqui não tem como entrar no texto."""
+    return {
+        "nome": atendimento["nome_cliente"],
+        "modelo": atendimento["modelo"],
+        "placa": atendimento["placa"],
+        "tipo_lavagem": atendimento["servico_nome"],
+        "data_entrada": formatar_data_hora(atendimento["chegada_em"]),
+        "data_saida": formatar_data_hora(atendimento["entregue_em"]),
+    }
+
+
+def gravar_entrega(
+    conexao: Conexao, textos: dict[TipoDoBot, str], atendimento: Any, agora: datetime
+) -> MensagemNova:
+    """A mensagem de agradecimento, na transação do `concluido → entregue` (sem PIX)."""
+    texto = montar(textos["entrega"], valores_da_entrega(atendimento), VARIAVEIS_DA_ENTREGA)
+    cursor = conexao.execute(
+        "INSERT INTO mensagens_bot (atendimento_id, usuario_id, tipo, texto, criado_em) "
+        "VALUES (?, ?, 'entrega', ?, ?)",
+        (atendimento["id"], atendimento["usuario_id"], texto, iso(agora)),
+    )
+    linha = conexao.execute(
+        "SELECT * FROM mensagens_bot WHERE id = ?", (cursor.lastrowid,)
+    ).fetchone()
+    return MensagemNova(atendimento["usuario_id"], para_dict(linha))
+
+
+def atendimento_do_chat(conexao: Conexao, usuario_id: int) -> Any:
+    """O atendimento cujo chat o cliente vê: o ativo; sem ativo, o mais recente da conta se ele
+    foi entregue (o agradecimento fica na tela até o cliente agendar de novo). Senão, None."""
+    ativo = atendimentos.ativo_do_cliente(conexao, usuario_id)
+    if ativo is not None:
+        return ativo
+    ultimo = conexao.execute(
+        "SELECT * FROM atendimentos WHERE usuario_id = ? ORDER BY criado_em DESC, id DESC LIMIT 1",
+        (usuario_id,),
+    ).fetchone()
+    return ultimo if ultimo is not None and ultimo["status"] == "entregue" else None
+
+
+def chat_do_cliente(conexao: Conexao, usuario_id: int) -> list[dict[str, Any]]:
+    atendimento = atendimento_do_chat(conexao, usuario_id)
+    return do_atendimento(conexao, atendimento["id"]) if atendimento is not None else []
 
 
 def retirar(

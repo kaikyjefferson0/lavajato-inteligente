@@ -170,13 +170,13 @@ describe('Em lavagem e Prontos', () => {
     await usuario.click(screen.getByRole('tab', { name: /Prontos/ }))
     const prontos = screen.getByRole('list', { name: 'Carros prontos' })
     expect(prontos).toHaveTextContent('Carlos')
-    expect(prontos).toHaveTextContent('Entrega disponível em breve')
+    expect(within(prontos).getByRole('button', { name: /Entregar/ })).toBeInTheDocument()
 
     await usuario.click(screen.getByRole('button', { name: 'Desfazer' }))
 
     expect(await screen.findByText('Conclusão desfeita — Carlos voltou para Em lavagem')).toBeInTheDocument()
     expect(enviados('PATCH', /\/status$/)[1]).toEqual({ status: 'em_lavagem', status_atual: 'concluido' })
-    expect(await screen.findByText('Nenhum carro pronto ainda')).toBeInTheDocument()
+    expect(await screen.findByText('Nenhum carro esperando retirada')).toBeInTheDocument()
     await usuario.click(screen.getByRole('tab', { name: /Em lavagem/ }))
     expect(screen.getByRole('list', { name: 'Carros em lavagem' })).toHaveTextContent('CCC1D23')
   })

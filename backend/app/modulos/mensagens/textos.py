@@ -1,7 +1,10 @@
 """Textos do bot (`config/mensagens-bot.json`, seção 13): carga validada na subida e montagem.
 
 - O arquivo tem SOMENTE as chaves de `TIPOS_DO_BOT`. Chave faltando, chave a mais, valor que não é
-  texto ou variável fora de `VARIAVEIS` → `ErroMensagensBot`, e a API não sobe.
+  texto ou variável fora das permitidas NAQUELA chave (`VARIAVEIS_POR_TIPO`) → `ErroMensagensBot`,
+  e a API não sobe.
+- A entrega tem variáveis próprias: só dados do carro e as datas. Valor, PIX e previsão ficam de
+  fora dela (a mensagem de agradecimento nunca fala de dinheiro).
 - A montagem troca por regex só as variáveis permitidas. Nada de `str.format`: um "{" solto no
   texto (ou um "{palavra}" que não é variável) fica como está, em vez de quebrar.
 - Variável vazia não deixa sobra: espaços duplicados viram um, a linha perde os espaços das pontas
@@ -15,12 +18,22 @@ import re
 from pathlib import Path
 from typing import Literal
 
-type TipoDoBot = Literal["iniciou", "concluiu"]
-TIPOS_DO_BOT: tuple[TipoDoBot, ...] = ("iniciou", "concluiu")
+type TipoDoBot = Literal["iniciou", "concluiu", "entrega"]
+TIPOS_DO_BOT: tuple[TipoDoBot, ...] = ("iniciou", "concluiu", "entrega")
 
-VARIAVEIS: frozenset[str] = frozenset(
+VARIAVEIS_DO_ANDAMENTO: frozenset[str] = frozenset(
     {"nome", "placa", "modelo", "tipo_lavagem", "valor", "previsao", "pix"}
 )
+VARIAVEIS_DA_ENTREGA: frozenset[str] = frozenset(
+    {"nome", "modelo", "placa", "tipo_lavagem", "data_entrada", "data_saida"}
+)
+VARIAVEIS_POR_TIPO: dict[TipoDoBot, frozenset[str]] = {
+    "iniciou": VARIAVEIS_DO_ANDAMENTO,
+    "concluiu": VARIAVEIS_DO_ANDAMENTO,
+    "entrega": VARIAVEIS_DA_ENTREGA,
+}
+# Todas as que existem em alguma chave: as outras são "desconhecidas".
+VARIAVEIS: frozenset[str] = VARIAVEIS_DO_ANDAMENTO | VARIAVEIS_DA_ENTREGA
 
 # Qualquer {palavra}: as permitidas são trocadas; as outras derrubam a carga do arquivo.
 _VARIAVEL = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -29,6 +42,34 @@ _ESPACOS = re.compile(r"[ \t]{2,}")
 
 class ErroMensagensBot(Exception):
     """O arquivo de mensagens está errado. A mensagem diz o arquivo e o que corrigir."""
+
+
+def _lista(variaveis: frozenset[str] | set[str]) -> str:
+    return " ".join("{" + v + "}" for v in sorted(variaveis))
+
+
+def _problemas_de_variaveis(tipo: TipoDoBot, texto: str) -> list[str]:
+    usadas = set(_VARIAVEL.findall(texto))
+    permitidas = VARIAVEIS_POR_TIPO[tipo]
+    problemas: list[str] = []
+    desconhecidas = usadas - VARIAVEIS
+    if desconhecidas:
+        problemas.append(
+            f"{tipo!r} usa a variável desconhecida {_lista(desconhecidas)} "
+            f"(permitidas em {tipo!r}: {_lista(permitidas)})"
+        )
+    de_outra_chave = (usadas & VARIAVEIS) - permitidas
+    if de_outra_chave:
+        problemas.append(
+            f"{tipo!r} não pode usar {_lista(de_outra_chave)}"
+            + (
+                " (a mensagem de entrega não fala de valor, PIX nem previsão)"
+                if tipo == "entrega"
+                else ""
+            )
+            + f"; permitidas em {tipo!r}: {_lista(permitidas)}"
+        )
+    return problemas
 
 
 def validar_textos(dados: object, origem: str = "mensagens-bot.json") -> dict[TipoDoBot, str]:
@@ -50,13 +91,7 @@ def validar_textos(dados: object, origem: str = "mensagens-bot.json") -> dict[Ti
             problemas.append(f"{tipo!r} precisa ser um texto não vazio")
             continue
         if isinstance(texto, str):
-            desconhecidas = sorted({v for v in _VARIAVEL.findall(texto) if v not in VARIAVEIS})
-            if desconhecidas:
-                problemas.append(
-                    f"{tipo!r} usa a variável desconhecida "
-                    f"{', '.join('{' + v + '}' for v in desconhecidas)} "
-                    f"(permitidas: {' '.join('{' + v + '}' for v in sorted(VARIAVEIS))})"
-                )
+            problemas.extend(_problemas_de_variaveis(tipo, texto))
     if problemas:
         raise ErroMensagensBot(f"{origem}: " + "; ".join(problemas))
     return {tipo: dados[tipo] for tipo in TIPOS_DO_BOT}
@@ -83,13 +118,16 @@ def usa_variavel(texto: str, variavel: str) -> bool:
     return variavel in _VARIAVEL.findall(texto)
 
 
-def montar(texto: str, valores: dict[str, str]) -> str:
-    """Troca as variáveis permitidas pelos valores (as ausentes ficam vazias) e limpa as sobras."""
+def montar(
+    texto: str, valores: dict[str, str], permitidas: frozenset[str] = VARIAVEIS_DO_ANDAMENTO
+) -> str:
+    """Troca as variáveis `permitidas` pelos valores (as ausentes ficam vazias) e limpa as sobras.
+    Qualquer outra `{palavra}` fica como está."""
     linhas: list[str] = []
     for linha in texto.split("\n"):
         tinha_variavel = bool(_VARIAVEL.search(linha))
         montada = _VARIAVEL.sub(
-            lambda m: valores.get(m.group(1), "") if m.group(1) in VARIAVEIS else m.group(0),
+            lambda m: valores.get(m.group(1), "") if m.group(1) in permitidas else m.group(0),
             linha,
         )
         montada = _ESPACOS.sub(" ", montada).strip()

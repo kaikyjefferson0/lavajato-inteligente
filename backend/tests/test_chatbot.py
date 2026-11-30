@@ -111,9 +111,18 @@ def _app_com_textos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conteudo: o
     ("conteudo", "trecho"),
     [
         ({"iniciou": "Começou"}, "falta a chave 'concluiu'"),
-        ({"iniciou": "a", "concluiu": "b", "agendado": "c"}, "chave não usada 'agendado'"),
-        ({"iniciou": "Oi {cliente}", "concluiu": "b"}, "variável desconhecida {cliente}"),
-        ({"iniciou": "", "concluiu": "b"}, "'iniciou' precisa ser um texto não vazio"),
+        (
+            {"iniciou": "a", "concluiu": "b", "entrega": "c", "agendado": "d"},
+            "chave não usada 'agendado'",
+        ),
+        (
+            {"iniciou": "Oi {cliente}", "concluiu": "b", "entrega": "c"},
+            "variável desconhecida {cliente}",
+        ),
+        (
+            {"iniciou": "", "concluiu": "b", "entrega": "c"},
+            "'iniciou' precisa ser um texto não vazio",
+        ),
         (["iniciou", "concluiu"], "precisa ser um objeto JSON"),
         ('{"iniciou": "a",', "JSON inválido"),
     ],
@@ -141,20 +150,24 @@ def test_chave_solta_no_texto_nao_quebra_a_subida(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _app_com_textos(
-        tmp_path, monkeypatch, {"iniciou": "Oi { e } e {} e {nome", "concluiu": "Pronto :}"}
+        tmp_path,
+        monkeypatch,
+        {"iniciou": "Oi { e } e {} e {nome", "concluiu": "Pronto :}", "entrega": "Até {"},
     )
 
 
-def test_o_arquivo_do_repositorio_e_valido_e_tem_so_iniciou_e_concluiu() -> None:
+def test_o_arquivo_do_repositorio_e_valido_e_tem_so_as_tres_chaves() -> None:
     textos = carregar_textos(RAIZ_REPOSITORIO / "config" / "mensagens-bot.json")
 
-    assert set(textos) == {"iniciou", "concluiu"}
+    assert set(textos) == {"iniciou", "concluiu", "entrega"}
 
 
 def test_arquivo_lido_em_utf8(tmp_path: Path) -> None:
     arquivo = tmp_path / "t.json"
     arquivo.write_bytes(
-        json.dumps({"iniciou": "Lavagem começou ✨", "concluiu": "Concluída"}).encode("utf-8")
+        json.dumps(
+            {"iniciou": "Lavagem começou ✨", "concluiu": "Concluída", "entrega": "Até"}
+        ).encode("utf-8")
     )
 
     assert carregar_textos(arquivo)["iniciou"] == "Lavagem começou ✨"

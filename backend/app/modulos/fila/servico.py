@@ -91,7 +91,7 @@ class EstadoDaFila:
     ordem: list[Posicao]
     linhas: dict[int, Any]  # quem está aguardando, por id
     em_lavagem: list[Any]  # o que entrou primeiro na vaga vem primeiro
-    concluidos: list[Any]  # prontos de hoje, o mais recente primeiro
+    concluidos: list[Any]  # prontos de qualquer dia, ainda não entregues, o mais recente primeiro
     previsto: dict[int, Previsao]  # vazio com a previsão desligada
     ativos_por_cliente: dict[int, Any]  # o pedido ativo de cada conta (P2: no máximo um)
 
@@ -112,7 +112,7 @@ def montar_estado(conexao: Conexao, agora: datetime) -> EstadoDaFila:
         ordem=ordem,
         linhas=linhas,
         em_lavagem=em_lavagem,
-        concluidos=repositorio.concluidos_desde(conexao, inicio_de_hoje(agora)),
+        concluidos=repositorio.prontos_para_entrega(conexao),
         previsto=previsto,
         ativos_por_cliente={
             linha["usuario_id"]: linha for linha in repositorio.ativos_de_clientes(conexao)
@@ -176,7 +176,11 @@ def visao_da_equipe(estado: EstadoDaFila, papel: str) -> dict[str, Any]:
             {**para_dict(linha, papel), **_campos(estado.previsto.get(linha["id"]))}
             for linha in estado.em_lavagem
         ],
-        "concluidos": [para_dict(linha, papel) for linha in estado.concluidos],
+        # D16: o operador vê o valor só na entrega, então só os prontos trazem o valor a cobrar.
+        "concluidos": [
+            {**para_dict(linha, papel), "valor_a_cobrar_centavos": linha["preco_centavos"]}
+            for linha in estado.concluidos
+        ],
         "vagas": c.vagas,
         "prioridade_n": c.prioridade_n,
         "previsao_ativa": c.previsao_ativa,

@@ -1,22 +1,32 @@
 import {
+  Banknote,
+  CalendarClock,
   CarFront,
   Check,
   ChevronDown,
   CircleCheck,
   Clock,
+  Copy,
+  CreditCard,
+  HandCoins,
+  Landmark,
+  MessageCircle,
   Play,
   Plus,
+  QrCode,
   Repeat,
   Search,
   Sparkles,
   Timer,
   TriangleAlert,
+  Undo2,
   UserX,
   X,
 } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
+import { GrupoDeOpcoes } from '@/components/agenda/GrupoDeOpcoes'
 import { AoVivo } from '@/components/estado/AoVivo'
 import { useTempoReal } from '@/lib/tempo-real'
 import { ErroApi } from '@/lib/api'
@@ -51,6 +61,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   diaPorExtenso,
+  formatarPreco,
+  FORMAS_DE_PAGAMENTO,
   haQuantoTempo,
   hojeEmRecife,
   horaEmRecife,
@@ -58,16 +70,20 @@ import {
   minutosDesde,
   MOTIVO_DA_FILA,
   ordinal,
+  prontoDesde,
   trechoDePlaca,
   useAtendimentosDoDia,
   useCadastrarBalcao,
+  useEntregar,
   useFilaDaEquipe,
   useIniciarProximo,
   useMudarStatus,
   useServicos,
   type Atendimento,
+  type FormaPagamento,
   type ItemDaOrdem,
   type Previsto,
+  type ProntoParaEntrega,
 } from '@/lib/agenda'
 import { errosDeCampo } from '@/lib/auth'
 import { focarPrimeiroErro, type Erros } from '@/lib/formulario'
@@ -745,34 +761,424 @@ function EmLavagem({
   )
 }
 
-function Prontos({ itens, busca }: { itens: Atendimento[]; busca: string }) {
-  if (itens.length === 0) {
-    return busca ? (
-      <SemResultado busca={busca} />
-    ) : (
-      <Vazio titulo="Nenhum carro pronto ainda" texto="Os carros aparecem aqui depois de Concluir." />
+const ICONE_DA_FORMA: Record<FormaPagamento, typeof QrCode> = {
+  pix: QrCode,
+  dinheiro: Banknote,
+  // Débito sai da conta do banco; crédito é o cartão: ícones diferentes, não só o nome.
+  debito: Landmark,
+  credito: CreditCard,
+}
+
+/** Link do WhatsApp com o agradecimento já escrito (só com celular e consentimento, seção 5.1). */
+function linkDoWhatsApp(atendimento: Atendimento, texto: string): string | null {
+  if (!atendimento.celular || !atendimento.whatsapp_consentimento) return null
+  return `https://wa.me/${atendimento.celular.replace(/\D/g, '')}?text=${encodeURIComponent(texto)}`
+}
+
+const NOME_DA_FORMA = Object.fromEntries(FORMAS_DE_PAGAMENTO.map((f) => [f.valor, f.nome])) as Record<
+  FormaPagamento,
+  string
+>
+
+/**
+ * "Copiar mensagem" do balcão (D10: sem chat, o operador manda o agradecimento por conta própria).
+ * Se o navegador não deixar copiar, a mensagem fica num campo já selecionado.
+ */
+function CopiarMensagem({
+  texto,
+  autoFocus = false,
+  secundario = false,
+}: {
+  texto: string
+  autoFocus?: boolean
+  /** Com o "Abrir no WhatsApp" na tela, copiar vira a ação secundária. */
+  secundario?: boolean
+}) {
+  const id = useId()
+  const [manual, setManual] = useState(false)
+  const [copiada, setCopiada] = useState(false)
+  const campo = useRef<HTMLTextAreaElement>(null)
+  const botao = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (autoFocus) botao.current?.focus()
+  }, [autoFocus])
+
+  useEffect(() => {
+    if (!copiada) return
+    const voltar = setTimeout(() => setCopiada(false), 2000)
+    return () => clearTimeout(voltar)
+  }, [copiada])
+
+  useEffect(() => {
+    if (!manual) return
+    campo.current?.focus()
+    campo.current?.select()
+  }, [manual])
+
+  async function copiar() {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('sem área de transferência')
+      await Promise.race([
+        navigator.clipboard.writeText(texto),
+        new Promise((_, falhar) => setTimeout(() => falhar(new Error('a cópia não respondeu')), 2000)),
+      ])
+      // Sem toast: o botão confirma, e um aviso novo empurraria o da entrega (o que tem Desfazer).
+      setCopiada(true)
+    } catch {
+      setManual(true)
+    }
+  }
+
+  if (manual) {
+    return (
+      <div className="space-y-1.5">
+        <label htmlFor={`${id}-texto`} className="text-sm font-semibold">
+          Mensagem de agradecimento
+        </label>
+        <textarea
+          id={`${id}-texto`}
+          ref={campo}
+          readOnly
+          rows={9}
+          value={texto}
+          onFocus={(e) => e.currentTarget.select()}
+          aria-describedby={`${id}-dica`}
+          className="w-full rounded-lg border border-input bg-background px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        />
+        <p id={`${id}-dica`} className="text-sm text-muted-foreground">
+          O navegador não deixou copiar. O texto está selecionado: copie pelo menu do aparelho.
+        </p>
+      </div>
     )
   }
   return (
-    <ul className="space-y-3" aria-label="Carros prontos">
-      {itens.map((a) => (
-        <Item key={a.id} inicio={<CircleCheck aria-hidden="true" className="mx-auto size-8 text-success" />}>
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-lg font-semibold">{a.nome_cliente}</p>
-            <Badge variant="sucesso">Pronto</Badge>
-          </div>
-          <DadosDoCarro atendimento={a} />
-          <p className="text-sm text-muted-foreground">
-            {a.concluido_em && (
-              <>
-                Pronto às <span className="numeros">{horaEmRecife(a.concluido_em)}</span> ·{' '}
-              </>
-            )}
-            Entrega disponível em breve
-          </p>
-        </Item>
-      ))}
-    </ul>
+    <>
+      <Button
+        ref={botao}
+        type="button"
+        size="lg"
+        variant={secundario ? 'outline' : 'default'}
+        className={cn('w-full', !secundario && 'h-14 text-lg')}
+        onClick={() => void copiar()}
+      >
+        {copiada ? <Check aria-hidden="true" className="size-5" /> : <Copy aria-hidden="true" className="size-5" />}
+        {copiada ? 'Mensagem copiada' : 'Copiar mensagem'}
+      </Button>
+      {/* O texto do botão muda, mas isso não é anunciado: a região avisa o leitor de tela. */}
+      <span role="status" className="sr-only">
+        {copiada ? 'Mensagem copiada' : ''}
+      </span>
+    </>
+  )
+}
+
+/**
+ * Dialog de entrega: o valor em destaque, a forma de pagamento (obrigatória, quatro cartões grandes)
+ * e "Confirmar entrega". No balcão, depois de entregar, mostra o agradecimento para copiar.
+ * Fica no nível da lista (não do cartão): o cartão some quando o carro é entregue, o Dialog não.
+ */
+function DialogDeEntrega({
+  pronto,
+  balcao,
+  aoFechar,
+  aoEntregar,
+  aoDesfazer,
+}: {
+  pronto: ProntoParaEntrega | null
+  /** O agradecimento do balcão, depois de entregar (null antes). */
+  balcao: { atendimento: Atendimento; texto: string } | null
+  aoFechar: () => void
+  aoEntregar: (pronto: ProntoParaEntrega, forma: FormaPagamento) => Promise<void>
+  aoDesfazer: (atendimento: Atendimento) => void
+}) {
+  const id = useId()
+  const [forma, setForma] = useState<FormaPagamento | null>(null)
+  const [erro, setErro] = useState<string | null>(null)
+  const [enviando, setEnviando] = useState(false)
+  const [erroDoEnvio, setErroDoEnvio] = useState<string | null>(null)
+  const aberto = pronto !== null || balcao !== null
+  const wa = balcao ? linkDoWhatsApp(balcao.atendimento, balcao.texto) : null
+  const linkWa = useRef<HTMLAnchorElement>(null)
+  useEffect(() => {
+    if (wa) linkWa.current?.focus()
+  }, [wa])
+
+  // Cada carro começa sem forma escolhida: a escolha é sempre consciente.
+  const [deQuem, setDeQuem] = useState<number | null>(null)
+  if (pronto && pronto.id !== deQuem) {
+    setDeQuem(pronto.id)
+    setForma(null)
+    setErro(null)
+    setErroDoEnvio(null)
+  }
+
+  function confirmar(evento: FormEvent) {
+    evento.preventDefault()
+    if (!pronto || enviando) return
+    if (forma === null) {
+      setErro('Escolha a forma de pagamento')
+      document.getElementById(`${id}-forma-primeiro`)?.focus()
+      return
+    }
+    setEnviando(true)
+    setErroDoEnvio(null)
+    aoEntregar(pronto, forma)
+      .catch((e: unknown) => setErroDoEnvio(mensagemAmigavel(e)))
+      .finally(() => setEnviando(false))
+  }
+
+  return (
+    <Dialog open={aberto} onOpenChange={(valor) => !valor && !enviando && aoFechar()}>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:max-w-lg sm:p-6"
+        onCloseAutoFocus={(e) => e.preventDefault()}
+      >
+        {balcao ? (
+          <>
+            <DialogHeader>
+              <DialogTitle className="pr-10 text-xl leading-snug font-bold">
+                Entregue — <span className="numeros">{balcao.atendimento.placa}</span>
+              </DialogTitle>
+              <DialogDescription className="text-base">
+                Cliente de balcão: mande o agradecimento para {balcao.atendimento.nome_cliente} pelo WhatsApp.
+              </DialogDescription>
+            </DialogHeader>
+            <p className="rounded-lg bg-muted px-4 py-3 break-words whitespace-pre-line">{balcao.texto}</p>
+            <div className="flex flex-col gap-2">
+              {/* O formulário (e o botão focado) sumiu: o foco vai para a próxima ação. Com celular e
+                  consentimento, a principal é abrir a conversa já com o texto; senão, copiar. */}
+              {wa && (
+                <Button asChild size="lg" className="h-14 w-full text-lg">
+                  <a ref={linkWa} href={wa} target="_blank" rel="noopener noreferrer">
+                    <MessageCircle aria-hidden="true" className="size-5" />
+                    Abrir no WhatsApp{' '}
+                    <span className="sr-only">(abre em outra aba)</span>
+                  </a>
+                </Button>
+              )}
+              <CopiarMensagem texto={balcao.texto} autoFocus={!wa} secundario={Boolean(wa)} />
+              <DialogClose asChild>
+                <Button type="button" variant="outline" size="lg" className="w-full">
+                  Voltar para Prontos
+                </Button>
+              </DialogClose>
+              <Button
+                type="button"
+                variant="ghost"
+                size="lg"
+                className="w-full"
+                onClick={() => aoDesfazer(balcao.atendimento)}
+              >
+                <Undo2 aria-hidden="true" className="size-5" />
+                Desfazer entrega
+              </Button>
+            </div>
+          </>
+        ) : pronto ? (
+          <form noValidate onSubmit={confirmar} className="space-y-5">
+            <DialogHeader>
+              {/* A folga do X fica só no título: o bloco do valor ocupa a largura da grade abaixo. */}
+              <DialogTitle className="pr-10 text-xl leading-snug font-bold">
+                Entregar <span className="numeros">{pronto.placa}</span>
+              </DialogTitle>
+              {/* O valor faz parte da descrição: o leitor de tela ouve quanto cobrar ao abrir. */}
+              <DialogDescription asChild>
+                <div className="space-y-4 text-base">
+                  <p>
+                    {pronto.nome_cliente} · {pronto.modelo} · {pronto.servico_nome}
+                  </p>
+                  <p className="rounded-xl bg-accent px-4 py-3 text-foreground">
+                    <span className="block text-sm font-medium text-accent-foreground">Valor a cobrar</span>{' '}
+                    <span className="numeros block text-4xl font-bold tracking-tight">
+                      {formatarPreco(pronto.valor_a_cobrar_centavos)}
+                    </span>
+                  </p>
+                </div>
+              </DialogDescription>
+            </DialogHeader>
+            <GrupoDeOpcoes
+              id={`${id}-forma`}
+              nome={`${id}-forma`}
+              legenda="Forma de pagamento (obrigatória)"
+              valor={forma}
+              aoMudar={(v) => {
+                setForma(v as FormaPagamento)
+                setErro(null)
+              }}
+              erro={erro}
+              className="grid-cols-2"
+              classeDaOpcao="min-h-16 items-center justify-center gap-2 text-lg font-semibold"
+              opcoes={FORMAS_DE_PAGAMENTO.map((f) => {
+                const Icone = ICONE_DA_FORMA[f.valor]
+                return {
+                  valor: f.valor,
+                  conteudo: (
+                    <>
+                      <Icone aria-hidden="true" className="size-5 shrink-0" />
+                      {f.nome}
+                    </>
+                  ),
+                }
+              })}
+            />
+            <div className="space-y-3">
+              <ErroDoEnvio mensagem={erroDoEnvio} />
+              <BotaoEnviar
+                enviando={enviando}
+                // A última olhada antes de avisar o cliente confirma a escolha.
+                texto={forma ? `Confirmar entrega · ${NOME_DA_FORMA[forma]}` : 'Confirmar entrega'}
+                textoEnviando="Entregando…"
+                aoPressionar={() => {}}
+              />
+              <DialogClose asChild>
+                <Button type="button" variant="ghost" size="lg" className="w-full">
+                  Voltar
+                </Button>
+              </DialogClose>
+            </div>
+          </form>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function Prontos({ itens, busca }: { itens: ProntoParaEntrega[]; busca: string }) {
+  const id = useId()
+  const agora = useAgoraPorMinuto()
+  const mudar = useMudarStatus()
+  const entregar = useEntregar()
+  const lista = useRef<HTMLUListElement>(null)
+  const [aberto, setAberto] = useState<ProntoParaEntrega | null>(null)
+  const [balcao, setBalcao] = useState<{ atendimento: Atendimento; texto: string } | null>(null)
+  // O botão que abriu o Dialog: o foco volta para ele (ou para o próximo "Entregar", se ele sumiu).
+  const gatilho = useRef<number | null>(null)
+
+  function fechar() {
+    setAberto(null)
+    setBalcao(null)
+    const feito = gatilho.current
+    requestAnimationFrame(() => {
+      const mesmo = lista.current?.querySelector<HTMLElement>(`[data-acao="entregar"][data-atendimento="${feito}"]`)
+      if (mesmo) mesmo.focus()
+      else if (feito !== null) focarProximo(lista.current, 'entregar', feito)
+    })
+  }
+
+  /** entregue → concluido. Pela promessa: o toast pode ser tocado depois de trocar de aba. */
+  function desfazer(a: Atendimento, depois?: () => void) {
+    mudar.mutateAsync({ id: a.id, status: 'concluido', statusAtual: 'entregue' }).then(
+      () => {
+        toast(`Entrega desfeita — ${a.nome_cliente} voltou para Prontos`)
+        depois?.()
+      },
+      (erro: unknown) => toast.error(mensagemAmigavel(erro)),
+    )
+  }
+
+  async function confirmar(pronto: ProntoParaEntrega, forma: FormaPagamento) {
+    const entregue = await entregar.mutateAsync({ id: pronto.id, forma })
+    // A entrega avisa o cliente: o engano precisa ter volta na hora (10 s aqui; a API aceita 2 min).
+    toast(`Entregue — ${pronto.nome_cliente} (${pronto.placa}) · ${NOME_DA_FORMA[forma]}`, {
+      duration: 10_000,
+      action: { label: 'Desfazer', onClick: () => desfazer(entregue) },
+    })
+    if (entregue.mensagem_entrega) {
+      setBalcao({ atendimento: entregue, texto: entregue.mensagem_entrega })
+      setAberto(null)
+    } else {
+      fechar()
+    }
+  }
+
+  const dialogo = (
+    <DialogDeEntrega
+      pronto={aberto}
+      balcao={balcao}
+      aoFechar={fechar}
+      aoEntregar={confirmar}
+      aoDesfazer={(a) => desfazer(a, fechar)}
+    />
+  )
+
+  if (itens.length === 0) {
+    return (
+      <>
+        {busca ? (
+          <SemResultado busca={busca} />
+        ) : (
+          <Vazio titulo="Nenhum carro esperando retirada" texto="Os carros aparecem aqui depois de Concluir." />
+        )}
+        {dialogo}
+      </>
+    )
+  }
+  return (
+    <>
+      <ul ref={lista} tabIndex={-1} className="grid gap-3 focus:outline-none md:grid-cols-2" aria-label="Carros prontos">
+        {/* O que espera há mais tempo vem primeiro: o carro esquecido de ontem não fica no fim. */}
+        {[...itens].sort((x, y) => (x.concluido_em ?? '').localeCompare(y.concluido_em ?? '')).map((a) => {
+          const descritor = `${id}-${a.id}`
+          const antigo = a.concluido_em ? prontoDesde(a.concluido_em, agora) : null
+          return (
+            <li key={a.id} className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-xs">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p id={descritor} className="flex flex-wrap items-center gap-2">
+                    <span className="numeros text-2xl font-bold tracking-wide">{a.placa}</span>
+                    <span className="sr-only">, {a.nome_cliente}</span>
+                    {/* Avisa antes de entregar que este não tem o chat: vai precisar mandar a mensagem. */}
+                    {a.origem === 'balcao' && <Badge variant="outline">Balcão</Badge>}
+                  </p>
+                  {antigo ? (
+                    <Badge variant="alerta">
+                      <CalendarClock aria-hidden="true" />
+                      {antigo}
+                    </Badge>
+                  ) : (
+                    a.concluido_em && (
+                      <p className="inline-flex items-center gap-1.5 font-medium text-success">
+                        <CircleCheck aria-hidden="true" className="size-4" />
+                        Pronto {haQuantoTempo(minutosDesde(a.concluido_em, agora))}
+                      </p>
+                    )
+                  )}
+                </div>
+                <p className="text-muted-foreground">
+                  {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
+                </p>
+              </div>
+              <div className="border-t pt-3">
+                <p className="text-sm text-muted-foreground">Valor a cobrar</p>
+                <p className="numeros text-2xl font-bold tracking-tight">{formatarPreco(a.valor_a_cobrar_centavos)}</p>
+              </div>
+              <Button
+                size="lg"
+                className="h-14 text-lg"
+                data-acao="entregar"
+                data-atendimento={a.id}
+                aria-describedby={descritor}
+                aria-haspopup="dialog"
+                aria-expanded={aberto?.id === a.id}
+                onClick={(evento) => {
+                  // Sem DialogTrigger, o botão manteria o foco enquanto o Dialog esconde o resto
+                  // da página (aria-hidden). O foco volta para ele ao fechar (`fechar`).
+                  evento.currentTarget.blur()
+                  gatilho.current = a.id
+                  setBalcao(null)
+                  setAberto(a)
+                }}
+              >
+                <HandCoins aria-hidden="true" className="size-5" />
+                Entregar
+              </Button>
+            </li>
+          )
+        })}
+      </ul>
+      {dialogo}
+    </>
   )
 }
 

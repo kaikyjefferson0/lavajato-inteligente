@@ -9,7 +9,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.banco import abrir_conexao
-from app.modulos.atendimentos import repositorio as atendimentos
 from app.modulos.fila.servico import montar_estado, visao
 from app.modulos.mensagens import servico as mensagens
 
@@ -30,10 +29,7 @@ def estado_inicial(usuario_id: int, papel: str, agora: datetime) -> dict[str, An
     try:
         corpo: dict[str, Any] = {"fila": visao(montar_estado(conexao, agora), usuario_id, papel)}
         if papel == "cliente":
-            ativo = atendimentos.ativo_do_cliente(conexao, usuario_id)
-            corpo["mensagens"] = (
-                mensagens.do_atendimento(conexao, ativo["id"]) if ativo is not None else []
-            )
+            corpo["mensagens"] = mensagens.chat_do_cliente(conexao, usuario_id)
         return corpo
     finally:
         conexao.close()

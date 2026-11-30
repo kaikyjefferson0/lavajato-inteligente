@@ -5,7 +5,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from app.modulos.atendimentos import repositorio as atendimentos
 from app.modulos.autenticacao.dependencias import ConexaoDep, UsuarioLogado, exigir_papel
 from app.modulos.mensagens import servico
 from app.modulos.mensagens.textos import TipoDoBot
@@ -37,11 +36,10 @@ class ListaMensagens(BaseModel):
     itens: list[Mensagem]
 
 
-@router.get("", response_model=ListaMensagens, summary="O chat do meu atendimento ativo")
+@router.get("", response_model=ListaMensagens, summary="O chat do meu atendimento")
 def listar(usuario: ClienteDep, conexao: ConexaoDep) -> Any:
     """As mensagens do bot do próprio atendimento ativo, da mais antiga para a mais nova. As
     retiradas (o operador desfez) vêm com `retirada: true`, sem o texto original nem o PIX.
-    Sem pedido ativo, a lista vem vazia."""
-    ativo = atendimentos.ativo_do_cliente(conexao, usuario.id)
-    itens = servico.do_atendimento(conexao, ativo["id"]) if ativo is not None else []
-    return {"itens": itens}
+    Sem pedido ativo, as do último atendimento se ele foi entregue (o agradecimento continua
+    visível até o cliente agendar de novo); senão, a lista vem vazia."""
+    return {"itens": servico.chat_do_cliente(conexao, usuario.id)}
