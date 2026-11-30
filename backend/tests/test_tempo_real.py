@@ -342,6 +342,51 @@ async def test_cliente_recebe_a_propria_posicao_e_a_mensagem_retirada_no_desfaze
 
 
 @pytest.mark.anyio
+async def test_entrega_chega_ao_dono_na_hora_e_o_desfazer_a_retira(
+    app: Any, pessoas: Callable[[], dict[str, int]]
+) -> None:
+    async with no_ar(app):
+        pessoas()
+        async with (
+            logado(app, "ana@exemplo.com") as ana,
+            logado(app, "operador@exemplo.com") as operador,
+        ):
+            atendimento_id = await agendar_e_chegar(ana, operador, "ABC1D23")
+            await operador.post(f"{API}/fila/proximo", json={})
+            caminho = f"{API}/atendimentos/{atendimento_id}/status"
+            await operador.patch(caminho, json={"status": "concluido"})
+
+            async with ouvindo(ana) as leitor:
+                await leitor.ate("estado")
+                resposta = await operador.patch(
+                    caminho, json={"status": "entregue", "forma_pagamento": "pix"}
+                )
+                assert resposta.status_code == 200, resposta.text
+
+                mensagem = await leitor.ate("mensagem")
+                assert mensagem.dados["tipo"] == "entrega"
+                assert mensagem.dados["texto"].startswith("Olá, Ana Souza! 🚗✨")
+
+                await operador.patch(caminho, json={"status": "concluido"})
+                retirada = await leitor.ate("mensagem_retirada")
+                assert (retirada.dados["id"], retirada.dados["retirada"]) == (
+                    mensagem.dados["id"],
+                    True,
+                )
+
+            # Reconectando depois da entrega, o chat do atendimento entregue continua no estado.
+            await operador.patch(caminho, json={"status": "entregue", "forma_pagamento": "debito"})
+            async with ouvindo(ana) as leitor:
+                estado = await leitor.ate("estado")
+            assert [m["tipo"] for m in estado.dados["mensagens"]] == [
+                "iniciou",
+                "concluiu",
+                "entrega",
+                "entrega",
+            ]
+
+
+@pytest.mark.anyio
 async def test_reconectar_traz_o_historico_do_chat_no_estado(
     app: Any, pessoas: Callable[[], dict[str, int]]
 ) -> None:

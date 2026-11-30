@@ -188,7 +188,7 @@ lavajato-inteligente/
 │   │   │                        TelaDeAcesso (login e troca de senha) e PaginaEmConstrucao
 │   │   └── paginas/
 │   └── vite.config.ts           proxy de /api para o backend + Vitest
-├── config/                      mensagens-bot.json (PR "tempo real e chatbot"); mensagem-entrega.txt (PR 9)
+├── config/                      mensagens-bot.json: iniciou, concluiu e entrega (seção 13)
 ├── docs/                        ARQUITETURA.md (este), PLANO-REFERENCIA.md
 ├── Dockerfile                   multi-stage: front → api-dev → produção
 ├── docker-compose.yml           desenvolvimento
@@ -344,13 +344,31 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
 | `em_lavagem` | `aguardando` | operador, admin | Desfazer o "Iniciar lavagem": `PATCH .../status` (até 2 min; volta na mesma posição) |
 | `em_lavagem` | `cancelado` | operador, admin | "Cancelar lavagem" (D7, AlertDialog na tela): `PATCH .../status` |
 | `concluido` | `em_lavagem` | operador, admin | Desfazer o "Concluir": `PATCH .../status` (antes da entrega, até 2 min) |
-| `concluido` | `entregue` | operador, admin | `PATCH .../status` com `forma_pagamento` (`pix`, `dinheiro`, `debito`, `credito`) |
+| `concluido` | `entregue` | operador, admin | "Entregar": `PATCH .../status` com `forma_pagamento` obrigatória (`pix`, `dinheiro`, `debito`, `credito`); grava `entregue_em` |
+| `entregue` | `concluido` | operador, admin | Desfazer a entrega: `PATCH .../status` (até 2 min; limpa `entregue_em` e `forma_pagamento`) |
 
 A tabela de transições é **um dicionário puro** em `modulos/atendimentos/transicoes.py`; rotas e testes leem dela.
-Ela tem nove transições: as cinco do PR 4 (cancelar, check-in, não compareceu manual, cancelar quem está na fila e
-desfazer o check-in) e as quatro da lavagem do PR "fila com prioridade" (concluir, cancelar em lavagem, desfazer o
-iniciar e desfazer o concluir). `aguardando → em_lavagem` **não** está nela: só acontece por `POST /fila/proximo` (D9), e o `PATCH .../status`
-para `em_lavagem` a partir de `aguardando` dá **409** `transicao_invalida` ("use Iniciar lavagem"). A entrega entra no PR 9.
+Ela tem onze transições: as cinco do PR 4 (cancelar, check-in, não compareceu manual, cancelar quem está na fila e
+desfazer o check-in), as quatro da lavagem do PR "fila com prioridade" (concluir, cancelar em lavagem, desfazer o
+iniciar e desfazer o concluir) e as duas da entrega (entregar e desfazer a entrega). `aguardando → em_lavagem` **não**
+está nela: só acontece por `POST /fila/proximo` (D9), e o `PATCH .../status` para `em_lavagem` a partir de `aguardando`
+dá **409** `transicao_invalida` ("use Iniciar lavagem").
+
+**Entregar** (`concluido → entregue`, só operador e admin): o corpo leva `forma_pagamento`; sem ela, **422**
+`pagamento_obrigatorio` (com `detalhes` no campo `body.forma_pagamento`) e nada muda; valor fora dos quatro, **422**
+`dados_invalidos`. Grava `entregue_em = agora` e a forma (o CHECK da v3 exige as duas em `entregue`), o evento com
+`detalhe = {"forma_pagamento"}` e, na mesma transação, a mensagem de agradecimento (seção 13). Entregar quem não está
+`concluido` → **409** `transicao_invalida` ("Só dá para entregar um carro que está pronto"); a ordem das recusas é
+403 (cliente) → 409 → 422. A resposta é o atendimento (`AtendimentoMudado`), com `mensagem_entrega` preenchida **só**
+no balcão: o texto pronto para o operador copiar (D10).
+
+**Desfazer a entrega** (`entregue → concluido`, só operador e admin): mesmo padrão dos outros desfazer, só até
+**2 minutos** depois da entrega (`PRAZO_DESFAZER_ENTREGA`; exatamente 2 min ainda vale). Limpa `entregue_em` e
+`forma_pagamento` (o `concluido_em` fica), grava o evento com `detalhe = {"motivo": "entrega desfeita",
+"forma_pagamento": <a que foi desfeita>}` e retira o agradecimento do chat. Também recusa se a conta ou a placa já têm
+outro pedido ativo (o cliente agendou de novo nesses 2 minutos): voltar a `concluido` daria dois pedidos ativos (P2).
+Fora disso → **409** `desfazer_indisponivel`, com o motivo na mensagem. A conferência roda de novo dentro da trava
+(`BEGIN IMMEDIATE`). Na tela, o aviso "Entregue — <nome> (<placa>) · <forma>" traz **Desfazer** por 10 s.
 
 **Desfazer o "Concluir"** (`concluido → em_lavagem`, só operador e admin): no PR do tempo real, "Concluir" vai avisar o
 cliente (chat e WhatsApp), então o engano precisa ser corrigível na hora. Mesmo padrão do desfazer o check-in: só se o
@@ -387,8 +405,10 @@ Recusa de `PATCH .../status`:
   dá para marcar antes de acabar a tolerância, mas não antes de o cliente estar atrasado. Motivo (auditoria de UX do
   PR 4): às 11h dava para marcar o cliente das 16h, sem volta. A tela só mostra o botão a partir do horário;
 - **409** `desfazer_indisponivel` ao desfazer um check-in fora das condições acima (balcão, lavagem iniciada ou
-  mais de 2 minutos), um "Iniciar lavagem" ou um "Concluir" (já entregue ou mais de 2 minutos). Para o cliente, `→ agendado`,
-  `→ em_lavagem` e `→ concluido` são ações de outro papel: **403**.
+  mais de 2 minutos), um "Iniciar lavagem", um "Concluir" (já entregue ou mais de 2 minutos) ou uma entrega (mais de
+  2 minutos ou outro pedido ativo da conta ou da placa). Para o cliente, `→ agendado`, `→ em_lavagem`, `→ concluido` e
+  `→ entregue` são ações de outro papel: **403**;
+- **422** `pagamento_obrigatorio` ao entregar sem `forma_pagamento`.
 
 ### 6.3 Cada mudança de status, numa transação
 
@@ -398,8 +418,9 @@ Recusa de `PATCH .../status`:
    Sem ele, um operador com a tela velha receberia `transicao_invalida`, que não explica o que aconteceu.
 2. `INSERT INTO atendimento_eventos (atendimento_id, tipo, status_de, status_para, em, usuario_id, detalhe)`.
 3. No check-in: grava `chegada_em` e a cópia `cliente_novo` (seção 7).
-4. Grava a mensagem do bot ("iniciou" no `POST /fila/proximo`, "concluiu" no `em_lavagem → concluido`) ou marca
-   como retirada a que o desfazer anula (seção 13); no PR 8, cria também as `notificacoes` pendentes.
+4. Grava a mensagem do bot ("iniciou" no `POST /fila/proximo`, "concluiu" no `em_lavagem → concluido`, "entrega" no
+   `concluido → entregue`) ou marca como retirada a que o desfazer anula (seção 13); no PR 8, cria também as
+   `notificacoes` pendentes.
 5. **Depois do commit**: publica no hub SSE (seção 11) e, no PR 8, agenda os envios de WhatsApp em `BackgroundTasks`.
 
 ### 6.4 Não compareceu
@@ -791,7 +812,7 @@ CREATE TABLE mensagens_bot (
   atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
   usuario_id INTEGER REFERENCES usuarios(id),  -- NULL no balcão
   tipo TEXT NOT NULL CHECK (tipo IN ('agendado','check_in','iniciou','concluiu','entrega')),
-                                               -- o app grava só iniciou, concluiu e (PR 9) entrega
+                                               -- o app grava só iniciou, concluiu e entrega
   texto TEXT NOT NULL,                         -- já montado
   criado_em TEXT NOT NULL
 );
@@ -913,10 +934,10 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | POST | `/atendimentos` | — | 🔸 agendamento → `agendado` | 🔸 balcão → `aguardando` | 🔸 balcão | Cliente: `{servico_id, data, horario, placa, modelo, avisar_whatsapp}`. Equipe: `{nome, placa, modelo, servico_id, celular?, consentimento_whatsapp?}`. Corpo do outro papel → 403. 409 `pedido_ativo`, `placa_ativa`, `horario_lotado`; 422 `fora_da_janela`, `fora_do_funcionamento` |
 | GET | `/atendimentos/{id}` | — | 🔸 só o próprio | ✅ | ✅ | Outro cliente → 404. Roda a varredura |
 | PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ❌ | ❌ | `{data, horario}`; mesmas validações do agendamento; fora de `agendado` → 409 `transicao_invalida` |
-| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?}` (`forma_pagamento` no PR 9); 403/409 conforme 6.2; `aguardando → em_lavagem` dá 409 (use `/fila/proximo`); `em_lavagem → aguardando` e `concluido → em_lavagem` são os desfazer do Iniciar e do Concluir |
-| GET | `/fila` | — | 🔸 `{visao: "cliente", meu: {atendimento_id, status, posicao, previsto, minutos_restantes, atrasado} \| null, previsao_ativa}`: só o próprio pedido ativo (`posicao` só em `aguardando`; previsão só em `aguardando` e `em_lavagem`), nada de outro cliente | ✅ `{visao: "equipe", ordem: [{posicao, motivo, atendimento, previsto, atrasado}], em_lavagem: [atendimento + previsto, atrasado], concluidos (de hoje), vagas, prioridade_n, previsao_ativa}` | ✅ | Ordem de `calcular_ordem_da_fila` (seção 7) e previsão de `calcular_previsao` (seção 8); com a previsão desligada, os campos da previsão vêm nulos. Confere o desligamento automático |
+| PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?, forma_pagamento?}`; 403/409/422 conforme 6.2; `aguardando → em_lavagem` dá 409 (use `/fila/proximo`); `em_lavagem → aguardando`, `concluido → em_lavagem` e `entregue → concluido` são os desfazer do Iniciar, do Concluir e da entrega; `→ entregue` exige `forma_pagamento` (422 `pagamento_obrigatorio`). A resposta tem também `entregue_em`, `forma_pagamento` e, só na entrega do balcão, `mensagem_entrega` (o texto para copiar) |
+| GET | `/fila` | — | 🔸 `{visao: "cliente", meu: {atendimento_id, status, posicao, previsto, minutos_restantes, atrasado} \| null, previsao_ativa}`: só o próprio pedido ativo (`posicao` só em `aguardando`; previsão só em `aguardando` e `em_lavagem`), nada de outro cliente | ✅ `{visao: "equipe", ordem: [{posicao, motivo, atendimento, previsto, atrasado}], em_lavagem: [atendimento + previsto, atrasado], concluidos: [atendimento + valor_a_cobrar_centavos] (todo concluído ainda não entregue, de qualquer dia, o mais recente primeiro), vagas, prioridade_n, previsao_ativa}` | ✅ | Ordem de `calcular_ordem_da_fila` (seção 7) e previsão de `calcular_previsao` (seção 8); com a previsão desligada, os campos da previsão vêm nulos. Confere o desligamento automático |
 | POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | "Iniciar lavagem": `{atendimento_id_esperado?}`; inicia o 1º da ordem (`BEGIN IMMEDIATE`) e devolve o atendimento; 409 `fila_vazia` / `vagas_cheias` / `status_mudou` (o 1º não é o esperado) |
-| GET | `/mensagens` | — | 🔸 chat do próprio atendimento ativo | ❌ | ❌ | `{itens: [{id, atendimento_id, tipo, texto, criado_em, pix: {chave, tipo, nome} \| null, com_pix, retirada}]}`, da mais antiga para a mais nova; as retiradas vêm com `retirada: true`, `texto: null` e `pix: null` (sem o texto original nem a chave; `com_pix` diz se ela levou PIX); sem pedido ativo, lista vazia. A leitura da equipe (`?atendimento_id=`, "Copiar mensagem") entra no PR 9 |
+| GET | `/mensagens` | — | 🔸 chat do próprio atendimento ativo; sem ele, o do último atendimento se foi entregue | ❌ | ❌ | `{itens: [{id, atendimento_id, tipo, texto, criado_em, pix: {chave, tipo, nome} \| null, com_pix, retirada}]}`, da mais antiga para a mais nova; as retiradas vêm com `retirada: true`, `texto: null` e `pix: null` (sem o texto original nem a chave; `com_pix` diz se ela levou PIX); sem pedido ativo, as do atendimento mais recente da conta **se ele foi entregue** (o agradecimento fica visível até o cliente agendar de novo); senão, lista vazia. A equipe não lê o chat: o "Copiar mensagem" do balcão vem na resposta da entrega (`mensagem_entrega`) |
 | GET | `/eventos` | — | 🔸 visão do cliente | ✅ visão da operação | ✅ | SSE (seção 11): `estado`, `fila`, `mensagem`, `mensagem_retirada` e `ping` |
 | GET | `/eventos-atendimento` | — | ❌ | ❌ | ✅ | Histórico: `?dia=&operador_id=&placa=`, inclui envios de WhatsApp |
 | GET | `/notificacoes` | — | ❌ | ❌ | ✅ | `?status=&canal=&dia=` |
@@ -998,6 +1019,18 @@ nunca vem do corpo.
 | — | `GET /configuracoes` (admin) traz `modelo_iniciou` | A prévia do PIX mostra a mensagem de início inteira e avisa quando o texto não tem `{pix}` |
 | Ping `: ping` (comentário) | `event: ping` com `data: {}` | O navegador não repassa comentários ao app; com o evento, o front percebe a conexão que morreu calada (45 s sem nada → reconecta) |
 
+**O que mudou no PR "entrega e agradecimento", e por quê:**
+
+| Antes | Agora | Motivo |
+|---|---|---|
+| `concluido → entregue` planejado | Na tabela, com `forma_pagamento` obrigatória (422 `pagamento_obrigatorio`) | A entrega fecha o atendimento e registra como foi pago |
+| — | `entregue → concluido` (desfazer a entrega, 2 min) | Mesmo padrão dos outros desfazer: a entrega avisa o cliente, então o engano precisa ter volta |
+| `GET /fila`: `concluidos` só de hoje | Todo `concluido` ainda não entregue, de qualquer dia, com `valor_a_cobrar_centavos` | O carro pronto ontem e não retirado sumia da tela (seção 19); o operador precisa do valor para cobrar (D16: só na entrega) |
+| `config/mensagem-entrega.txt` separado | Chave `entrega` em `config/mensagens-bot.json`, com variáveis por chave | Um arquivo só, validado na subida; `{valor}`, `{pix}` e `{previsao}` na entrega impedem a API de subir |
+| `GET /mensagens`: vazio sem pedido ativo | Também o chat do último atendimento entregue | O cliente vê o agradecimento até agendar de novo |
+| Leitura da equipe em `GET /mensagens?atendimento_id=` (planejada) | `mensagem_entrega` na resposta da entrega do balcão | O operador só precisa do texto naquele momento; o chat continua só do cliente |
+| `Atendimento` sem os dados da entrega | `entregue_em` e `forma_pagamento` em toda resposta de atendimento | A tela do cliente mostra quando foi entregue |
+
 ### 10.3 Relatórios (admin)
 
 Considera `status = 'entregue'` com `entregue_em` no intervalo `[de 00:00, ate+1 00:00)` de Recife,
@@ -1029,7 +1062,7 @@ Código: `modulos/tempo_real/` (`hub.py`, `estado.py`, `rotas.py`).
   conexões do outro processo.
 - Publicação **depois do commit** de toda escrita que muda a fila ou a visão do cliente: agendar, remarcar,
   cancelar, check-in e desfazer, não compareceu (manual e a varredura automática, quando marca alguém), iniciar e
-  desfazer, concluir e desfazer, balcão, `PATCH /configuracoes` com vagas, previsão ou tempos e
+  desfazer, concluir e desfazer, entregar e desfazer, balcão, `PATCH /configuracoes` com vagas, previsão ou tempos e
   `PATCH /servicos/{id}`.
 - Cada aviso de fila recalcula o estado **uma vez** (`montar_estado`, numa thread) e cada conexão recebe a
   sua visão (`visao`): o cliente só o próprio atendimento, com posição e previsão, **nunca** dados de outro
@@ -1084,22 +1117,25 @@ DDI 55 quando não informado) e recusa o que não for válido (422).
 
 ## 13. Mensagens do bot e de entrega
 
-| Arquivo | Conteúdo | Variáveis permitidas |
-|---|---|---|
-| `config/mensagens-bot.json` | **Somente** `{"iniciou": "...", "concluiu": "..."}` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix}` |
-| `config/mensagem-entrega.txt` (PR 9) | Texto livre | **Somente** `{nome} {modelo} {placa} {tipo_lavagem} {data_entrada} {data_saida}` |
+Um arquivo só, `config/mensagens-bot.json`, com **somente** três chaves e as variáveis permitidas **por chave**
+(`VARIAVEIS_POR_TIPO` em `mensagens/textos.py`):
 
-**Tipos de mensagem do bot**: `iniciou` (nasce no `POST /fila/proximo`), `concluiu` (nasce no
-`em_lavagem → concluido`) e, no PR da entrega, `entrega`. **Agendamento e check-in não geram mensagem.** A coluna
-`mensagens_bot.tipo` ainda aceita `agendado` e `check_in` (a v5 já foi aplicada e não muda), mas o app não grava
-esses tipos.
+| Chave | Quando nasce | Variáveis permitidas |
+|---|---|---|
+| `iniciou` | `POST /fila/proximo` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix}` |
+| `concluiu` | `em_lavagem → concluido` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix}` |
+| `entrega` | `concluido → entregue` | **Somente** `{nome} {modelo} {placa} {tipo_lavagem} {data_entrada} {data_saida}` |
+
+**Agendamento e check-in não geram mensagem.** A coluna `mensagens_bot.tipo` ainda aceita `agendado` e `check_in`
+(a v5 já foi aplicada e não muda), mas o app não grava esses tipos.
 
 Textos de exemplo (o dono vai trocar):
 
 ```json
 {
   "iniciou": "Olá, {nome}! A lavagem do seu {modelo} ({placa}) foi iniciada e está em andamento. {previsao}\n{pix}",
-  "concluiu": "Lavagem concluída! Seu {modelo} ({placa}) está pronto. Pode vir buscar o veículo."
+  "concluiu": "Lavagem concluída! Seu {modelo} ({placa}) está pronto. Pode vir buscar o veículo.",
+  "entrega": "Olá, {nome}! 🚗✨\nSeu {modelo} ({placa}) está pronto e já foi entregue.\n\nLavagem realizada: {tipo_lavagem}\nChegada: {data_entrada}\nEntrega: {data_saida}\n\nObrigado pela preferência e volte sempre!"
 }
 ```
 
@@ -1114,9 +1150,13 @@ Textos de exemplo (o dono vai trocar):
   linha que só tinha variáveis vazias some (sem linha em branco sobrando). Linhas em branco do próprio texto ficam.
 - Substituição por **regex** (`\{palavra\}`), só nas variáveis permitidas. Nada de `str.format`: um `{` solto ou
   um `{palavra` sem fechar ficam como estão.
+- `{data_entrada}` = `chegada_em` (o check-in; no balcão, o cadastro, que é a chegada) e `{data_saida}` =
+  `entregue_em`, no formato `DD/MM/AAAA - HH:MM` no fuso de Recife (`formatar_data_hora`).
 - **Validação na subida** (`lifespan`, `mensagens/textos.py`): arquivo lido em UTF-8; JSON inválido, chave
-  faltando, chave a mais, texto vazio ou variável desconhecida → `ErroMensagensBot` com o arquivo e o que corrigir,
-  e a API **não sobe**. Caminho: `MENSAGENS_BOT` (vazio = `../config/mensagens-bot.json`; no Docker,
+  faltando, chave a mais, texto vazio, variável desconhecida ou **variável de outra chave** (ex.: `{valor}`, `{pix}`
+  ou `{previsao}` na `entrega`: "'entrega' não pode usar {valor} (a mensagem de entrega não fala de valor, PIX nem
+  previsão); permitidas em 'entrega': ..."; `{data_saida}` no `concluiu`) → `ErroMensagensBot` com o arquivo e o que
+  corrigir, e a API **não sobe**. Caminho: `MENSAGENS_BOT` (vazio = `../config/mensagens-bot.json`; no Docker,
   `/app/config/mensagens-bot.json`, copiado pelo Dockerfile e montado no docker-compose).
 - **Na mesma transação** da mudança de status (seção 6.3); publicada no SSE depois do commit, só para o dono.
   Cliente de balcão: grava (`usuario_id` NULL) e não mostra (D10).
@@ -1125,33 +1165,28 @@ Textos de exemplo (o dono vai trocar):
   mesmo que o admin troque a chave depois. O cliente só vê a chave **dentro da mensagem**; o `GET /configuracoes`
   completo continua sendo do admin.
 - **Desfazer**: desfazer o Iniciar retira a última "iniciou" visível do atendimento; desfazer o Concluir, a última
-  "concluiu". Retirar é marcar `retirada_em` (não apaga do banco) e publicar `mensagem_retirada`: some do chat na
+  "concluiu"; desfazer a entrega, a última "entrega". Retirar é marcar `retirada_em` (não apaga do banco) e publicar `mensagem_retirada`: some do chat na
   hora. Iniciar de novo gera uma mensagem nova.
 - Chave PIX (`configuracoes/pix.py`): `celular` (celular brasileiro, guardado em E.164), `email`, `cpf_cnpj`
   (CPF ou CNPJ com os dígitos verificadores conferidos, guardado só com os dígitos) e `aleatoria` (UUID). Inválida
   → 422 no campo certo. Cada mudança grava uma linha em `configuracoes_historico`.
 - A entrega **nunca** mostra permanência, número do atendimento, CNPJ, valores nem forma de pagamento:
-  o dicionário passado ao montador **só tem as 6 chaves**. Um teste garante isso (PR 9).
+  o dicionário passado ao montador (`valores_da_entrega`) **só tem as 6 chaves**, o montador só troca as variáveis da
+  entrega e a mensagem não guarda PIX. Testes em `tests/test_entrega.py` conferem as 6 chaves e o texto montado com
+  cada forma de pagamento.
+- **Depois da entrega**, o cliente continua vendo o chat do atendimento entregue (`GET /mensagens` e o `estado` do
+  SSE) até agendar de novo. **Balcão**: a mensagem é gravada (`usuario_id` NULL), não vai para chat nenhum e volta na
+  resposta da entrega (`mensagem_entrega`), para o operador copiar.
 - O texto entra no front com `textContent` e `white-space: pre-line` (sem HTML).
 - Testes (`tests/test_chatbot.py`, com uma cópia fixa dos textos em `conftest.py`): arquivo errado na subida
   (chave faltando, a mais, variável desconhecida, texto vazio, JSON inválido, arquivo ausente), `{` solto aceito,
   o arquivo do repositório válido, UTF-8, montagem sem sobras, `{valor}`, cada tipo de chave PIX (válida e
   inválida), 422 no campo certo, histórico, PIX só no GET do admin, mensagem só no iniciar e no concluir,
   `{previsao}` ligada e desligada, `{pix}` com e sem chave, troca da chave depois do envio, balcão, desfazer e o
-  chat recortado por cliente.
-
-Modelo inicial de `config/mensagem-entrega.txt`:
-
-```
-Olá, {nome}! 🚗✨
-Seu {modelo} ({placa}) está pronto e já foi entregue.
-
-Lavagem realizada: {tipo_lavagem}
-Chegada: {data_entrada}
-Entrega: {data_saida}
-
-Obrigado pela preferência e volte sempre!
-```
+  chat recortado por cliente. `tests/test_entrega.py`: entregar com cada forma, 422 sem forma, 409 fora de ordem e
+  repetido, 403 do cliente, desfazer dentro e fora do prazo (e depois de o cliente agendar de novo), prontos de dias
+  anteriores com o valor, agradecimento com as datas de Recife (inclusive a virada do dia UTC), texto sem valor nem
+  pagamento, as 6 variáveis, variável proibida impedindo a subida, chat depois da entrega e o texto do balcão.
 
 ---
 
@@ -1166,8 +1201,9 @@ link "Pular para o conteúdo", `<main id="conteudo">`).
 | `/trocar-senha` | qualquer papel logado | **Salvar a senha** | Obrigatória (senha provisória do operador novo ou redefinida pelo admin): "Crie sua nova senha", diz por quê conforme o papel (operador: "a senha que você recebeu do lava-jato é provisória"; cliente: "sua senha foi redefinida pelo lava-jato") e para onde vai depois, mostra a conta (e-mail), **só Senha nova (checklist ao vivo) e Confirme a senha nova** (não pede a provisória de novo); as mensagens falam em "provisória", não em "atual"; saída: **Sair e entrar com outra conta**; o resto do app redireciona para cá e o menu do usuário fica escondido (a saída é a do formulário). Voluntária ("Trocar senha" no menu do usuário): "Trocar senha", campos Senha atual, Senha nova e Confirme, com Cancelar. Cada botão de mostrar diz qual campo revela. Mesmas regras de UX do login. Depois de trocar, aviso "Senha alterada" e a tela do papel |
 | `/cliente` sem pedido | cliente | **Confirmar agendamento** | "Agendar lavagem": (1) tipo de lavagem em cartões grandes (nome, preço, tempo); (2) dia em botões dos próximos 7 dias abertos ("Hoje", "Amanhã", "sex 28/11"; o primeiro já vem escolhido; "Hoje" some quando não sobra horário); (3) horários com as vagas livres, os lotados desabilitados com "Lotado" (o cartão escolhido ganha um ícone de check, não só cor); (4) placa (máscara por posição, `inputmode=text`, `autocapitalize=characters`, `autocomplete=off`) e modelo, pré-preenchidos com os do último atendimento; (5) "Me avise no WhatsApp quando meu carro ficar pronto" (5.1); (6) resumo da escolha ("Lavagem completa · hoje, 27/11 às 13:00 · R$ 50,00") logo acima de "Confirmar agendamento". Depois de agendar: aviso "Lavagem agendada para…" e foco no título. Tipo, dia e horário são rádios nativos em cartões (Tab entra no grupo, setas escolhem, lotado fica fora). Erro de horário (409/422) explica em linguagem simples, atualiza a grade e limpa o horário escolhido |
 | `/cliente` com pedido | cliente | acompanhar | Cartão com o status em linguagem simples (Agendado / Na fila), dia e hora por extenso, lavagem e preço, carro e placa. Em `agendado`: horário e tolerância ("Chegue às 16:00 (tolerância até 16:15)", ver 6.4), **Remarcar** (reaproveita dia e horário, foco no título "Escolha a nova data", o horário atual aparece como "Seu horário" e desabilitado) e **Cancelar agendamento** (AlertDialog: "Voltar" vem primeiro e com o foco, a confirmação é vermelha suave). Com pedido ativo, as **etapas** Agendado → Na fila → Lavando → Pronto (`ol` com `aria-current="step"` na atual; as anteriores com ícone de check e "(feito)" para o leitor de tela). Na fila: "Posição na fila: 3º" (`GET /fila`, só a própria posição; texto sem gênero, pedido do dono do produto; o 1º lê também "Você é o próximo a lavar"), sem Remarcar nem Cancelar. Lavando: "Seu carro está sendo lavado" e a hora do início. Pronto: "Seu carro está pronto para retirada" e a hora, com a última etapa também marcada com check. A frase fica numa região `aria-live`. **Tempo previsto** (seção 8, só com a previsão ligada), logo abaixo da frase de status e em destaque: na fila, "Pronto por volta de 14:35" e "(cerca de 25 min)" embaixo; lavando, o mesmo "Pronto por volta de 14:20"; atrasado, "Está levando um pouco mais que o previsto" (nunca um horário no passado). Com a previsão desligada, nada aparece. Tempo real (seção 11): o pedido, a posição e a previsão chegam pelo SSE, com o indicador **Ao vivo** / **Reconectando…** ao lado do título; desconectado, a tela busca de novo a cada 30 s (plano B). Com 45 s sem nenhum evento (o `ping` vem a cada 20 s) ou com o `offline` do navegador, o indicador vai para Reconectando… e a conexão é reaberta; voltar para a aba reconecta sem piscar o indicador. **Mensagens** (seção 13), embaixo do cartão: a conversa do bot do pedido ativo (`MensagensDoBot.tsx`), cada balão com "Lava-jato", a hora e o texto como texto (`white-space: pre-line`); a lista é uma região `log` (`aria-live=polite`) que existe desde o início, então só as novas são lidas, sem mover o foco; sem mensagens: "As mensagens do lava-jato aparecem aqui."; a retirada (o operador desfez) fica no lugar, como "Esta mensagem foi cancelada pelo lava-jato." (com ícone), e, se era a de início com PIX, também "Se você já fez o PIX, avise no balcão."; o painel e o link do pagamento somem. Só aparecem as do próprio pedido (filtro por `atendimento_id`, além do filtro da API). Na mensagem `iniciou` com PIX, o pagamento sai do meio da frase: **Valor** em destaque, **Para** (quem recebe), **Chave** formatada e o botão principal **Copiar chave PIX** (copia a chave normalizada, sem pontuação; o botão vira "Chave copiada" por 2 s e aparece o toast "Chave PIX copiada"; se o navegador não deixar, ou se a cópia não responder em 2 s, mostra a chave num campo só leitura já selecionado, com a explicação). A lista de mensagens fica dentro de uma região `log` (a lista continua `<ol>`, com a semântica de lista). Lavando ou pronto, o cartão de status mostra "Pagamento por PIX: R$ 30,00. **Ver a chave PIX**", um link que leva o foco ao painel. Na mensagem `concluiu` que chega com a tela aberta: vibração curta (200 ms, se o aparelho tiver) e, com a aba em segundo plano, o título vira "✓ Carro pronto — lavajato inteligente" até a pessoa voltar; abrir a tela com o carro já pronto não vibra. Sem som e sem notificação push |
+| `/cliente` depois da entrega | cliente | **Agendar nova lavagem** | Quando o atendimento mais recente foi entregue e não há outro: o cartão **Lavagem entregue** (ícone de festa, "Onix · ABC1D23 · entregue hoje às 09:45.", numa região `aria-live`), a mensagem de agradecimento num bloco de citação (`white-space: pre-line`) e o botão grande **Agendar nova lavagem**, que abre a tela de agendamento com placa e modelo pré-preenchidos e leva o foco ao título. Embaixo, o chat do atendimento entregue com a mensagem de entrega. Chega na hora pelo SSE (a `fila` muda o `meu` para nulo e a tela busca os atendimentos de novo; a `mensagem` traz o agradecimento). Se o operador desfizer, volta o "pronto para retirada" e o agradecimento vira "Esta mensagem foi cancelada pelo lava-jato." |
 | `/perfil` | cliente | **Salvar** | "Meu perfil" (item do menu do usuário): nome, celular (máscara do cadastro) e "Quero receber avisos da minha lavagem pelo WhatsApp", com `PATCH /usuarios/eu` e o aviso "Perfil salvo". O e-mail aparece, sem edição |
-| `/operador` | operador, admin | **Iniciar lavagem** | No topo, sempre visível, o cartão **Próximo da fila** (região própria): nome, placa, modelo, serviço, selo Novo/Retorno (texto + ícone, não só cor) e Balcão, o motivo em linguagem simples ("Prioridade: primeira visita", "Vez dos clientes que já vieram", "Ordem de chegada") e o botão grande **Iniciar lavagem** (`POST /fila/proximo`: a API escolhe o carro pela ordem; o aviso diz quem começou e traz **Desfazer** por 10 s; se a fila esvaziar, o foco vai para o cartão). Sem ninguém: "Ninguém esperando". Vagas cheias: botão com `aria-disabled` (continua focável, com o visual esmaecido) e "Todas as vagas estão ocupadas (2 de 2)" na descrição. Abaixo, **Buscar placa** (`type=search`, com o botão **Limpar busca** de 44 px, que devolve o foco ao campo): filtra todas as abas enquanto digita (parte da placa basta; maiúsculas, hífen e espaço não importam), **vai sozinha para a primeira aba que tem o carro** quando a aberta não tem, os contadores passam a contar "com essa placa" e uma região `aria-live` diz em quais abas o carro está, com um link para cada uma. Abas com contadores **Agenda do dia (n) · Fila (n) · Em lavagem (n de vagas) · Prontos (n)**; o da Agenda conta **só quem ainda falta chegar** (status `agendado`, nome acessível "n para chegar"). **Aba inicial:** a tela abre na **Fila** quando ninguém agendado falta chegar hoje e na **Agenda do dia** quando falta alguém; a escolha é feita uma vez, quando a agenda carrega, e não muda sozinha depois (o último "Chegou" não tira o operador da aba). **Agenda do dia** (por horário, só quem falta chegar: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou" e, sem nenhum, para o resumo "Já passaram"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s). Quem já chegou, faltou ou cancelou vai para a seção recolhida **Já passaram (n)** no fim da lista (`details`/`summary` nativos, resumo de 44 px, só nome, horário, carro e selo, sem ações); com a busca ativa ela abre sozinha, porque o carro procurado pode estar só ali. Sem ninguém para chegar, a lista dá lugar a "Ninguém para chegar", **Fila** (a ordem calculada, com posição, selo e motivo de cada um, a hora da chegada e, com o tempo previsto ligado, "Termina ~14:35" com o relógio; o cartão Próximo da fila mostra o mesmo), **Em lavagem** (cartões com a placa em destaque, modelo, serviço, nome e "Lavando há 12 min", que atualiza a cada minuto; com o tempo previsto ligado, "Termina ~14:20" com o relógio ou o selo **Passou do tempo** com ícone, e o "Lavando há" fica âmbar; com algum atrasado, o contador da aba mostra "1 passou do tempo" com ícone; botão grande **Concluir**, com o aviso "Pronto — <nome>" e **Desfazer** por 10 s; ação secundária **Cancelar lavagem** com AlertDialog, "Voltar" com o foco) e **Prontos** (os concluídos do dia, "Pronto às HH:MM · Entrega disponível em breve"; a entrega entra no PR 9). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Tempo real (seção 11): a fila chega pelo SSE direto no cache e a agenda é buscada de novo a cada aviso, com o indicador **Ao vivo** / **Reconectando…** ao lado do título; desconectado, as duas voltam a buscar a cada 30 s com a aba visível (plano B), e sempre depois de cada ação. **Iniciar lavagem** manda o carro que está no cartão (`atendimento_id_esperado`): se a fila mudou no instante do toque, a API recusa e o aviso diz "A fila mudou. Confira o próximo antes de iniciar.", com a tela já mostrando o novo próximo. Quando o "Próximo da fila" muda (evento, ação de outro operador ou a própria), o cartão ganha um realce de um instante (some sozinho; sem animação com movimento reduzido) e uma região `aria-live` anuncia "Próximo da fila agora: <nome>, <placa>." (abrir a tela não anuncia). Uma ação que chega depois da de outro operador (409 `status_mudou`) busca a lista de novo antes do aviso "Outra pessoa já mexeu neste atendimento. A tela já mostra como ficou.". O operador não vê o preço (D16: `preco_centavos` vem `null` para ele) |
+| `/operador` | operador, admin | **Iniciar lavagem** | No topo, sempre visível, o cartão **Próximo da fila** (região própria): nome, placa, modelo, serviço, selo Novo/Retorno (texto + ícone, não só cor) e Balcão, o motivo em linguagem simples ("Prioridade: primeira visita", "Vez dos clientes que já vieram", "Ordem de chegada") e o botão grande **Iniciar lavagem** (`POST /fila/proximo`: a API escolhe o carro pela ordem; o aviso diz quem começou e traz **Desfazer** por 10 s; se a fila esvaziar, o foco vai para o cartão). Sem ninguém: "Ninguém esperando". Vagas cheias: botão com `aria-disabled` (continua focável, com o visual esmaecido) e "Todas as vagas estão ocupadas (2 de 2)" na descrição. Abaixo, **Buscar placa** (`type=search`, com o botão **Limpar busca** de 44 px, que devolve o foco ao campo): filtra todas as abas enquanto digita (parte da placa basta; maiúsculas, hífen e espaço não importam), **vai sozinha para a primeira aba que tem o carro** quando a aberta não tem, os contadores passam a contar "com essa placa" e uma região `aria-live` diz em quais abas o carro está, com um link para cada uma. Abas com contadores **Agenda do dia (n) · Fila (n) · Em lavagem (n de vagas) · Prontos (n)**; o da Agenda conta **só quem ainda falta chegar** (status `agendado`, nome acessível "n para chegar"). **Aba inicial:** a tela abre na **Fila** quando ninguém agendado falta chegar hoje e na **Agenda do dia** quando falta alguém; a escolha é feita uma vez, quando a agenda carrega, e não muda sozinha depois (o último "Chegou" não tira o operador da aba). **Agenda do dia** (por horário, só quem falta chegar: nome, placa, modelo, serviço, selo de status; "Chegou" e, só a partir do horário marcado, "Não compareceu" com AlertDialog que mostra modelo e placa; os botões levam o nome e a hora na descrição acessível; depois de uma ação, o foco vai para o próximo "Chegou" e, sem nenhum, para o resumo "Já passaram"; o aviso "Chegada registrada — <nome>" tem **Desfazer** por 10 s). Quem já chegou, faltou ou cancelou vai para a seção recolhida **Já passaram (n)** no fim da lista (`details`/`summary` nativos, resumo de 44 px, só nome, horário, carro e selo, sem ações); com a busca ativa ela abre sozinha, porque o carro procurado pode estar só ali. Sem ninguém para chegar, a lista dá lugar a "Ninguém para chegar", **Fila** (a ordem calculada, com posição, selo e motivo de cada um, a hora da chegada e, com o tempo previsto ligado, "Termina ~14:35" com o relógio; o cartão Próximo da fila mostra o mesmo), **Em lavagem** (cartões com a placa em destaque, modelo, serviço, nome e "Lavando há 12 min", que atualiza a cada minuto; com o tempo previsto ligado, "Termina ~14:20" com o relógio ou o selo **Passou do tempo** com ícone, e o "Lavando há" fica âmbar; com algum atrasado, o contador da aba mostra "1 passou do tempo" com ícone; botão grande **Concluir**, com o aviso "Pronto — <nome>" e **Desfazer** por 10 s; ação secundária **Cancelar lavagem** com AlertDialog, "Voltar" com o foco) e **Prontos** (todo concluído ainda não entregue, de qualquer dia: cartão com a placa em destaque, modelo, serviço e nome, "Pronto há 25 min" com o ícone, que atualiza a cada minuto, ou, se ficou pronto em outro dia, o selo **Pronto desde ontem** / **Pronto desde 28/11** com ícone de calendário (texto, não só cor); "Valor a cobrar" em destaque e o botão grande **Entregar**, que abre o **Dialog de entrega**: título "Entregar <placa>", descrição com nome, carro, serviço e o valor a cobrar em destaque (o leitor de tela ouve o valor ao abrir), **Forma de pagamento** em quatro cartões grandes (PIX, Dinheiro, Débito, Crédito; rádios nativos, nenhum escolhido de início, o foco já no primeiro), **Confirmar entrega** e Voltar. Confirmar sem escolher mostra "Escolha a forma de pagamento" no grupo e leva o foco a ele, sem enviar. Depois de entregar: o aviso "Entregue — <nome> (<placa>) · <forma>" com **Desfazer** por 10 s; o foco volta ao próximo "Entregar" (ou à lista). Cliente de **balcão**: o Dialog vira "Entregue — <placa>" e mostra a mensagem de agradecimento com **Copiar mensagem** (o botão vira "Mensagem copiada" por 2 s e aparece o aviso; se o navegador não deixar, o texto fica num campo já selecionado), **Voltar para Prontos** e **Desfazer entrega** (o aviso fica atrás do Dialog). O Dialog fica no nível da lista, não do cartão: o cartão some quando o carro é entregue e o Dialog continua aberto). "+ Cliente no balcão" abre um Dialog (nome, placa, modelo, tipo sem preço, celular opcional e "Cliente autorizou receber avisos pelo WhatsApp", desmarcada; "Cancelar" fecha e devolve o foco). Tempo real (seção 11): a fila chega pelo SSE direto no cache e a agenda é buscada de novo a cada aviso, com o indicador **Ao vivo** / **Reconectando…** ao lado do título; desconectado, as duas voltam a buscar a cada 30 s com a aba visível (plano B), e sempre depois de cada ação. **Iniciar lavagem** manda o carro que está no cartão (`atendimento_id_esperado`): se a fila mudou no instante do toque, a API recusa e o aviso diz "A fila mudou. Confira o próximo antes de iniciar.", com a tela já mostrando o novo próximo. Quando o "Próximo da fila" muda (evento, ação de outro operador ou a própria), o cartão ganha um realce de um instante (some sozinho; sem animação com movimento reduzido) e uma região `aria-live` anuncia "Próximo da fila agora: <nome>, <placa>." (abrir a tela não anuncia). Uma ação que chega depois da de outro operador (409 `status_mudou`) busca a lista de novo antes do aviso "Outra pessoa já mexeu neste atendimento. A tela já mostra como ficou.". O operador não vê o preço (D16: `preco_centavos` vem `null` para ele); só o valor a cobrar de cada pronto, na entrega |
 | `/admin` | admin | depende da aba | **Primeira versão (PR "tempo previsto")**: título "Painel do administrador", botão **Abrir operação** (vai para `/operador`) e as abas, abrindo em **Configurações**; Ao vivo, Histórico e Finanças mostram "Em construção". A aba Configurações tem a seção **Tempo previsto**: "Carros lavados ao mesmo tempo" (vagas, `inputmode=numeric`, 1 a 20), a lista dos tipos de lavagem (os inativos com o selo "Inativo") com o campo "Tempo (minutos)" de cada um (5 a 240; o nome acessível inclui o tipo) e o interruptor **Mostrar tempo previsto para o cliente** (Switch, com a dica de que é uma estimativa). Com pendência (calculada com o que está digitado, as mesmas regras da API), o interruptor fica com `aria-disabled` (focável, esmaecido) e embaixo aparece "Para ligar, falta:" com a lista em linguagem simples ("Informe o tempo da Lavagem completa"; vagas fora da faixa: "Carros lavados ao mesmo tempo: de 1 a 20"), ligada ao interruptor por `aria-describedby`; cada item é um botão que leva ao campo. O bloqueio só impede **ligar**: com a previsão ligada, um erro de digitação não desliga o interruptor (o campo mostra o erro e o Salvar não envia). O campo de tempo mostra a unidade "min" dentro dele. Trocar de aba não perde o que foi digitado (o conteúdo da aba fica montado) e, com alteração pendente, aparece "Há alterações no tempo previsto ainda não salvas." perto do botão. Sair da tela com alteração pendente pergunta **Sair sem salvar?** (AlertDialog: "Continuar editando" com o foco, "Sair sem salvar" em vermelho): o link "Abrir operação" e o "Trocar senha" do menu pelo `useBlocker`; o "Sair" do menu pergunta antes de encerrar a sessão (`lib/saida.ts`); fechar ou recarregar a aba mostra a caixa do próprio navegador (`beforeunload`). **Salvar tempo previsto** grava o cartão numa chamada (`PATCH /configuracoes` com vagas, interruptor e só os tempos alterados em `duracoes`); sucesso → aviso "Tempo previsto salvo"; erro de validação no próprio campo com foco nele; 422 `previsao_incompleta` marca o tipo que falta, desliga o interruptor e explica perto do botão. **Pagamento por PIX** (PR "tempo real e chatbot"; **cartão próprio, com o botão "Salvar PIX"**, separado do cartão do tempo previsto, que tem "Salvar tempo previsto": cada um manda só os seus campos, e um erro num não bloqueia o outro; "Há alterações … ainda não salvas" é de cada cartão, e o "Sair sem salvar?" diz qual deles tem mudança): **Tipo da chave** (select nativo: Sem PIX, Celular, E-mail, CPF ou CNPJ, Chave aleatória), **Chave PIX** com máscara e teclado do tipo (celular `(81) 99999-9999` com `inputmode=tel`; e-mail com `inputmode=email`; CPF `000.000.000-00` que vira CNPJ `00.000.000/0000-00` a partir do 12º dígito, `inputmode=numeric`; aleatória em minúsculas com os hífens no lugar) e **Nome de quem recebe**, com as mesmas regras da API (`lib/pix.ts`: dígito verificador do CPF/CNPJ). Erro no próprio campo, no blur e no envio, com foco no primeiro; o 422 da API (`body.pix_*`) cai no campo certo. **Prévia**: a mensagem de início inteira, num balão igual ao do chat, montada com as mesmas regras da API (`lib/mensagens.ts`) a partir de `modelo_iniciou`, com uma cliente fictícia e o preço de um tipo ativo; a frase do PIX entra quando chave e nome estão certos. Se o texto não tiver `{pix}`, um aviso diz que a chave não vai aparecer e como corrigir. **Salvar PIX** manda só os três campos do PIX, já normalizados (aviso "PIX salvo"); "Sem PIX" manda os três vazios. **Plano completo (PR 10)**: **Ao vivo** (só leitura + "Abrir operação"), **Histórico de mudanças** (dia, operador, placa; inclui WhatsApp e as mudanças de configuração de `configuracoes_historico`), **Finanças** (Hoje/Ontem/Período), **Configurações e equipe** (tipos, vagas, N, tolerância, previsão, horário de funcionamento e dias da semana, antecedência e horizonte de agendamento, avisos de WhatsApp, operadores: criar, ativar/desativar e **redefinir a senha**, com `PATCH /usuarios/{id}/senha`) |
 
 `/` é a página inicial pública (status da API e atalho para entrar); quem está logado vai direto para a sua tela. Depois do login, cada papel cai na sua tela
@@ -1208,7 +1244,7 @@ apoiada em peso), revisado com o Impeccable (detector sem achados) e conferido n
 | Envio sem salto | `pointerdown` no botão de enviar suspende a validação do blur: o erro não empurra o botão e o toque não se perde |
 | Dica e erro juntos | A dica (regra, exemplo) continua visível quando o erro aparece, e os dois entram no `aria-describedby` |
 | Menu e abas | Itens do menu com 44 px e anel de foco sólido de 2 px no teclado (o fundo `accent` sozinho tem ~1,1:1 de contraste; `outline-hidden` do shadcn anulava o anel, por isso `focus-visible:outline-solid`); `TabsList` sem `overflow` para o anel de foco não ser cortado |
-| Diálogos com gatilho | Todo Dialog/AlertDialog abre por `DialogTrigger`/`AlertDialogTrigger` (`asChild`): o botão ganha `aria-haspopup`/`aria-expanded` e o foco volta para ele ao fechar |
+| Diálogos com gatilho | Todo Dialog/AlertDialog abre por `DialogTrigger`/`AlertDialogTrigger` (`asChild`): o botão ganha `aria-haspopup`/`aria-expanded` e o foco volta para ele ao fechar. **Exceção**: o Dialog de entrega (aba Prontos) fica na lista, controlado, porque o cartão que o abriu some ao entregar; o botão "Entregar" leva `aria-haspopup="dialog"`/`aria-expanded` à mão e, ao fechar, o foco volta a ele ou ao próximo "Entregar" |
 | Efeitos depois de uma ação que troca a tela | Aviso e foco ficam na promessa (`mutateAsync().then`), não nos callbacks do `mutate`: o TanStack Query não chama esses callbacks se o componente desmontou (ex.: o formulário vira o cartão do pedido) |
 | Tipografia | 14 / 16 / 18 / 22 / 28 / 34 px; corpo e campos em 16 px (sem zoom no iOS); `.numeros` com algarismos tabulares |
 | Ação dos avisos (sonner) | O botão "Desfazer" do toast tem 44×44 (`[data-sonner-toast] [data-button]` em `index.css`); o padrão do sonner tinha ~24 px de altura |
@@ -1295,7 +1331,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | 6 | `feature/tempo-previsto` | `calcular_previsao` e o interruptor validado |
 | 7 | `feature/tempo-real-e-chatbot` | Hub, SSE, `mensagens-bot.json` (iniciou e concluiu), PIX nas configurações, chat na tela do cliente |
 | 8 | `feature/whatsapp` | Notificador, Cloud API, `notificacoes`, novas tentativas, avisos escolhidos pelo admin |
-| 9 | `feature/mensagem-entrega` | `mensagem-entrega.txt`, entrega com forma de pagamento, "Copiar mensagem" |
+| 9 | `feature/entrega-e-agradecimento` | Entrega com forma de pagamento e desfazer, chave `entrega` em `mensagens-bot.json`, prontos de qualquer dia, "Copiar mensagem" do balcão, cartão "Lavagem entregue" |
 | 10 | `feature/painel-admin` | Ao vivo, histórico, finanças, configurações e equipe |
 | 11 | `release/1.0.0` | Deploy no Render, variáveis, backup e teste do fluxo completo em produção |
 
@@ -1321,6 +1357,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Limite de login em memória (P4) | Zera quando a API reinicia e vale por processo; aceitável com 1 processo |
 | Hub SSE em memória | Funciona só com 1 processo (`--workers 1` no Dockerfile); escalar exige Redis ou similar. Um reinício da API derruba as conexões: o navegador reconecta em 3 s (`retry`) e recebe o `estado` completo |
 | Sessão no SSE conferida a cada 20 s | Uma sessão que vence sozinha (sem logout nem desativação) fica aberta até o próximo ping, no máximo 20 s; as ações do admin e o logout encerram na hora |
+| Carro concluído num dia e não entregue sumia da aba Prontos no dia seguinte (`concluidos` era só de hoje) | **Resolvido** no PR "entrega e agradecimento": a lista tem todo concluído ainda não entregue, de qualquer dia, com o selo "Pronto desde ontem" / "Pronto desde 28/11" |
 | Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. `whatsapp_avisos` ainda aceita os 5 tipos; o PR 8 decide se restringe |
 | Render free dorme | Conexões SSE caem. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4) |
 | Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |

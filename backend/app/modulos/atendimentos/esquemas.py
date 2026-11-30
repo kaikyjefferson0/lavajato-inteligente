@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, model_validator
 
 from app.modulos.atendimentos.regras import converter_horario, normalizar_modelo, normalizar_placa
-from app.modulos.atendimentos.transicoes import Status
+from app.modulos.atendimentos.transicoes import FormaPagamento, Status
 from app.modulos.usuarios.esquemas import Celular, Nome
 
 Placa = Annotated[str, Field(max_length=20), AfterValidator(normalizar_placa)]
@@ -52,6 +52,8 @@ class MudancaDeStatus(BaseModel):
     status: Status
     # O status que a tela mostrava. Diferente do atual → 409 status_mudou (outro operador mexeu).
     status_atual: Status | None = None
+    # Obrigatória na entrega (`entregue`; sem ela → 422 pagamento_obrigatorio); ignorada no resto.
+    forma_pagamento: FormaPagamento | None = None
 
 
 class Atendimento(BaseModel):
@@ -76,7 +78,16 @@ class Atendimento(BaseModel):
     concluido_em: str | None
     cancelado_em: str | None
     nao_compareceu_em: str | None
+    entregue_em: str | None
+    forma_pagamento: FormaPagamento | None
     criado_em: str
+
+
+class AtendimentoMudado(Atendimento):
+    """Resposta do PATCH /status. `mensagem_entrega` só vem na entrega de um cliente de balcão:
+    o agradecimento pronto, para o operador copiar (D10: o balcão não tem chat)."""
+
+    mensagem_entrega: str | None = None
 
 
 class ListaAtendimentos(BaseModel):

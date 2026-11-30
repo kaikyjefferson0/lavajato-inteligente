@@ -1,4 +1,15 @@
-import { CalendarClock, CarFront, Check, CircleCheck, Droplets, Hourglass, QrCode, X } from 'lucide-react'
+import {
+  CalendarClock,
+  CalendarPlus,
+  CarFront,
+  Check,
+  CircleCheck,
+  Droplets,
+  Hourglass,
+  PartyPopper,
+  QrCode,
+  X,
+} from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
@@ -795,14 +806,61 @@ function PedidoAtivo({ atendimento }: { atendimento: Atendimento }) {
 }
 
 /**
+ * Depois da entrega, a jornada fecha aqui: o agradecimento do lava-jato e o caminho para a
+ * próxima lavagem. Fica na tela (e o chat também) até o cliente agendar de novo.
+ */
+function LavagemEntregue({ atendimento, aoAgendar }: { atendimento: Atendimento; aoAgendar: () => void }) {
+  const mensagens = useMensagens(true)
+  const agradecimento = mensagens.data
+    ?.filter((m) => m.atendimento_id === atendimento.id && m.tipo === 'entrega' && !m.retirada)
+    .at(-1)
+  const hoje = hojeEmRecife()
+  const dia = atendimento.entregue_em ? hojeEmRecife(new Date(atendimento.entregue_em)) : null
+
+  return (
+    <article aria-labelledby="entregue-titulo" className="rounded-xl border bg-card p-4 shadow-sm sm:p-6">
+      <div aria-live="polite" aria-atomic="true" className="flex items-start gap-3">
+        <PartyPopper aria-hidden="true" className="mt-1 size-7 shrink-0 text-success" />
+        <div>
+          <h2 id="entregue-titulo" className="text-2xl font-bold tracking-tight">
+            Lavagem entregue
+          </h2>
+          {atendimento.entregue_em && dia && (
+            <p className="mt-1 text-muted-foreground">
+              {atendimento.modelo} <span className="numeros">· {atendimento.placa}</span> · entregue{' '}
+              {dia === hoje ? 'hoje' : diaPorExtenso(dia)} às{' '}
+              <span className="numeros">{horaEmRecife(atendimento.entregue_em)}</span>.
+            </p>
+          )}
+        </div>
+      </div>
+      {agradecimento?.texto && (
+        <blockquote className="mt-5 rounded-lg border-l-4 border-primary bg-muted px-4 py-3 break-words whitespace-pre-line">
+          {agradecimento.texto}
+        </blockquote>
+      )}
+      <Button size="lg" className="mt-6 h-14 w-full text-lg sm:w-auto" onClick={aoAgendar}>
+        <CalendarPlus aria-hidden="true" className="size-5" />
+        Agendar nova lavagem
+      </Button>
+    </article>
+  )
+}
+
+/**
  * /cliente: sem pedido ativo, "Agendar lavagem" (uma ação principal: Confirmar agendamento);
  * com pedido, o cartão com o status em linguagem simples, Remarcar e Cancelar (só em agendado).
+ * Logo depois da entrega, o cartão "Lavagem entregue" até o cliente tocar "Agendar nova lavagem".
  */
 export function Cliente() {
   useTempoReal()
   const meus = useMeusAtendimentos()
   const ativo = meus.data?.find((a) => STATUS_ATIVOS.includes(a.status))
-  useTituloDaPagina(meus.data && !ativo ? 'Agendar lavagem' : 'Minha lavagem')
+  // O mais recente foi entregue e ainda não há outro: mostra o fechamento da jornada.
+  const ultimo = meus.data?.[0]
+  const [agendarDeNovo, setAgendarDeNovo] = useState<number | null>(null)
+  const entregue = !ativo && ultimo?.status === 'entregue' && agendarDeNovo !== ultimo.id ? ultimo : null
+  useTituloDaPagina(meus.data && !ativo && !entregue ? 'Agendar lavagem' : 'Minha lavagem')
 
   if (meus.isPending) {
     return (
@@ -833,6 +891,22 @@ export function Cliente() {
         <Titulo texto="Minha lavagem" />
         <PedidoAtivo atendimento={ativo} />
         <MensagensDoBot atendimentoId={ativo.id} valorCentavos={ativo.preco_centavos} />
+      </section>
+    )
+  }
+
+  if (entregue) {
+    return (
+      <section aria-labelledby="titulo-pagina" className="mx-auto max-w-3xl">
+        <Titulo texto="Minha lavagem" />
+        <LavagemEntregue
+          atendimento={entregue}
+          aoAgendar={() => {
+            setAgendarDeNovo(entregue.id)
+            focarTitulo()
+          }}
+        />
+        <MensagensDoBot atendimentoId={entregue.id} valorCentavos={entregue.preco_centavos} />
       </section>
     )
   }

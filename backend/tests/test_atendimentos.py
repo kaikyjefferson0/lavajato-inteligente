@@ -823,6 +823,8 @@ def test_tabela_de_transicoes() -> None:
         ("em_lavagem", "aguardando"),
         ("em_lavagem", "cancelado"),
         ("concluido", "em_lavagem"),
+        ("concluido", "entregue"),
+        ("entregue", "concluido"),
     }
     # D9: iniciar a lavagem só pelo POST /fila/proximo, nunca pela tabela.
     assert ("aguardando", "em_lavagem") not in TRANSICOES

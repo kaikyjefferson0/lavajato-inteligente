@@ -41,6 +41,11 @@ TEXTOS_DE_TESTE = {
         "{previsao}\n{pix}"
     ),
     "concluiu": "Lavagem concluída! Seu {modelo} ({placa}) está pronto. Pode vir buscar o veículo.",
+    "entrega": (
+        "Olá, {nome}! 🚗✨\nSeu {modelo} ({placa}) está pronto e já foi entregue.\n\n"
+        "Lavagem realizada: {tipo_lavagem}\nChegada: {data_entrada}\nEntrega: {data_saida}\n\n"
+        "Obrigado pela preferência e volte sempre!"
+    ),
 }
 
 

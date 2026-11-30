@@ -25,7 +25,7 @@ export type PixDaMensagem = { chave: string; tipo: TipoPix; nome: string }
 export type MensagemDoBot = {
   id: number
   atendimento_id: number
-  tipo: 'iniciou' | 'concluiu'
+  tipo: 'iniciou' | 'concluiu' | 'entrega'
   /** Null na retirada: a tela mostra "Esta mensagem foi cancelada pelo lava-jato." no lugar. */
   texto: string | null
   criado_em: string

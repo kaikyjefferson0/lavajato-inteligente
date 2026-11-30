@@ -85,8 +85,26 @@ export type Atendimento = {
   concluido_em: string | null
   cancelado_em: string | null
   nao_compareceu_em: string | null
+  entregue_em: string | null
+  forma_pagamento: FormaPagamento | null
   criado_em: string
 }
+
+export type FormaPagamento = 'pix' | 'dinheiro' | 'debito' | 'credito'
+
+/** Na ordem dos botões do Dialog de entrega. */
+export const FORMAS_DE_PAGAMENTO: { valor: FormaPagamento; nome: string }[] = [
+  { valor: 'pix', nome: 'PIX' },
+  { valor: 'dinheiro', nome: 'Dinheiro' },
+  { valor: 'debito', nome: 'Débito' },
+  { valor: 'credito', nome: 'Crédito' },
+]
+
+/** Um pronto da lista do operador: traz o valor a cobrar (D16: só na entrega). */
+export type ProntoParaEntrega = Atendimento & { valor_a_cobrar_centavos: number }
+
+/** Resposta do PATCH /status: na entrega do balcão, o agradecimento pronto para copiar. */
+export type AtendimentoMudado = Atendimento & { mensagem_entrega?: string | null }
 
 export type DadosAgendamento = {
   servico_id: number
@@ -121,7 +139,8 @@ export type FilaDaEquipe = {
   visao: 'equipe'
   ordem: ItemDaOrdem[]
   em_lavagem: (Atendimento & Previsto)[]
-  concluidos: Atendimento[]
+  /** Todo pronto ainda não entregue, de qualquer dia, o mais recente primeiro. */
+  concluidos: ProntoParaEntrega[]
   vagas: number
   prioridade_n: number
   previsao_ativa: boolean
@@ -333,6 +352,20 @@ export function useMudarStatus() {
   })
 }
 
+/** "Entregar": concluido → entregue com a forma de pagamento (obrigatória na API: 422). */
+export function useEntregar() {
+  const atualizar = useAoMudarAtendimentos()
+  return useMutation({
+    mutationFn: ({ id, forma }: { id: number; forma: FormaPagamento }) =>
+      api.patch<AtendimentoMudado>(`/atendimentos/${id}/status`, {
+        status: 'entregue',
+        status_atual: 'concluido',
+        forma_pagamento: forma,
+      }),
+    onSettled: atualizar,
+  })
+}
+
 export function useCadastrarBalcao() {
   const atualizar = useAoMudarAtendimentos()
   return useMutation({
@@ -353,6 +386,7 @@ const MENSAGENS: Record<string, string> = {
   status_mudou: 'Outra pessoa já mexeu neste atendimento. A tela já mostra como ficou.',
   fora_do_dia: 'Isso só pode ser feito no dia agendado.',
   fila_vazia: 'Ninguém está esperando na fila. A lista foi atualizada.',
+  pagamento_obrigatorio: 'Escolha a forma de pagamento antes de confirmar.',
   sem_conexao: 'Sem conexão com o servidor. Confira a internet e tente de novo.',
 }
 
@@ -478,6 +512,18 @@ export function haQuantoTempo(minutos: number): string {
   if (minutos < 60) return `há ${minutos} min`
   const resto = minutos % 60
   return `há ${Math.floor(minutos / 60)} h${resto ? ` ${String(resto).padStart(2, '0')} min` : ''}`
+}
+
+/**
+ * Selo do pronto antigo: "Pronto desde ontem" ou "Pronto desde 28/11". Null quando ficou pronto
+ * hoje (no fuso de Recife): só o carro esquecido de outro dia ganha o selo.
+ */
+export function prontoDesde(concluidoEm: string, agora: Date = new Date()): string | null {
+  const hoje = hojeEmRecife(agora)
+  const dia = hojeEmRecife(new Date(concluidoEm))
+  if (dia >= hoje) return null
+  if (dia === somarDias(hoje, -1)) return 'Pronto desde ontem'
+  return `Pronto desde ${formatoDiaMes.format(meioDia(dia))}`
 }
 
 /** Placa só com letras e números, em maiúsculas: a mesma normalização da busca da API. */

@@ -20,6 +20,7 @@ from app.modulos.agenda.servico import reservar_horario
 from app.modulos.atendimentos import repositorio
 from app.modulos.atendimentos.esquemas import (
     Atendimento,
+    AtendimentoMudado,
     ListaAtendimentos,
     MudancaDeStatus,
     NovoAgendamento,
@@ -30,6 +31,7 @@ from app.modulos.atendimentos.regras import horario_texto, trecho_de_placa
 from app.modulos.atendimentos.transicoes import (
     PRAZO_DESFAZER_CHECK_IN,
     PRAZO_DESFAZER_CONCLUIR,
+    PRAZO_DESFAZER_ENTREGA,
     PRAZO_DESFAZER_INICIO,
     Status,
     Veredito,
@@ -82,6 +84,8 @@ def para_dict(linha: Any, papel: str) -> dict[str, Any]:
         "concluido_em": linha["concluido_em"],
         "cancelado_em": linha["cancelado_em"],
         "nao_compareceu_em": linha["nao_compareceu_em"],
+        "entregue_em": linha["entregue_em"],
+        "forma_pagamento": linha["forma_pagamento"],
         "criado_em": linha["criado_em"],
     }
 
@@ -390,7 +394,29 @@ _MENSAGEM_INVALIDA: dict[str, str] = {
     "nao_compareceu": "Só dá para marcar quem ainda está agendado",
     "em_lavagem": "Para começar a lavar, use Iniciar lavagem: ele segue a ordem da fila",
     "concluido": "Só dá para concluir um carro que está sendo lavado",
+    "entregue": "Só dá para entregar um carro que está pronto",
 }
+
+
+def _conferir_desfazer_entrega(conexao: Conexao, atual: Any, agora: datetime) -> None:
+    """`entregue → concluido` só para corrigir uma entrega registrada por engano (409 senão).
+    Também recusa se a conta ou a placa já têm outro pedido ativo (o cliente agendou de novo):
+    voltar a `concluido` daria dois pedidos ativos (P2)."""
+    motivo: str | None = None
+    if (
+        atual["entregue_em"] is None
+        or agora - datetime.fromisoformat(atual["entregue_em"]) > PRAZO_DESFAZER_ENTREGA
+    ):
+        motivo = "Já passaram 2 minutos desde a entrega"
+    else:
+        try:
+            repositorio.recusar_se_ocupado(
+                conexao, usuario_id=atual["usuario_id"], placa=atual["placa"], exceto_id=atual["id"]
+            )
+        except ErroApp:
+            motivo = "Já existe outra lavagem ativa para este cliente ou esta placa"
+    if motivo is not None:
+        raise ErroApp(409, "desfazer_indisponivel", f"Não dá mais para desfazer: {motivo.lower()}")
 
 
 def _conferir_desfazer_inicio(atual: Any, agora: datetime) -> None:
@@ -440,8 +466,8 @@ def _conferir_desfazer_check_in(atual: Any, agora: datetime) -> None:
 
 @router.patch(
     "/{atendimento_id}/status",
-    response_model=Atendimento,
-    summary="Mudar o status (cancelar, check-in, não compareceu, concluir e os três desfazer)",
+    response_model=AtendimentoMudado,
+    summary="Mudar o status (cancelar, check-in, não compareceu, concluir, entregar e desfazer)",
     responses={
         403: {"description": "O papel não faz essa ação"},
         404: {"description": "Não existe ou não é seu"},
@@ -449,6 +475,7 @@ def _conferir_desfazer_check_in(atual: Any, agora: datetime) -> None:
             "description": "transicao_invalida, status_mudou, fora_do_dia, antes_do_horario "
             "ou desfazer_indisponivel"
         },
+        422: {"description": "pagamento_obrigatorio (entregar sem forma_pagamento)"},
     },
 )
 def mudar_status(
@@ -483,11 +510,22 @@ def mudar_status(
     elif dados.status == "em_lavagem" and de in ("concluido", "entregue"):
         # Desfazer o "Concluir". De `aguardando` não: esse caminho é só o POST /fila/proximo (D9).
         _conferir_desfazer_concluir(atual, agora)
+    elif dados.status == "concluido" and de == "entregue":
+        _conferir_desfazer_entrega(conexao, atual, agora)
     elif veredito is Veredito.INVALIDA:
         raise ErroApp(
             409,
             "transicao_invalida",
             _MENSAGEM_INVALIDA.get(dados.status, "Essa mudança de status não é permitida"),
+        )
+    if dados.status == "entregue" and dados.forma_pagamento is None:
+        raise ErroApp(
+            422,
+            "pagamento_obrigatorio",
+            "Escolha a forma de pagamento: PIX, dinheiro, débito ou crédito",
+            detalhes=[
+                {"campo": "body.forma_pagamento", "mensagem": "Escolha a forma de pagamento"}
+            ],
         )
 
     extras: dict[str, Any] = {}
@@ -528,13 +566,25 @@ def mudar_status(
         extras["chegada_em"] = None
         extras["cliente_novo"] = None
         detalhe = {"motivo": "check-in desfeito"}
+    elif dados.status == "concluido" and de == "entregue":
+        extras["entregue_em"] = None
+        extras["forma_pagamento"] = None
+        detalhe = {"motivo": "entrega desfeita", "forma_pagamento": atual["forma_pagamento"]}
     elif dados.status == "concluido":
         extras["concluido_em"] = iso(agora)
+    elif dados.status == "entregue":
+        extras["entregue_em"] = iso(agora)
+        extras["forma_pagamento"] = dados.forma_pagamento
+        detalhe = {"forma_pagamento": dados.forma_pagamento}
     elif dados.status == "em_lavagem":
         extras["concluido_em"] = None
         detalhe = {"motivo": "conclusão desfeita"}
 
+    desfaz_entrega = dados.status == "concluido" and de == "entregue"
     with transacao_imediata(conexao):
+        if desfaz_entrega:
+            # De novo dentro da trava: o cliente pode ter agendado entre a leitura e o UPDATE.
+            _conferir_desfazer_entrega(conexao, atual, agora)
         if not repositorio.mudar_status(
             conexao, atendimento_id, de=de, para=dados.status, agora=agora, extras=extras
         ):
@@ -551,8 +601,12 @@ def mudar_status(
         )
         depois = repositorio.buscar(conexao, atendimento_id)
         nova = retirada = None
-        if dados.status == "concluido":
+        if desfaz_entrega:
+            retirada = mensagens.retirar(conexao, atendimento_id, "entrega", agora)
+        elif dados.status == "concluido":
             nova = mensagens.gravar(conexao, textos, "concluiu", depois, agora)
+        elif dados.status == "entregue":
+            nova = mensagens.gravar_entrega(conexao, textos, depois, agora)
         elif desfaz_inicio:
             retirada = mensagens.retirar(conexao, atendimento_id, "iniciou", agora)
         elif dados.status == "em_lavagem":  # desfazer o Concluir
@@ -562,4 +616,8 @@ def mudar_status(
         hub.publicar_mensagem(nova.usuario_id, nova.dados)
     if retirada is not None:
         hub.publicar_mensagem_retirada(retirada.usuario_id, retirada.dados)
-    return para_dict(depois, usuario.papel)
+    resposta = para_dict(depois, usuario.papel)
+    if dados.status == "entregue" and nova is not None and depois["usuario_id"] is None:
+        # Balcão (D10): sem chat, o operador copia o agradecimento e manda por conta própria.
+        resposta["mensagem_entrega"] = nova.dados["texto"]
+    return resposta
