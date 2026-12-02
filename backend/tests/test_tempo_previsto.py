@@ -532,3 +532,52 @@ def test_patch_do_servico_tambem_grava_o_historico(
     admin.patch(f"{API}/servicos/1", json={"duracao_min": 40})  # igual: sem linha nova
 
     assert historico_dos_tipos(consultar) == [(1, "duracao_min", "30", "40", pessoas["admin"])]
+
+
+# --- prioridade_n (o N da fila, seção 7) -------------------------------------------------
+
+
+def test_admin_muda_o_n_da_fila_com_historico(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar
+) -> None:
+    admin = como(cliente, "admin")
+
+    resposta = configurar(admin, prioridade_n=3)
+    assert configurar(admin, prioridade_n=3).status_code == 200  # mesmo valor: sem linha nova
+
+    assert resposta.status_code == 200, resposta.text
+    assert resposta.json()["prioridade_n"] == 3
+    assert historico(consultar) == [("prioridade_n", "2", "3", pessoas["admin"], None)]
+    assert como(cliente, "operador").get(f"{API}/configuracoes").json()["prioridade_n"] == 3
+
+
+@pytest.mark.parametrize("n", [0, 11, 2.5])
+def test_n_fora_de_1_a_10_e_recusado(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar, n: Any
+) -> None:
+    resposta = configurar(como(cliente, "admin"), prioridade_n=n)
+
+    assert resposta.status_code == 422
+    assert erro(resposta)["codigo"] == "dados_invalidos"
+    assert erro(resposta)["detalhes"][0]["campo"] == "body.prioridade_n"
+    assert historico(consultar) == []
+
+
+def test_n_invalido_desfaz_as_outras_chaves(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar
+) -> None:
+    resposta = configurar(como(cliente, "admin"), vagas=5, prioridade_n=11)
+
+    assert resposta.status_code == 422
+    assert historico(consultar) == []
+
+
+@pytest.mark.parametrize("papel", ["operador", "ana"])
+def test_so_o_admin_muda_o_n(
+    cliente: TestClient, pessoas: dict[str, int], consultar: Consultar, papel: str
+) -> None:
+    resposta = configurar(como(cliente, papel), prioridade_n=3)
+
+    assert resposta.status_code == 403
+    assert erro(resposta)["codigo"] == "sem_permissao"
+    assert historico(consultar) == []
