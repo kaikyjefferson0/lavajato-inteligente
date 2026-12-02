@@ -847,6 +847,7 @@ CREATE TABLE whatsapp_contatos (
   wa_id TEXT NOT NULL,
   atualizado_em TEXT NOT NULL
 );
+CREATE INDEX idx_contatos_wa_id ON whatsapp_contatos(wa_id);
 
 -- v10: link público de acompanhamento (seção 12.6).
 ALTER TABLE atendimentos ADD COLUMN token_acompanhamento TEXT;
@@ -881,7 +882,7 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | `dias_semana` | `1,2,3,4,5,6` | ISO, 1 = segunda (P1) | todos |
 | `antecedencia_min` | `30` | 0–1440 (P3) | todos |
 | `horizonte_dias` | `30` | 1–365 (P3) | todos |
-| `whatsapp_avisos` | `iniciou,concluiu` (v10; a v4 gravou `concluiu,entrega`) | subconjunto dos 5 tipos de `mensagens_bot.tipo`, separados por vírgula | admin |
+| `whatsapp_avisos` | `iniciou,concluiu` (v10; a v4 gravou `concluiu,entrega`) | subconjunto de `iniciou`, `concluiu`, `entrega`, separados por vírgula (o `PATCH` só aceita esses 3; a leitura ainda tolera os 5 tipos de `mensagens_bot.tipo`) | admin |
 | `pix_chave` | vazio | normalizada pelo tipo (celular E.164, e-mail minúsculo, CPF/CNPJ só dígitos, aleatória UUID minúsculo); vazio = sem PIX | admin (o cliente só a vê dentro da mensagem do bot) |
 | `pix_tipo` | vazio | `celular`, `email`, `cpf_cnpj` ou `aleatoria` | admin |
 | `pix_nome` | vazio | nome de quem recebe, 2 a 80 caracteres (obrigatório com chave) | admin |
@@ -1438,7 +1439,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Hub SSE em memória | Funciona só com 1 processo (`--workers 1` no Dockerfile); escalar exige Redis ou similar. Um reinício da API derruba as conexões: o navegador reconecta em 3 s (`retry`) e recebe o `estado` completo |
 | Sessão no SSE conferida a cada 20 s | Uma sessão que vence sozinha (sem logout nem desativação) fica aberta até o próximo ping, no máximo 20 s; as ações do admin e o logout encerram na hora |
 | Carro concluído num dia e não entregue sumia da aba Prontos no dia seguinte (`concluidos` era só de hoje) | **Resolvido** no PR "entrega e agradecimento": a lista tem todo concluído ainda não entregue, de qualquer dia, com o selo "Pronto desde ontem" / "Pronto desde 28/11" |
-| Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. `whatsapp_avisos` ainda aceita os 5 tipos; o PR 8 decide se restringe |
+| Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. Desde o PR 8, o `PATCH` de `whatsapp_avisos` só aceita `iniciou`, `concluiu` e `entrega` (a leitura ainda tolera os 5 tipos) |
 | Render free dorme | Conexões SSE caem. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4) |
 | Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |
 | TypeScript 6.0 | Fixado até o typescript-eslint suportar o 7 |
