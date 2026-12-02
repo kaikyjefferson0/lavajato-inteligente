@@ -57,6 +57,7 @@ import { montarMensagem, usaVariavel } from '@/lib/mensagens'
 import { registrarPerguntaDeSaida } from '@/lib/saida'
 import { useTituloDaPagina } from '@/lib/titulo'
 import { cn } from '@/lib/utils'
+import { AbaFinancas } from '@/paginas/Financas'
 
 const TODOS_OS_SERVICOS = ['servicos', 'todos'] as const
 
@@ -72,6 +73,7 @@ function useTodosOsServicos() {
 
 const VAGAS = { min: 1, max: 20 }
 const TEMPO = { min: 5, max: 240 }
+const PRIORIDADE = { min: 1, max: 10 }
 
 function numero(texto: string): number | null {
   return /^\d+$/.test(texto.trim()) ? Number(texto.trim()) : null
@@ -80,6 +82,14 @@ function numero(texto: string): number | null {
 function validarVagas(texto: string): string | null {
   const n = numero(texto)
   if (n === null || n < VAGAS.min || n > VAGAS.max) return `Informe um número de ${VAGAS.min} a ${VAGAS.max}`
+  return null
+}
+
+function validarPrioridade(texto: string): string | null {
+  const n = numero(texto)
+  if (n === null || n < PRIORIDADE.min || n > PRIORIDADE.max) {
+    return `Informe um número de ${PRIORIDADE.min} a ${PRIORIDADE.max}`
+  }
   return null
 }
 
@@ -132,6 +142,8 @@ function errosDaApi(erro: unknown): ErrosDaApi {
 /** Cada cartão manda só o que é dele (a API muda só as chaves enviadas). */
 type Envio = {
   vagas?: number
+  /** O N da fila (seção 7): a cada N clientes novos, 1 que já veio. */
+  prioridade_n?: number
   previsao_ativa?: boolean
   /** Só os tempos que mudaram: {"<id do tipo>": minutos}. */
   duracoes?: Record<string, number>
@@ -835,6 +847,130 @@ function FormTempoPrevisto({
   )
 }
 
+// --- Seção "Prioridade da fila" -------------------------------------------------------------
+
+/** "novo, novo, novo, antigo, novo…": a sequência que a fila segue com este N. */
+function exemploDaPrioridade(n: number): string {
+  return [...Array<string>(n).fill('novo'), 'antigo', 'novo…'].join(', ')
+}
+
+/**
+ * O N da prioridade (seção 7): quem vem pela primeira vez passa na frente, mas a cada N novos
+ * iniciados seguidos a vez é de quem já veio. Cartão próprio, com o seu "Salvar".
+ */
+function FormPrioridade({
+  config,
+  aoMudarAlterado,
+}: {
+  config: Configuracoes
+  aoMudarAlterado: (alterado: boolean) => void
+}) {
+  const id = useId()
+  const salvar = useSalvarConfiguracoes()
+  const salvo = config.prioridade_n ?? 2
+  const [valor, setValor] = useState(String(salvo))
+  const [erro, setErro] = useState<string | null>(null)
+  const [erroGeral, setErroGeral] = useState<string | null>(null)
+  const pressionouEnviar = useRef(false)
+  const pendente = valor !== String(salvo) && !salvar.isPending
+  const n = validarPrioridade(valor) ? null : Number(valor)
+
+  useEffect(() => aoMudarAlterado(pendente), [pendente, aoMudarAlterado])
+
+  function enviar(evento: FormEvent) {
+    evento.preventDefault()
+    pressionouEnviar.current = false
+    if (salvar.isPending) return
+    setErroGeral(null)
+    const problema = validarPrioridade(valor)
+    setErro(problema)
+    if (problema) return document.getElementById(`${id}-n`)?.focus()
+    salvar.mutateAsync({ prioridade_n: Number(valor) }).then(
+      (config) => {
+        setValor(String(config.prioridade_n ?? valor))
+        toast('Prioridade da fila salva')
+      },
+      (causa: unknown) => {
+        const doCampo =
+          causa instanceof ErroApi && Array.isArray(causa.detalhes)
+            ? (causa.detalhes as { campo?: unknown; mensagem?: unknown }[]).find((d) => d.campo === 'body.prioridade_n')
+            : undefined
+        if (doCampo && typeof doCampo.mensagem === 'string') {
+          setErro(`Informe um número de ${PRIORIDADE.min} a ${PRIORIDADE.max}`)
+          document.getElementById(`${id}-n`)?.focus()
+        } else {
+          setErroGeral(`Não deu para salvar: ${mensagemAmigavel(causa)}`)
+        }
+      },
+    )
+  }
+
+  return (
+    <form
+      noValidate
+      onSubmit={enviar}
+      aria-labelledby={`${id}-titulo`}
+      className="space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-6"
+    >
+      <div>
+        <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
+          Prioridade da fila
+        </h2>
+        <p className="mt-1 text-muted-foreground">
+          Quem vem pela primeira vez passa na frente, mas sem deixar quem já veio esperando para sempre.
+        </p>
+      </div>
+      <div className="max-w-xs">
+        <Campo
+          id={`${id}-n`}
+          rotulo="A cada N clientes novos, 1 cliente antigo"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          enterKeyHint="done"
+          autoComplete="off"
+          className="numeros"
+          dica={`N de ${PRIORIDADE.min} a ${PRIORIDADE.max}. A contagem recomeça a cada dia.`}
+          value={valor}
+          onChange={(e) => {
+            const limpo = e.target.value.replace(/\D/g, '').slice(0, 2)
+            setValor(limpo)
+            if (erro) setErro(validarPrioridade(limpo))
+          }}
+          onBlur={() => !pressionouEnviar.current && valor && setErro(validarPrioridade(valor))}
+          erro={erro}
+        />
+      </div>
+      <p className="flex items-start gap-2 rounded-md bg-muted px-3 py-2 text-sm">
+        <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <span>
+          {n === null ? (
+            'Exemplo: com N = 3, a fila chama novo, novo, novo, antigo… (se houver um antigo esperando).'
+          ) : (
+            <>
+              Com N = <span className="numeros font-semibold">{n}</span>, a fila chama {exemploDaPrioridade(n)} (se
+              houver um antigo esperando).
+            </>
+          )}
+        </span>
+      </p>
+      <div className="space-y-3 border-t pt-5">
+        <ErroDoEnvio mensagem={erroGeral} />
+        <p aria-live="polite" className="text-sm text-muted-foreground empty:hidden">
+          {pendente ? 'Há alterações na prioridade da fila ainda não salvas.' : ''}
+        </p>
+        <div className="sm:max-w-xs">
+          <BotaoEnviar
+            enviando={salvar.isPending}
+            texto="Salvar prioridade"
+            textoEnviando="Salvando…"
+            aoPressionar={() => (pressionouEnviar.current = true)}
+          />
+        </div>
+      </div>
+    </form>
+  )
+}
+
 // --- Seção "Avisos por WhatsApp" ------------------------------------------------------------
 
 const AVISOS: { tipo: TipoDeAviso; nome: string; dica: string }[] = [
@@ -944,8 +1080,16 @@ function AbaConfiguracoes() {
   // Cada cartão tem o seu "Salvar"; sair da tela pergunta se qualquer um deles tiver mudança.
   const [tempoAlterado, setTempoAlterado] = useState(false)
   const [pixAlterado, setPixAlterado] = useState(false)
-  const saida = useSaidaProtegida(tempoAlterado || pixAlterado)
-  const oQue = [tempoAlterado && 'Tempo previsto', pixAlterado && 'Pagamento por PIX'].filter(Boolean).join(' e ')
+  const [prioridadeAlterada, setPrioridadeAlterada] = useState(false)
+  const saida = useSaidaProtegida(tempoAlterado || pixAlterado || prioridadeAlterada)
+  const oQue = [
+    prioridadeAlterada && 'Prioridade da fila',
+    tempoAlterado && 'Tempo previsto',
+    pixAlterado && 'Pagamento por PIX',
+  ]
+    .filter(Boolean)
+    .join(', ')
+    .replace(/, ([^,]*)$/, ' e $1')
 
   if (config.isPending || servicos.isPending) {
     return (
@@ -973,6 +1117,7 @@ function AbaConfiguracoes() {
         responder={saida.responder}
         devolverFoco={saida.devolverFoco}
       />
+      <FormPrioridade config={config.data} aoMudarAlterado={setPrioridadeAlterada} />
       <FormTempoPrevisto config={config.data} servicos={servicos.data} aoMudarAlterado={setTempoAlterado} />
       <FormPix config={config.data} exemplo={servicos.data.find((s) => s.ativo)} aoMudarAlterado={setPixAlterado} />
       <CartaoWhatsApp config={config.data} />
@@ -990,8 +1135,8 @@ function EmConstrucao() {
 }
 
 /**
- * /admin: painel do administrador. Nesta versão só a aba Configurações (tempo previsto); as
- * outras chegam no PR do painel (seção 18).
+ * /admin: painel do administrador. Finanças (relatórios) e Configurações; Ao vivo e Histórico
+ * ainda estão em construção (seção 18).
  */
 export function Admin() {
   useTituloDaPagina('Painel do administrador')
@@ -1022,7 +1167,7 @@ export function Admin() {
           <EmConstrucao />
         </TabsContent>
         <TabsContent value="financas" className="mt-4">
-          <EmConstrucao />
+          <AbaFinancas />
         </TabsContent>
         <TabsContent
           value="configuracoes"
