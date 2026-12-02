@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/ (pasta do pyproject.toml). Caminhos relativos do .env partem daqui.
@@ -43,10 +43,19 @@ class Settings(BaseSettings):
     # Vazio = segue o ambiente (Secure só em produção).
     COOKIE_SEGURO: bool | None = None
 
-    # --- WhatsApp Cloud API (usadas a partir do PR "notificação por WhatsApp") --------
+    # --- WhatsApp Cloud API (seção 12; guia em docs/WHATSAPP.md) -------------------------
+    # false (padrão) = modo console: os avisos só vão para o log e o operador envia pelo wa.me.
+    # true = envio real pela Cloud API; exige as quatro credenciais abaixo e URL_SITE.
     WHATSAPP_ATIVO: bool = False
-    WHATSAPP_TOKEN: SecretStr | None = None
+    WHATSAPP_TOKEN: SecretStr | None = None  # token de acesso (nunca vai para o log)
     WHATSAPP_PHONE_NUMBER_ID: str | None = None
+    WHATSAPP_SEGREDO_APP: SecretStr | None = None  # App Secret: assina os webhooks
+    WHATSAPP_TOKEN_VERIFICACAO: SecretStr | None = None  # desafio do GET do webhook
+    WHATSAPP_VERSAO_API: str = "v25.0"
+    WHATSAPP_IDIOMA: str = "pt_BR"
+
+    # Endereço público do site: a página de acompanhamento é {URL_SITE}/acompanhar/{token}.
+    URL_SITE: str = "http://localhost:5173"
 
     # --- Mensagens do bot (seção 13) ---------------------------------------------------
     # Vazio = ../config/mensagens-bot.json (no Docker: /app/config/mensagens-bot.json).
@@ -63,6 +72,48 @@ class Settings(BaseSettings):
         if isinstance(valor, str) and not valor.strip():
             return None
         return valor
+
+    @field_validator(
+        "WHATSAPP_TOKEN",
+        "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_SEGREDO_APP",
+        "WHATSAPP_TOKEN_VERIFICACAO",
+        mode="before",
+    )
+    @classmethod
+    def _credencial_vazia_e_none(cls, valor: object) -> object:
+        if isinstance(valor, str) and not valor.strip():
+            return None
+        return valor
+
+    @field_validator("URL_SITE", mode="after")
+    @classmethod
+    def _sem_barra_no_fim(cls, valor: str) -> str:
+        return valor.strip().rstrip("/")
+
+    @model_validator(mode="after")
+    def _whatsapp_completo(self) -> Settings:
+        """Com o envio real ligado, falta de credencial derruba a subida com o nome de cada uma."""
+        if not self.WHATSAPP_ATIVO:
+            return self
+        faltando = [
+            nome
+            for nome in (
+                "WHATSAPP_TOKEN",
+                "WHATSAPP_PHONE_NUMBER_ID",
+                "WHATSAPP_SEGREDO_APP",
+                "WHATSAPP_TOKEN_VERIFICACAO",
+                "URL_SITE",
+            )
+            if not getattr(self, nome)
+        ]
+        if faltando:
+            raise ValueError(
+                "WHATSAPP_ATIVO=true, mas falta configurar: "
+                + ", ".join(faltando)
+                + " (veja docs/WHATSAPP.md ou deixe WHATSAPP_ATIVO=false para o modo console)"
+            )
+        return self
 
     @field_validator("SQLITE_PATH", mode="after")
     @classmethod
@@ -99,6 +150,13 @@ class Settings(BaseSettings):
         if self.MENSAGENS_BOT is not None:
             return self.MENSAGENS_BOT
         return RAIZ_REPOSITORIO / "config" / "mensagens-bot.json"
+
+    @property
+    def whatsapp_modo(self) -> Literal["cloud_api", "console"]:
+        return "cloud_api" if self.WHATSAPP_ATIVO else "console"
+
+    def url_acompanhamento(self, token: str) -> str:
+        return f"{self.URL_SITE}/acompanhar/{token}"
 
     @property
     def pasta_frontend(self) -> Path:

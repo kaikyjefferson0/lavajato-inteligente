@@ -25,13 +25,32 @@ class ItemDaOrdem(BaseModel):
     atrasado: bool | None = None  # na fila é sempre false (com a previsão ligada)
 
 
+type StatusDoAviso = Literal[
+    "pendente", "registrada", "enviada", "entregue", "lida", "falhou", "ignorada"
+]
+
+
+class AvisoWhatsApp(BaseModel):
+    """O último aviso por WhatsApp do atendimento (seção 12), para o ícone do card."""
+
+    tipo: Literal["iniciou", "concluiu", "entrega"] | None  # None: nenhum aviso nem mensagem
+    status: StatusDoAviso | None  # None: aviso desligado pelo admin (nenhuma linha)
+    erro: str | None  # o motivo, em linguagem simples (falhou ou ignorada)
+    motivo: str | None  # código: sem_consentimento, sem_celular, 131031...
+    # A última mensagem de andamento (iniciou/concluiu), com o link de acompanhamento: é o texto
+    # do botão "Enviar pelo WhatsApp" (wa.me).
+    texto: str | None
+
+
 class EmLavagem(Atendimento):
     previsto: str | None = None  # iniciado_em + duração; null se atrasado ou desligada
     atrasado: bool | None = None  # true: passou do tempo previsto
+    whatsapp: AvisoWhatsApp | None = None
 
 
 class ProntoParaEntrega(Atendimento):
     valor_a_cobrar_centavos: int  # D16: o operador vê o valor daquele atendimento na entrega
+    whatsapp: AvisoWhatsApp | None = None
 
 
 class FilaDaEquipe(BaseModel):
@@ -43,6 +62,8 @@ class FilaDaEquipe(BaseModel):
     vagas: int
     prioridade_n: int
     previsao_ativa: bool
+    # "console" (modo teste): o operador envia pelo wa.me; "cloud_api": envio automático.
+    whatsapp_modo: Literal["cloud_api", "console"] = "console"
 
 
 class MeuLugar(BaseModel):

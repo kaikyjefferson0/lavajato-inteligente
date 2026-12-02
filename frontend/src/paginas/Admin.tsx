@@ -1,5 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CircleAlert, Construction, Info, MessageSquareText, TriangleAlert, Wrench } from 'lucide-react'
+import {
+  CircleAlert,
+  CircleCheck,
+  Construction,
+  FlaskConical,
+  Info,
+  MessageSquareText,
+  TriangleAlert,
+  Wrench,
+} from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link, useBlocker } from 'react-router'
 import { toast } from 'sonner'
@@ -30,6 +39,7 @@ import {
   type Configuracoes,
   type Pendencia,
   type Servico,
+  type TipoDeAviso,
 } from '@/lib/agenda'
 import {
   ehTipoPix,
@@ -129,6 +139,8 @@ type Envio = {
   pix_tipo?: TipoPix | ''
   pix_chave?: string
   pix_nome?: string
+  /** Os avisos por WhatsApp ligados; a lista substitui a anterior. */
+  whatsapp_avisos?: TipoDeAviso[]
 }
 
 /**
@@ -349,6 +361,8 @@ function exemploDaMensagem(modelo: string, pix: Pix, config: Configuracoes, exem
     valor,
     previsao: config.previsao_ativa ? 'Pronto por volta de 14:35.' : '',
     pix: pix.frase(valor) ?? '',
+    // O link real leva o token do atendimento; na prévia, um exemplo com o mesmo formato.
+    link: `${window.location.origin}/acompanhar/exemplo`,
   })
 }
 
@@ -821,6 +835,109 @@ function FormTempoPrevisto({
   )
 }
 
+// --- Seção "Avisos por WhatsApp" ------------------------------------------------------------
+
+const AVISOS: { tipo: TipoDeAviso; nome: string; dica: string }[] = [
+  { tipo: 'iniciou', nome: 'Início da lavagem', dica: 'Quando o operador toca em Iniciar lavagem. Leva a chave PIX e o link de acompanhamento.' },
+  { tipo: 'concluiu', nome: 'Lavagem concluída', dica: 'Quando o operador toca em Concluir: o carro está pronto para retirada.' },
+  { tipo: 'entrega', nome: 'Agradecimento na entrega', dica: 'Quando o carro é entregue. Vem desligado: ligue se quiser agradecer também pelo WhatsApp.' },
+]
+
+/**
+ * Os três avisos por WhatsApp (seção 12) e o modo do envio. Cada interruptor salva na hora (sem
+ * botão "Salvar"): é uma escolha só, que vale para os próximos avisos e se desfaz no mesmo toque.
+ * Erro no salvar volta o interruptor e diz o motivo.
+ */
+function CartaoWhatsApp({ config }: { config: Configuracoes }) {
+  const id = useId()
+  const salvar = useSalvarConfiguracoes()
+  const [ligados, setLigados] = useState<TipoDeAviso[]>(config.whatsapp_avisos ?? [])
+  const [salvando, setSalvando] = useState<TipoDeAviso | null>(null)
+  const real = config.whatsapp_modo === 'cloud_api'
+
+  function mudar(tipo: TipoDeAviso, ligar: boolean, nome: string) {
+    if (salvando) return
+    const antes = ligados
+    const depois = AVISOS.map((a) => a.tipo).filter((t) => (t === tipo ? ligar : antes.includes(t)))
+    setLigados(depois)
+    setSalvando(tipo)
+    salvar
+      .mutateAsync({ whatsapp_avisos: depois })
+      .then(
+        (salvo) => {
+          setLigados(salvo.whatsapp_avisos ?? depois)
+          toast(`Aviso "${nome}" ${ligar ? 'ligado' : 'desligado'}`)
+        },
+        (erro: unknown) => {
+          setLigados(antes)
+          toast.error(`Não deu para salvar: ${mensagemAmigavel(erro)}`)
+        },
+      )
+      .finally(() => setSalvando(null))
+  }
+
+  return (
+    <section aria-labelledby={`${id}-titulo`} className="space-y-5 rounded-xl border bg-card p-4 shadow-sm sm:p-6">
+      <div className="space-y-3">
+        <div>
+          <h2 id={`${id}-titulo`} className="text-xl font-bold tracking-tight">
+            Avisos por WhatsApp
+          </h2>
+          <p className="mt-1 text-muted-foreground">
+            Só chegam para quem autorizou avisos pelo WhatsApp e tem celular cadastrado.
+          </p>
+        </div>
+        {/* O modo vem do servidor (WHATSAPP_ATIVO): ícone + texto, nunca só a cor. */}
+        {real ? (
+          <p className="flex items-start gap-2 rounded-lg bg-success-soft px-3 py-2.5 text-success">
+            <CircleCheck aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+            <span>
+              <span className="font-semibold">WhatsApp: conectado.</span> Os avisos saem sozinhos pela conta
+              oficial do lava-jato.
+            </span>
+          </p>
+        ) : (
+          <p className="flex items-start gap-2 rounded-lg bg-warning-soft px-3 py-2.5 text-warning">
+            <FlaskConical aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+            <span>
+              <span className="font-semibold">WhatsApp: modo teste (console).</span> Nada é enviado sozinho: o
+              operador manda cada aviso pelo botão &quot;Enviar pelo WhatsApp&quot; do carro. O envio automático
+              exige a verificação da empresa na Meta.
+            </span>
+          </p>
+        )}
+      </div>
+      <ul className="divide-y border-t">
+        {AVISOS.map(({ tipo, nome, dica }) => {
+          const campo = `${id}-${tipo}`
+          const ocupado = salvando === tipo
+          return (
+            <li key={tipo} className="flex items-start justify-between gap-4 py-4 last:pb-0">
+              <div className="space-y-1">
+                <Label htmlFor={campo} className="text-base font-semibold">
+                  {nome}
+                </Label>
+                <p id={`${campo}-dica`} className="text-sm text-muted-foreground">
+                  {dica}
+                </p>
+              </div>
+              <Switch
+                id={campo}
+                checked={ligados.includes(tipo)}
+                onCheckedChange={(valor) => mudar(tipo, valor, nome)}
+                aria-describedby={`${campo}-dica`}
+                aria-busy={ocupado || undefined}
+                aria-disabled={salvando !== null || undefined}
+                className={cn('mt-0.5', salvando !== null && 'cursor-wait')}
+              />
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 function AbaConfiguracoes() {
   const config = useConfiguracoes()
   const servicos = useTodosOsServicos()
@@ -858,6 +975,7 @@ function AbaConfiguracoes() {
       />
       <FormTempoPrevisto config={config.data} servicos={servicos.data} aoMudarAlterado={setTempoAlterado} />
       <FormPix config={config.data} exemplo={servicos.data.find((s) => s.ativo)} aoMudarAlterado={setPixAlterado} />
+      <CartaoWhatsApp config={config.data} />
     </div>
   )
 }

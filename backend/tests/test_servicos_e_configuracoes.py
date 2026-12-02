@@ -74,7 +74,8 @@ def test_configuracoes_recortadas_pelo_papel(
     }
     assert do_operador == do_cliente | {"prioridade_n": 2}
     assert do_admin == do_operador | {
-        "whatsapp_avisos": ["concluiu", "entrega"],
+        "whatsapp_avisos": ["iniciou", "concluiu"],
+        "whatsapp_modo": "console",
         "pendencias_previsao": [],
         # PIX (seção 13): só o admin lê; vazio até ser cadastrado
         "pix_chave": "",

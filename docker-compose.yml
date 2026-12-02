@@ -8,6 +8,8 @@ services:
     build:
       context: .
       target: api-dev
+    # O .env inteiro chega à API, inclusive WHATSAPP_* e URL_SITE (ver .env.example).
+    # Sem .env, o WhatsApp fica no modo console (WHATSAPP_ATIVO=false).
     env_file:
       - path: .env
         required: false

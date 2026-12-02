@@ -819,24 +819,40 @@ CREATE TABLE mensagens_bot (
 CREATE INDEX idx_msg_usuario ON mensagens_bot(usuario_id, criado_em);
 CREATE INDEX idx_msg_atend ON mensagens_bot(atendimento_id);
 
+-- v10 (PR "WhatsApp"): a `notificacoes` da v5 (nunca usada) foi recriada como outbox (seção 12.1).
 CREATE TABLE notificacoes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  atendimento_id INTEGER REFERENCES atendimentos(id),
-  usuario_id INTEGER REFERENCES usuarios(id),
-  canal TEXT NOT NULL CHECK (canal IN ('chat','whatsapp','console')),
-  destino TEXT NOT NULL,                       -- E.164 no WhatsApp; id do usuário no chat
-  modelo TEXT NOT NULL,                        -- tipo do aviso ou nome do modelo aprovado na Meta
-  parametros TEXT NOT NULL DEFAULT '{}',       -- JSON
-  status TEXT NOT NULL CHECK (status IN ('pendente','enviada','falhou')),
+  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
+  tipo TEXT NOT NULL CHECK (tipo IN ('iniciou','concluiu','entrega')),
+  telefone TEXT,                               -- E.164 sem o "+" (5581999999999); NULL sem celular
+  template TEXT NOT NULL,                      -- nome do template aprovado na Meta
+  parametros TEXT NOT NULL DEFAULT '{}',       -- JSON: {"corpo": [...], "botao": token | null}
+  status TEXT NOT NULL CHECK (status IN ('pendente','registrada','enviada','entregue',
+    'lida','falhou','ignorada')),
+  wamid TEXT,                                  -- id da mensagem na Meta
   tentativas INTEGER NOT NULL DEFAULT 0 CHECK (tentativas >= 0),
-  erro TEXT,
-  id_externo TEXT,                             -- wamid da Meta
+  erro_codigo TEXT,                            -- código da Meta (131031...) ou o motivo da ignorada
+  erro TEXT,                                   -- em linguagem simples, para o card do operador
   criado_em TEXT NOT NULL,
-  enviado_em TEXT,
-  atualizado_em TEXT NOT NULL
+  atualizado_em TEXT NOT NULL,
+  CHECK (telefone IS NULL OR telefone GLOB '[1-9]*')
 );
 CREATE INDEX idx_notif_status ON notificacoes(status, criado_em);
-CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id);
+CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id, id);
+CREATE UNIQUE INDEX idx_notif_wamid ON notificacoes(wamid) WHERE wamid IS NOT NULL;
+
+-- v10: o número como a Meta o identifica (pode vir sem o 9 depois do DDD).
+CREATE TABLE whatsapp_contatos (
+  telefone TEXT PRIMARY KEY,
+  wa_id TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL
+);
+CREATE INDEX idx_contatos_wa_id ON whatsapp_contatos(wa_id);
+
+-- v10: link público de acompanhamento (seção 12.6).
+ALTER TABLE atendimentos ADD COLUMN token_acompanhamento TEXT;
+CREATE UNIQUE INDEX idx_atend_token ON atendimentos(token_acompanhamento)
+  WHERE token_acompanhamento IS NOT NULL;
 ```
 
 O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
@@ -866,7 +882,7 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | `dias_semana` | `1,2,3,4,5,6` | ISO, 1 = segunda (P1) | todos |
 | `antecedencia_min` | `30` | 0–1440 (P3) | todos |
 | `horizonte_dias` | `30` | 1–365 (P3) | todos |
-| `whatsapp_avisos` | `concluiu,entrega` | subconjunto dos 5 tipos de `mensagens_bot.tipo`, separados por vírgula | admin |
+| `whatsapp_avisos` | `iniciou,concluiu` (v10; a v4 gravou `concluiu,entrega`) | subconjunto de `iniciou`, `concluiu`, `entrega`, separados por vírgula (o `PATCH` só aceita esses 3; a leitura ainda tolera os 5 tipos de `mensagens_bot.tipo`) | admin |
 | `pix_chave` | vazio | normalizada pelo tipo (celular E.164, e-mail minúsculo, CPF/CNPJ só dígitos, aleatória UUID minúsculo); vazio = sem PIX | admin (o cliente só a vê dentro da mensagem do bot) |
 | `pix_tipo` | vazio | `celular`, `email`, `cpf_cnpj` ou `aleatoria` | admin |
 | `pix_nome` | vazio | nome de quem recebe, 2 a 80 caracteres (obrigatório com chave) | admin |
@@ -939,12 +955,16 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | "Iniciar lavagem": `{atendimento_id_esperado?}`; inicia o 1º da ordem (`BEGIN IMMEDIATE`) e devolve o atendimento; 409 `fila_vazia` / `vagas_cheias` / `status_mudou` (o 1º não é o esperado) |
 | GET | `/mensagens` | — | 🔸 chat do próprio atendimento ativo; sem ele, o do último atendimento se foi entregue | ❌ | ❌ | `{itens: [{id, atendimento_id, tipo, texto, criado_em, pix: {chave, tipo, nome} \| null, com_pix, retirada}]}`, da mais antiga para a mais nova; as retiradas vêm com `retirada: true`, `texto: null` e `pix: null` (sem o texto original nem a chave; `com_pix` diz se ela levou PIX); sem pedido ativo, as do atendimento mais recente da conta **se ele foi entregue** (o agradecimento fica visível até o cliente agendar de novo); senão, lista vazia. A equipe não lê o chat: o "Copiar mensagem" do balcão vem na resposta da entrega (`mensagem_entrega`) |
 | GET | `/eventos` | — | 🔸 visão do cliente | ✅ visão da operação | ✅ | SSE (seção 11): `estado`, `fila`, `mensagem`, `mensagem_retirada` e `ping` |
+| GET | `/acompanhar/{token}` | ✅ pelo token | ✅ | ✅ | ✅ | Página pública de acompanhamento (seção 12.6): só primeiro nome, veículo, tipo, status, posição, previsão e horários. Inválido ou expirado → 404; limite por IP → 429 |
+| GET | `/acompanhar/{token}/eventos` | ✅ pelo token | ✅ | ✅ | ✅ | SSE público só daquele atendimento (`acompanhamento`, `ping`) |
+| GET | `/webhooks/whatsapp` | ✅ token de verificação | — | — | — | Verificação da Meta (`hub.challenge`); token errado → 403 |
+| POST | `/webhooks/whatsapp` | ✅ assinatura | — | — | — | Status das mensagens (seção 12.4); `X-Hub-Signature-256` errada → 401 |
 | GET | `/eventos-atendimento` | — | ❌ | ❌ | ✅ | Histórico: `?dia=&operador_id=&placa=`, inclui envios de WhatsApp |
 | GET | `/notificacoes` | — | ❌ | ❌ | ✅ | `?status=&canal=&dia=` |
 | POST | `/notificacoes/{id}/reenvio` | — | ❌ | ❌ | ✅ | Reenvia uma notificação que `falhou` |
 | GET | `/relatorios` | — | ❌ | ❌ | ✅ | `?de=&ate=` (padrão hoje): faturamento, quantidade, ticket médio, por tipo, por forma, tempos médios, por operador |
-| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas + `pendencias_previsao: [{campo, mensagem}]` + `pix_chave`, `pix_tipo`, `pix_nome` + `modelo_iniciou` (o texto "iniciou" de `config/mensagens-bot.json`, para a prévia) | Tabela 9.2, coluna "Quem lê". Valor inválido no banco cai no padrão (e vai para o log). Confere o desligamento automático da previsão |
-| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | Nesta versão `{vagas?, previsao_ativa?, duracoes?, pix_chave?, pix_tipo?, pix_nome?}` (PIX validado pelo tipo: celular E.164, e-mail, CPF ou CNPJ com dígitos verificadores, aleatória no formato UUID; erro → 422 `dados_invalidos` no campo `body.pix_chave`, `body.pix_tipo` ou `body.pix_nome`; trocar só o tipo confere a chave guardada; chave vazia tira o PIX) (vagas 1 a 20; `duracoes` = `{"<id do tipo>": 5 a 240}`, tipo inexistente → 422 no campo `body.duracoes.<id>`; outra chave → 422 `dados_invalidos`), tudo numa transação: um valor inválido e nada é gravado. Ligar sem tudo preenchido → 422 `previsao_incompleta` com as pendências em `detalhes`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação. Devolve o mesmo corpo do GET |
+| GET | `/configuracoes` | — | 🔸 públicas | 🔸 públicas + `prioridade_n` | ✅ todas + `pendencias_previsao: [{campo, mensagem}]` + `pix_chave`, `pix_tipo`, `pix_nome` + `modelo_iniciou` (o texto "iniciou" de `config/mensagens-bot.json`, para a prévia) + `whatsapp_avisos` e `whatsapp_modo` (`cloud_api` ou `console`) | Tabela 9.2, coluna "Quem lê". Valor inválido no banco cai no padrão (e vai para o log). Confere o desligamento automático da previsão |
+| PATCH | `/configuracoes` | — | ❌ | ❌ | ✅ | Nesta versão `{vagas?, previsao_ativa?, duracoes?, pix_chave?, pix_tipo?, pix_nome?, whatsapp_avisos?}` (`whatsapp_avisos`: lista de `iniciou`, `concluiu`, `entrega`, que substitui a anterior) (PIX validado pelo tipo: celular E.164, e-mail, CPF ou CNPJ com dígitos verificadores, aleatória no formato UUID; erro → 422 `dados_invalidos` no campo `body.pix_chave`, `body.pix_tipo` ou `body.pix_nome`; trocar só o tipo confere a chave guardada; chave vazia tira o PIX) (vagas 1 a 20; `duracoes` = `{"<id do tipo>": 5 a 240}`, tipo inexistente → 422 no campo `body.duracoes.<id>`; outra chave → 422 `dados_invalidos`), tudo numa transação: um valor inválido e nada é gravado. Ligar sem tudo preenchido → 422 `previsao_incompleta` com as pendências em `detalhes`. Cada chave alterada grava uma linha em `configuracoes_historico` (valor anterior, novo, quem e quando), na mesma transação. Devolve o mesmo corpo do GET |
 
 ¹ Quem já está logado e chama `POST /usuarios` cria outra conta de cliente, como um visitante
 (e a sessão passa a ser a da conta nova). O front não oferece isso; a regra só garante que o papel
@@ -1091,24 +1111,80 @@ ping, sessão expirada, usuário desativado, logout e desconexão.
 
 ## 12. Notificações: chat, WhatsApp e console
 
-`Notificador` com canais em `modulos/notificacoes`:
+Guia de configuração (app na Meta, templates, webhook, teste local): [`docs/WHATSAPP.md`](WHATSAPP.md).
 
 | Canal | Quando | Como |
 |---|---|---|
 | `chat` | Sempre que há conta (o balcão grava e não mostra, D10) | Grava em `mensagens_bot` na transação da mudança de status e publica `event: mensagem` no SSE depois do commit |
-| `whatsapp` | `WHATSAPP_ATIVO=true` **e** celular **e** consentimento **e** o tipo marcado em `whatsapp_avisos` | Cloud API: `POST https://graph.facebook.com/{versão}/{WHATSAPP_PHONE_NUMBER_ID}/messages` com `type: template` |
-| `console` | Desenvolvimento (`WHATSAPP_ATIVO=false`) | Escreve no log o que seria enviado |
+| WhatsApp, modo console | **Padrão** (`WHATSAPP_ATIVO=false`) | `ProvedorConsole`: escreve no log; a notificação fica `registrada` e o operador envia pelo `wa.me` |
+| WhatsApp, Cloud API | `WHATSAPP_ATIVO=true` (exige a verificação da empresa na Meta) | `ProvedorCloudApi`: `POST https://graph.facebook.com/{WHATSAPP_VERSAO_API}/{WHATSAPP_PHONE_NUMBER_ID}/messages` com `type: template` (httpx2 assíncrono, timeout de 10 s) |
 
-- Toda tentativa vira uma linha em `notificacoes` (`pendente` → `enviada` ou `falhou`, com `tentativas` e `erro`).
-- Envio em `BackgroundTasks`, **depois** do commit, com até 3 tentativas (2 s, 10 s, 30 s) para erro de rede e 5xx.
-  Erro 4xx da Meta (número inválido, modelo recusado) falha na hora, sem nova tentativa.
-- Na subida, notificações `pendente` com menos de 3 tentativas e criadas há menos de 1 h são reprocessadas.
-- **Modelos aprovados pela Meta**: mensagens iniciadas pela empresa só podem usar modelos aprovados, com
-  as variáveis como parâmetros. Nomes previstos: `lavajato_agendado`, `lavajato_check_in`,
-  `lavajato_iniciou`, `lavajato_concluiu`, `lavajato_entrega`. O texto do modelo na Meta deve ser o mesmo
-  dos arquivos de `config/` (seção 13); se divergir, vale o que a Meta aprovou.
-- O admin escolhe quais avisos vão para o WhatsApp (`whatsapp_avisos`). O histórico do admin mostra os envios.
-- **Plano B**: sem celular ou sem consentimento, a tela do operador mostra "Copiar mensagem" com o texto pronto.
+Módulo `modulos/notificacoes`: `telefone.py` (E.164 sem o "+", só celular brasileiro), `templates.py` (parâmetros e
+payload), `provedores.py` (interface `ProvedorWhatsApp` e os dois provedores), `outbox.py`, `envio.py`
+(`Despachante`) e `rotas.py` (webhook).
+
+### 12.1 Outbox
+
+- A linha em `notificacoes` nasce **na mesma transação** da mudança de status (iniciar, concluir, entregar): se a
+  mudança falhar, a notificação some junto. Aviso desligado pelo admin (`whatsapp_avisos`) não grava linha.
+- Sem consentimento, sem celular ou celular que não é brasileiro → `ignorada`, com o motivo em `erro_codigo`
+  (`sem_consentimento`, `sem_celular`, `celular_invalido`) e `erro`.
+- Desfazer a ação antes do envio → a `pendente` vira `ignorada` (`acao_desfeita`). O que já saiu não volta.
+- Status: `pendente` → `registrada` (console) ou `enviada` → `entregue` → `lida`; `falhou` e `ignorada` são finais.
+
+### 12.2 Envio
+
+- `BackgroundTasks` da rota, **depois** do commit, no mesmo processo (o worker único do SSE). A resposta ao
+  operador não espera a Meta.
+- Até 3 novas tentativas (2 s, 10 s, 30 s) para 429, 5xx, timeout, rede e os limites de taxa da Meta (130429,
+  131048, 131056). Outros 4xx falham na hora, com o código e a mensagem da Meta.
+- **131031** (conta bloqueada, comum sem a verificação da empresa): falha definitiva com "Conta do WhatsApp Business
+  bloqueada: verifique a empresa na Meta" e um aviso no log uma vez por processo.
+- Destino: o `wa_id` de `whatsapp_contatos`, senão o telefone. A Meta pode identificar o celular **sem o 9**
+  depois do DDD (`5581997934388` → `558197934388`): o `wa_id` da resposta (`contacts`) ou do webhook
+  (`recipient_id`) é guardado e usado nos envios seguintes.
+- Na subida, as `pendente` criadas há menos de 1 h voltam para o envio.
+- O token de acesso nunca vai para o log; o console mostra só os 4 últimos dígitos do número.
+
+### 12.3 Templates (utilidade, `pt_BR`)
+
+| Aviso | Template | Corpo | Botão de URL (index 0) |
+|---|---|---|---|
+| `iniciou` | `lavagem_iniciada` | `{{1}}` primeiro nome, `{{2}}` veículo, `{{3}}` tipo de lavagem, `{{4}}` "chave PIX …" ou "é só pagar na retirada, no balcão" | token de acompanhamento |
+| `concluiu` | `lavagem_concluida` | `{{1}}`, `{{2}}`, `{{3}}`, `{{4}}` hora da conclusão (HH:MM, Recife) | token de acompanhamento |
+| `entrega` | `veiculo_entregue` | `{{1}}`, `{{2}}`, `{{3}}`, `{{4}}` chegada, `{{5}}` entrega | — |
+
+`whatsapp_avisos` (seção 9.2): `iniciou,concluiu` a partir da v10; a entrega vem desligada. O admin liga e desliga
+cada um pelo `PATCH /configuracoes` (`whatsapp_avisos: [...]`, só admin) e vê `whatsapp_modo` no `GET`.
+
+### 12.4 Webhook (`/api/v1/webhooks/whatsapp`, público)
+
+- `GET`: `hub.mode=subscribe` e `hub.verify_token` igual a `WHATSAPP_TOKEN_VERIFICACAO` (comparação em tempo
+  constante) → devolve `hub.challenge`; senão 403.
+- `POST`: `X-Hub-Signature-256` = HMAC-SHA256 do corpo **bruto** com `WHATSAPP_SEGREDO_APP` (tempo constante);
+  ausente ou errada → 401. Atualiza pelo `wamid` (`sent` → enviada, `delivered` → entregue, `read` → lida,
+  `failed` → falhou com o erro). Idempotente: o status só avança. Responde 200 e avisa a fila no SSE.
+
+### 12.5 Tela do operador
+
+Os carros em lavagem e prontos trazem `whatsapp` (status, motivo e o texto da última mensagem de andamento, com o
+link) e a fila traz `whatsapp_modo`. O card mostra ícone + texto (relógio = enviando, ✓ enviado, ✓✓ entregue, ✓✓
+azul lido, ⚠ não enviado com o motivo visível e no tooltip, "Modo teste: envie pelo botão" no console).
+**Enviar pelo WhatsApp** (`wa.me` com o texto e o link) aparece sempre no modo console e, na Cloud API, só em
+`falhou`/`ignorada`; nos dois casos **só** com consentimento e celular.
+
+### 12.6 Página pública de acompanhamento
+
+- Token `secrets.token_urlsafe(16)` em `atendimentos.token_acompanhamento` (índice único), criado no check-in e no
+  cadastro do balcão; desfazer o check-in mantém o token. Link: `{URL_SITE}/acompanhar/{token}`.
+- `GET /acompanhar/{token}` (público): só primeiro nome, veículo, tipo de lavagem, status, posição, previsão (se
+  ligada) e os horários de chegada, início e conclusão. Nunca telefone, e-mail, valores nem outro cliente.
+  `Cache-Control: no-store` e `Referrer-Policy: no-referrer`.
+- Expira 24 h depois da entrega (ou do cancelamento / não comparecimento). Inválido ou expirado → o mesmo 404.
+- Limite por IP em memória: 60 requisições por minuto e 20 tokens errados em 10 min → 429.
+- `GET /acompanhar/{token}/eventos`: SSE público, inscrito só naquele atendimento (`event: acompanhamento`).
+- Front `/acompanhar/:token`: linha do tempo, status em destaque, posição e previsão, reconexão automática e o
+  convite "Gostou? Crie sua conta e agende a próxima lavagem".
 
 Celular: o front aceita `(81) 99999-9999`; o back normaliza para **E.164** (`+5581999999999`,
 DDI 55 quando não informado) e recusa o que não for válido (422).
@@ -1122,8 +1198,8 @@ Um arquivo só, `config/mensagens-bot.json`, com **somente** três chaves e as v
 
 | Chave | Quando nasce | Variáveis permitidas |
 |---|---|---|
-| `iniciou` | `POST /fila/proximo` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix}` |
-| `concluiu` | `em_lavagem → concluido` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix}` |
+| `iniciou` | `POST /fila/proximo` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix} {link} {hora}` |
+| `concluiu` | `em_lavagem → concluido` | `{nome} {placa} {modelo} {tipo_lavagem} {valor} {previsao} {pix} {link} {hora}` |
 | `entrega` | `concluido → entregue` | **Somente** `{nome} {modelo} {placa} {tipo_lavagem} {data_entrada} {data_saida}` |
 
 **Agendamento e check-in não geram mensagem.** A coluna `mensagens_bot.tipo` ainda aceita `agendado` e `check_in`
@@ -1143,9 +1219,11 @@ Textos de exemplo (o dono vai trocar):
   `R$ 40,00` (pt-BR, sem depender do locale).
 - `{previsao}` = "Pronto por volta de 14:35." (fuso de Recife) com a previsão ligada; vazio com ela desligada
   (ou incompleta). No "iniciou", é o término previsto do carro que acabou de ir para a vaga.
-- `{pix}` = com a chave cadastrada, "Faça seu PIX de {valor} para a chave <chave formatada>, em nome de
-  <pix_nome>." (celular `(81) 98888-7777`, CPF `529.982.247-25`, CNPJ `11.222.333/0001-81`, e-mail e aleatória
+- `{pix}` = com a chave cadastrada, "Se quiser adiantar o pagamento: chave PIX <chave formatada>, em nome de
+  <pix_nome> ({valor})." (celular `(81) 98888-7777`, CPF `529.982.247-25`, CNPJ `11.222.333/0001-81`, e-mail e aleatória
   como estão); sem chave, vazio.
+- `{link}` = `{URL_SITE}/acompanhar/{token}` (seção 12.6); `{hora}` = a hora da conclusão (HH:MM, Recife),
+  vazia antes de concluir. São o texto do modo console e do botão `wa.me` do operador.
 - **Variável vazia não deixa sobra**: espaços duplicados viram um, a linha perde os espaços das pontas e uma
   linha que só tinha variáveis vazias some (sem linha em branco sobrando). Linhas em branco do próprio texto ficam.
 - Substituição por **regex** (`\{palavra\}`), só nas variáveis permitidas. Nada de `str.format`: um `{` solto ou
@@ -1292,7 +1370,9 @@ O FastAPI entrega os arquivos do React; qualquer rota que não seja arquivo cai 
 
 Lista completa e comentada em `.env.example`: `AMBIENTE`, `TIMEZONE`, `PORT`, `SQLITE_PATH`,
 `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `ADMIN_EMAIL`, `ADMIN_SENHA`, `SESSAO_HORAS`,
-`COOKIE_SEGURO`, `WHATSAPP_ATIVO`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `MENSAGENS_BOT`, `FRONTEND_DIST`, `VITE_API_PROXY`.
+`COOKIE_SEGURO`, `WHATSAPP_ATIVO`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_SEGREDO_APP`,
+`WHATSAPP_TOKEN_VERIFICACAO`, `WHATSAPP_VERSAO_API`, `WHATSAPP_IDIOMA`, `URL_SITE`, `MENSAGENS_BOT`,
+`FRONTEND_DIST`, `VITE_API_PROXY`. Com `WHATSAPP_ATIVO=true`, faltar credencial ou `URL_SITE` impede a subida.
 
 ### 17.4 CI (`.github/workflows/ci.yml`)
 
@@ -1330,7 +1410,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | 5 | `feature/fila-com-prioridade` | `calcular_ordem_da_fila`, `GET /fila`, `POST /fila/proximo`, concluir/cancelar em lavagem, busca por placa |
 | 6 | `feature/tempo-previsto` | `calcular_previsao` e o interruptor validado |
 | 7 | `feature/tempo-real-e-chatbot` | Hub, SSE, `mensagens-bot.json` (iniciou e concluiu), PIX nas configurações, chat na tela do cliente |
-| 8 | `feature/whatsapp` | Notificador, Cloud API, `notificacoes`, novas tentativas, avisos escolhidos pelo admin |
+| 8 | `feature/whatsapp` | Outbox `notificacoes`, provedores console e Cloud API, novas tentativas, webhook de status, `wa_id`, página pública de acompanhamento, status no card do operador, avisos escolhidos pelo admin (feito depois do PR 9) |
 | 9 | `feature/entrega-e-agradecimento` | Entrega com forma de pagamento e desfazer, chave `entrega` em `mensagens-bot.json`, prontos de qualquer dia, "Copiar mensagem" do balcão, cartão "Lavagem entregue" |
 | 10 | `feature/painel-admin` | Ao vivo, histórico, finanças, configurações e equipe |
 | 11 | `release/1.0.0` | Deploy no Render, variáveis, backup e teste do fluxo completo em produção |
@@ -1359,7 +1439,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Hub SSE em memória | Funciona só com 1 processo (`--workers 1` no Dockerfile); escalar exige Redis ou similar. Um reinício da API derruba as conexões: o navegador reconecta em 3 s (`retry`) e recebe o `estado` completo |
 | Sessão no SSE conferida a cada 20 s | Uma sessão que vence sozinha (sem logout nem desativação) fica aberta até o próximo ping, no máximo 20 s; as ações do admin e o logout encerram na hora |
 | Carro concluído num dia e não entregue sumia da aba Prontos no dia seguinte (`concluidos` era só de hoje) | **Resolvido** no PR "entrega e agradecimento": a lista tem todo concluído ainda não entregue, de qualquer dia, com o selo "Pronto desde ontem" / "Pronto desde 28/11" |
-| Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. `whatsapp_avisos` ainda aceita os 5 tipos; o PR 8 decide se restringe |
+| Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. Desde o PR 8, o `PATCH` de `whatsapp_avisos` só aceita `iniciou`, `concluiu` e `entrega` (a leitura ainda tolera os 5 tipos) |
 | Render free dorme | Conexões SSE caem. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4) |
 | Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |
 | TypeScript 6.0 | Fixado até o typescript-eslint suportar o 7 |

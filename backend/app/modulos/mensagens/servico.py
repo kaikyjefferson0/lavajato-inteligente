@@ -34,9 +34,25 @@ def texto_da_previsao(previsto: datetime | None) -> str:
 
 
 def texto_do_pix(pix: Pix | None, valor: str) -> str:
+    """A frase do {pix}. Sem chave cadastrada fica vazia (a linha some da mensagem)."""
     if pix is None:
         return ""
-    return f"Faça seu PIX de {valor} para a chave {formatar_chave(pix)}, em nome de {pix.nome}."
+    return (
+        f"Se quiser adiantar o pagamento: chave PIX {formatar_chave(pix)}, "
+        f"em nome de {pix.nome} ({valor})."
+    )
+
+
+def texto_da_hora(iso_utc: str | None) -> str:
+    """ "14:35" no fuso de Recife; vazio sem horário."""
+    if not iso_utc:
+        return ""
+    return f"{datetime.fromisoformat(iso_utc).astimezone(settings.fuso):%H:%M}"
+
+
+def link_de_acompanhamento(atendimento: Any) -> str:
+    token = atendimento["token_acompanhamento"]
+    return settings.url_acompanhamento(token) if token else ""
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,8 @@ def gravar(
             "valor": valor,
             "previsao": texto_da_previsao(previsto),
             "pix": texto_do_pix(pix, valor),
+            "link": link_de_acompanhamento(atendimento),
+            "hora": texto_da_hora(atendimento["concluido_em"]),
         },
     )
     cursor = conexao.execute(

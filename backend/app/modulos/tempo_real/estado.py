@@ -23,6 +23,28 @@ def calcular_visoes(agora: datetime) -> Callable[[int, str], dict[str, Any]]:
     return lambda usuario_id, papel: visao(estado, usuario_id, papel)
 
 
+def calcular_acompanhamentos(agora: datetime, ids: frozenset[int]) -> dict[int, dict[str, Any]]:
+    """A visão pública de cada atendimento acompanhado; os expirados ficam de fora."""
+    from app.modulos.acompanhamento import servico as acompanhamento
+
+    if not ids:
+        return {}
+    conexao = abrir_conexao()
+    try:
+        estado = montar_estado(conexao, agora)
+        marcadores = ", ".join("?" * len(ids))
+        linhas = conexao.execute(
+            f"SELECT * FROM atendimentos WHERE id IN ({marcadores})", tuple(ids)
+        ).fetchall()
+    finally:
+        conexao.close()
+    return {
+        linha["id"]: acompanhamento.visao(linha, estado)
+        for linha in linhas
+        if acompanhamento.valido(linha, agora)
+    }
+
+
 def estado_inicial(usuario_id: int, papel: str, agora: datetime) -> dict[str, Any]:
     """O `event: estado` da conexão: a visão da fila e, para o cliente, o histórico do chat."""
     conexao = abrir_conexao()

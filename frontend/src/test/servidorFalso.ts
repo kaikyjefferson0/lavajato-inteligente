@@ -294,10 +294,29 @@ export function servidorFalso(opcoes: Opcoes = {}) {
   }
 
   function configVisivel() {
-    const { pendencias_previsao: _, pix_chave, pix_tipo, pix_nome, modelo_iniciou, ...base } = estado.config
+    const {
+      pendencias_previsao: _,
+      pix_chave,
+      pix_tipo,
+      pix_nome,
+      modelo_iniciou,
+      whatsapp_avisos,
+      whatsapp_modo,
+      ...base
+    } = estado.config
     void _
     if (estado.usuario.papel === 'admin') {
-      return { ...base, pendencias_previsao: pendencias(base.vagas), pix_chave, pix_tipo, pix_nome, modelo_iniciou }
+      return {
+        ...base,
+        pendencias_previsao: pendencias(base.vagas),
+        pix_chave,
+        pix_tipo,
+        pix_nome,
+        modelo_iniciou,
+        // Avisos por WhatsApp (seção 12): início e conclusão ligados, entrega desligada.
+        whatsapp_avisos: whatsapp_avisos ?? ['iniciou', 'concluiu'],
+        whatsapp_modo: whatsapp_modo ?? 'console',
+      }
     }
     return base
   }
@@ -406,6 +425,9 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         ...estado.config,
         ...pix,
         vagas,
+        ...(Array.isArray(corpo.whatsapp_avisos)
+          ? { whatsapp_avisos: corpo.whatsapp_avisos as NonNullable<Configuracoes['whatsapp_avisos']> }
+          : {}),
         ...(typeof corpo.previsao_ativa === 'boolean' ? { previsao_ativa: corpo.previsao_ativa } : {}),
       }
       return respostaJson(200, configVisivel())

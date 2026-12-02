@@ -6,6 +6,7 @@ import { Cliente } from '@/paginas/Cliente'
 import { Operador } from '@/paginas/Operador'
 import { Perfil } from '@/paginas/Perfil'
 import { Admin } from '@/paginas/Admin'
+import { Acompanhar } from '@/paginas/Acompanhar'
 import { NaoEncontrada } from '@/paginas/Telas'
 import { TrocarSenha } from '@/paginas/TrocarSenha'
 import { RotaProtegida } from '@/rotas/RotaProtegida'
@@ -20,6 +21,8 @@ export const rotas: RouteObject[] = [
     children: [
       { index: true, element: <Inicio /> },
       { path: 'login', element: <Login /> },
+      // Pública: o link chega pelo WhatsApp (a posse do token é a autorização).
+      { path: 'acompanhar/:token', element: <Acompanhar /> },
       {
         path: 'cliente',
         element: (

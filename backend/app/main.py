@@ -1,6 +1,7 @@
 """Aplicação FastAPI: API REST em /api/v1, documentação em /docs e o front compilado."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,6 +14,8 @@ from app.core.config import settings
 from app.core.erros import registrar_tratadores_de_erro
 from app.core.estaticos import registrar_front
 from app.core.migracoes import executar_migracoes
+from app.modulos.acompanhamento import rotas as rotas_acompanhamento
+from app.modulos.acompanhamento.limite import LimiteDoAcompanhamento
 from app.modulos.agenda import rotas as rotas_agenda
 from app.modulos.atendimentos import rotas as rotas_atendimentos
 from app.modulos.autenticacao import rotas as rotas_sessoes
@@ -22,9 +25,12 @@ from app.modulos.configuracoes import rotas as rotas_configuracoes
 from app.modulos.fila import rotas as rotas_fila
 from app.modulos.mensagens import rotas as rotas_mensagens
 from app.modulos.mensagens.textos import carregar_textos
+from app.modulos.notificacoes import rotas as rotas_webhook_whatsapp
+from app.modulos.notificacoes.envio import Despachante
+from app.modulos.notificacoes.provedores import criar_provedor
 from app.modulos.servicos import rotas as rotas_servicos
 from app.modulos.tempo_real import rotas as rotas_tempo_real
-from app.modulos.tempo_real.estado import calcular_visoes
+from app.modulos.tempo_real.estado import calcular_acompanhamentos, calcular_visoes
 from app.modulos.tempo_real.hub import Hub
 from app.modulos.usuarios import rotas as rotas_usuarios
 from app.modulos.usuarios.admin_inicial import garantir_admin_inicial
@@ -52,9 +58,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.mensagens_bot = carregar_textos(settings.arquivo_mensagens_bot)
     # O loop do servidor fica guardado no hub: as rotas síncronas (threads) publicam nele.
     app.state.hub.iniciar(asyncio.get_running_loop())
+    # WhatsApp: as `pendente` de menos de 1 h (o processo caiu no meio do envio) voltam à fila.
+    reprocesso = asyncio.create_task(app.state.whatsapp.reprocessar_pendentes())
     try:
         yield
     finally:
+        reprocesso.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reprocesso
         await app.state.hub.parar()
 
 
@@ -76,6 +87,8 @@ def criar_api_v1() -> APIRouter:
     api.include_router(rotas_fila.router)
     api.include_router(rotas_mensagens.router)
     api.include_router(rotas_tempo_real.router)
+    api.include_router(rotas_acompanhamento.router)
+    api.include_router(rotas_webhook_whatsapp.router)
     return api
 
 
@@ -92,7 +105,15 @@ def criar_app() -> FastAPI:
     # Limite de tentativas de login (P4), em memória e por instância da aplicação.
     app.state.limite_login = LimiteTentativas()
     # Hub do SSE (seção 11), em memória: exige 1 processo (o Dockerfile usa --workers 1).
-    app.state.hub = Hub(calcular_visoes)
+    app.state.hub = Hub(calcular_visoes, calcular_acompanhamentos)
+    # Página pública de acompanhamento: limite por IP contra varredura de tokens.
+    app.state.limite_acompanhamento = LimiteDoAcompanhamento()
+    # WhatsApp (seção 12): console por padrão; Cloud API com WHATSAPP_ATIVO=true.
+    app.state.whatsapp = Despachante(criar_provedor(), app.state.hub)
+    logging.getLogger(__name__).info(
+        "WhatsApp em modo %s",
+        "Cloud API" if settings.WHATSAPP_ATIVO else "console (WHATSAPP_ATIVO=false)",
+    )
     registrar_tratadores_de_erro(app)
     app.include_router(criar_api_v1())
     # Por último: a rota coringa do front não pode encobrir nenhuma rota da API.

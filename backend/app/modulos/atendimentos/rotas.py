@@ -7,7 +7,7 @@ cadastram o balcão e operam a agenda do dia. Toda escrita grava o evento na mes
 from datetime import date, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ValidationError
 
@@ -15,6 +15,7 @@ from app.core.banco import Conexao, transacao_imediata
 from app.core.config import settings
 from app.core.erros import ErroApp
 from app.core.relogio import AgoraDep
+from app.modulos.acompanhamento.servico import gerar_token
 from app.modulos.agenda.regras import hoje_local
 from app.modulos.agenda.servico import reservar_horario
 from app.modulos.atendimentos import repositorio
@@ -47,6 +48,8 @@ from app.modulos.autenticacao.dependencias import (
 from app.modulos.autenticacao.repositorio import iso
 from app.modulos.configuracoes.repositorio import ler_configuracoes
 from app.modulos.mensagens import servico as mensagens
+from app.modulos.notificacoes import outbox
+from app.modulos.notificacoes.dependencias import DespachanteDep
 from app.modulos.servicos import repositorio as servicos
 from app.modulos.tempo_real.dependencias import HubDep, TextosDep
 from app.modulos.usuarios import repositorio as usuarios
@@ -197,6 +200,7 @@ def _cadastrar_balcao(
                 "data_agendada": hoje_local(agora, settings.fuso).isoformat(),
                 "status": "aguardando",
                 "chegada_em": iso(agora),
+                "token_acompanhamento": gerar_token(),
                 "cliente_novo": int(
                     repositorio.eh_cliente_novo(conexao, usuario_id=None, placa=dados.placa)
                 ),
@@ -486,6 +490,8 @@ def mudar_status(
     agora: AgoraDep,
     hub: HubDep,
     textos: TextosDep,
+    despachante: DespachanteDep,
+    tarefas: BackgroundTasks,
 ) -> Any:
     """Transições da tabela de `transicoes.py`. O UPDATE é condicional ao status lido:
     se outro operador mexeu antes, 409 `status_mudou` (também quando `status_atual`, o que a
@@ -493,7 +499,11 @@ def mudar_status(
 
     Mensagens do bot, na mesma transação: "Concluir" grava a "concluiu"; desfazer o Iniciar ou o
     Concluir retira a mensagem que aquela ação gerou. Check-in e cancelamento não geram mensagem.
-    Depois do commit, o hub avisa a fila e entrega (ou retira) a mensagem no chat do dono."""
+    Depois do commit, o hub avisa a fila e entrega (ou retira) a mensagem no chat do dono.
+
+    WhatsApp (outbox, na mesma transação): "Concluir" grava o `lavagem_concluida` e "Entregar" o
+    `veiculo_entregue` (se o admin ligou); desfazer marca como `ignorada` o aviso que ainda não
+    saiu. O check-in gera o token do link público de acompanhamento (se ainda não tinha)."""
     atual = _do_usuario(conexao, atendimento_id, usuario)
     de: str = atual["status"]
     if dados.status_atual is not None and dados.status_atual != de:
@@ -552,6 +562,8 @@ def mudar_status(
         detalhe = {"motivo": "início desfeito"}
     elif dados.status == "aguardando":
         extras["chegada_em"] = iso(agora)
+        # Desfazer o check-in mantém o token: o link mandado antes continua valendo.
+        extras["token_acompanhamento"] = atual["token_acompanhamento"] or gerar_token()
         extras["cliente_novo"] = int(
             repositorio.eh_cliente_novo(
                 conexao, usuario_id=atual["usuario_id"], placa=atual["placa"]
@@ -601,17 +613,25 @@ def mudar_status(
         )
         depois = repositorio.buscar(conexao, atendimento_id)
         nova = retirada = None
+        aviso: int | None = None
         if desfaz_entrega:
             retirada = mensagens.retirar(conexao, atendimento_id, "entrega", agora)
+            outbox.ignorar_pendentes(conexao, atendimento_id, "entrega", agora)
         elif dados.status == "concluido":
             nova = mensagens.gravar(conexao, textos, "concluiu", depois, agora)
+            aviso = outbox.registrar(conexao, depois, "concluiu", agora)
         elif dados.status == "entregue":
             nova = mensagens.gravar_entrega(conexao, textos, depois, agora)
+            aviso = outbox.registrar(conexao, depois, "entrega", agora)
         elif desfaz_inicio:
             retirada = mensagens.retirar(conexao, atendimento_id, "iniciou", agora)
+            outbox.ignorar_pendentes(conexao, atendimento_id, "iniciou", agora)
         elif dados.status == "em_lavagem":  # desfazer o Concluir
             retirada = mensagens.retirar(conexao, atendimento_id, "concluiu", agora)
+            outbox.ignorar_pendentes(conexao, atendimento_id, "concluiu", agora)
     hub.publicar_fila(agora)
+    if aviso is not None:
+        tarefas.add_task(despachante.processar, [aviso])
     if nova is not None:
         hub.publicar_mensagem(nova.usuario_id, nova.dados)
     if retirada is not None:
