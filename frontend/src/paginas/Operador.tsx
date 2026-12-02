@@ -187,13 +187,11 @@ function ConfirmarNaoCompareceu({
  * O do atendimento que acabou de mudar fica de fora, mesmo que a lista ainda não tenha atualizado.
  */
 function focarProximaAcao(area: HTMLElement | null, feito: number) {
-  requestAnimationFrame(() => {
-    // O próximo "Chegou"; sem nenhum, o resumo "Já passaram (n)", que é para onde o cliente foi.
-    const proximo =
-      area?.querySelector<HTMLElement>(`[data-acao="chegou"]:not([data-atendimento="${feito}"])`) ??
-      area?.querySelector<HTMLElement>('summary')
-    ;(proximo ?? area)?.focus()
-  })
+  // O próximo "Chegou"; sem nenhum, o resumo "Já passaram (n)", que é para onde o cliente foi.
+  const proximo =
+    area?.querySelector<HTMLElement>(`[data-acao="chegou"]:not([data-atendimento="${feito}"])`) ??
+    area?.querySelector<HTMLElement>('summary')
+  ;(proximo ?? area)?.focus()
 }
 
 /** Quem já chegou, faltou ou cancelou: fica no fim, recolhido, para a lista de cima ser só de quem falta chegar. */
@@ -227,11 +225,26 @@ function AgendaDoDia({ itens, buscando }: { itens: Atendimento[]; buscando: bool
   const mudar = useMudarStatus()
   const lista = useRef<HTMLDivElement>(null)
   const [emAndamento, setEmAndamento] = useState<number | null>(null)
+  // Depois de um "Chegou" ou "Não compareceu" que deu certo: o id a focar quando a lista mostrar a
+  // mudança. Um objeto novo a cada ação (o mesmo id pode voltar depois de um Desfazer); `focado`
+  // marca o pedido já atendido.
+  const [focarDepois, setFocarDepois] = useState<{ id: number } | null>(null)
+  const focado = useRef<{ id: number } | null>(null)
   const agendados = itens.filter((a) => a.origem === 'app' && a.horario_agendado)
   const paraChegar = agendados.filter((a) => a.status === 'agendado')
   const passaram = agendados.filter((a) => a.status !== 'agendado')
   // "Não compareceu" só a partir do horário marcado (a API recusa antes): ninguém está atrasado ainda.
   const agora = horaEmRecife(new Date())
+
+  // O foco só se move quando a lista já mostra a mudança (o atendimento saiu de "para chegar"). Com a
+  // lista velha na tela, o resumo "Já passaram" ainda não existe e o foco cairia no contêiner: a
+  // ordem entre a resposta, o recarregamento da lista e a renderização não é garantida.
+  useEffect(() => {
+    if (focarDepois === null || focado.current === focarDepois) return
+    if (itens.some((a) => a.id === focarDepois.id && a.status === 'agendado')) return
+    focado.current = focarDepois
+    focarProximaAcao(lista.current, focarDepois.id)
+  }, [focarDepois, itens])
 
   /** aguardando → agendado. Usa a promessa: o toast pode ser tocado depois de trocar de aba. */
   function desfazerChegada(atendimento: Atendimento) {
@@ -266,9 +279,11 @@ function AgendaDoDia({ itens, buscando }: { itens: Atendimento[]; buscando: bool
           toast.error(mensagemAmigavel(erro))
           depois?.()
         },
-        onSettled: () => {
+        onSettled: (_dados, erro) => {
           setEmAndamento(null)
-          focarProximaAcao(lista.current, atendimento.id)
+          // No erro a lista pode não mudar (ex.: 409 com o status já mudado por outra pessoa): foca agora.
+          if (erro) requestAnimationFrame(() => focarProximaAcao(lista.current, atendimento.id))
+          else setFocarDepois({ id: atendimento.id })
         },
       },
     )
