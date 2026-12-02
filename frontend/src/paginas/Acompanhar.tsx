@@ -250,6 +250,10 @@ export function Acompanhar() {
 
   return (
     <div className="mx-auto max-w-md space-y-5">
+      {/* O token está na URL: a página não entra em buscadores nem vaza no Referer (o React 19
+          leva estas tags para o <head>). */}
+      <meta name="robots" content="noindex, nofollow" />
+      <meta name="referrer" content="no-referrer" />
       {expirado ? (
         <LinkExpirado limite={erro.status === 429} />
       ) : consulta.isPending ? (

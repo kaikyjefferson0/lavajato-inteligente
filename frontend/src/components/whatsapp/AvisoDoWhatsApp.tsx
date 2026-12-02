@@ -90,7 +90,7 @@ export function AvisoDoWhatsApp({
         </div>
       )}
       {link && (
-        <Button asChild variant="outline" size="lg" className="w-full sm:w-auto">
+        <Button asChild variant="outline" size="lg" className="w-full sm:w-auto sm:self-start">
           <a href={link} target="_blank" rel="noopener noreferrer" aria-describedby={descritor}>
             <MessageCircle aria-hidden="true" className="size-5" />
             Enviar pelo WhatsApp

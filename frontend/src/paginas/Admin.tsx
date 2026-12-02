@@ -840,7 +840,7 @@ function FormTempoPrevisto({
 const AVISOS: { tipo: TipoDeAviso; nome: string; dica: string }[] = [
   { tipo: 'iniciou', nome: 'Início da lavagem', dica: 'Quando o operador toca em Iniciar lavagem. Leva a chave PIX e o link de acompanhamento.' },
   { tipo: 'concluiu', nome: 'Lavagem concluída', dica: 'Quando o operador toca em Concluir: o carro está pronto para retirada.' },
-  { tipo: 'entrega', nome: 'Agradecimento na entrega', dica: 'Quando o carro é entregue. Vem desligado: muitos clientes acham uma mensagem a mais.' },
+  { tipo: 'entrega', nome: 'Agradecimento na entrega', dica: 'Quando o carro é entregue. Vem desligado: ligue se quiser agradecer também pelo WhatsApp.' },
 ]
 
 /**

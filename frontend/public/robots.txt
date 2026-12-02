@@ -4,4 +4,5 @@ Disallow: /perfil
 Disallow: /operador
 Disallow: /admin
 Disallow: /trocar-senha
+Disallow: /acompanhar/
 Disallow: /api/
