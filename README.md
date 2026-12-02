@@ -1,87 +1,149 @@
-# lavajato-inteligente
+# lavajato inteligente
 
-Sistema de **agendamento e fila do dia** para lava-jato, com três perfis:
+Agendamento e fila do dia para lava-jato: o cliente marca pelo celular e acompanha o carro ao vivo, o
+operador sabe quem é o próximo e o dono vê o faturamento, sem planilha nem caderno.
 
-- **Cliente:** agenda data, horário e tipo de lavagem, remarca ou cancela, e acompanha a posição na fila, o
-  horário previsto e o chat do bot.
-- **Operador:** faz o check-in, cadastra o cliente de balcão e move cada carro de "aguardando" até "entregue".
-- **Admin (dono):** vê tudo ao vivo, o histórico de mudanças, as finanças, e configura tipos de lavagem,
-  vagas, prioridade, previsão, avisos de WhatsApp e a equipe.
+![Tela do operador: próximo da fila e a ordem, com clientes novos e de retorno e a previsão de término](docs/prints/operador-fila.png)
 
-A fila dá prioridade a clientes novos sem deixar os antigos esperando demais. Os avisos chegam em tempo
-real (SSE) e por WhatsApp.
+## Funcionalidades
 
-### O que já funciona
+### Cliente
 
-- Contas e perfis (cliente, operador, admin), com senha provisória e redefinição pelo admin.
-- Agendamento com horários e vagas, remarcar e cancelar; check-in, cliente de balcão e não compareceu.
-- Fila com prioridade para clientes novos; o N ("a cada N novos, 1 antigo") é configurável pelo admin.
-- Tempo previsto, tempo real (SSE), chat do bot com a chave PIX e entrega com forma de pagamento.
-- Avisos por WhatsApp (modo console ou Cloud API) e página pública de acompanhamento.
-- **Finanças** no painel do admin: faturamento, atendimentos e ticket médio por período (até 31 dias),
-  gráfico por dia, divisão por tipo de lavagem, forma de pagamento e operador, e os tempos de espera,
-  lavagem e permanência (mediana e média).
-- Ainda não: as abas Ao vivo e Histórico do admin e a gestão da equipe e dos tipos de lavagem pela tela.
+- Cria a conta, escolhe o tipo de lavagem, o dia e um horário com vaga; remarca ou cancela enquanto está agendado.
+- Acompanha o carro ao vivo: posição na fila, "pronto por volta de", e o chat do lava-jato com a chave PIX
+  e o valor para adiantar o pagamento.
+- Pode pedir avisos pelo WhatsApp (só com autorização explícita).
 
-A ordem das funcionalidades está em
-[`docs/ARQUITETURA.md`](docs/ARQUITETURA.md#18-git-flow-e-ordem-das-funcionalidades).
+| Agendamento | Acompanhamento |
+|---|---|
+| <img src="docs/prints/cliente-agendamento.png" alt="Agendamento no celular: tipo de lavagem, dia, horários com vagas e resumo" width="300"> | <img src="docs/prints/cliente-acompanhamento.png" alt="Acompanhamento no celular: carro em lavagem, previsão, PIX e chat" width="300"> |
+
+### Página pública de acompanhamento
+
+Cada atendimento ganha um link `/acompanhar/{token}`, enviado no aviso do WhatsApp. Funciona sem login,
+inclusive para o cliente de balcão, e mostra só o primeiro nome, o carro e o andamento.
+
+<img src="docs/prints/acompanhar-publico.png" alt="Página pública de acompanhamento no celular, com a linha do tempo do atendimento" width="300">
+
+### Operador
+
+- Faz o check-in de quem agendou e cadastra o cliente de balcão.
+- Vê a agenda do dia, a fila na ordem certa (com o motivo de cada posição), os carros em lavagem e os prontos.
+- "Iniciar lavagem" sempre chama o primeiro da ordem, respeitando as vagas; concluir, entregar com a forma de
+  pagamento e desfazer o último passo.
+- Em modo console, cada card mostra o status do aviso do WhatsApp e o botão **Enviar pelo WhatsApp** (`wa.me`
+  com o texto e o link prontos).
+
+![Carros em lavagem com previsão de término e o aviso do WhatsApp em modo teste](docs/prints/operador-em-lavagem-whatsapp.png)
+
+### Admin (dono)
+
+- Tudo o que o operador faz.
+- **Finanças:** faturamento, atendimentos e ticket médio por período (até 31 dias), gráfico por dia, divisão
+  por tipo de lavagem, forma de pagamento e operador, e os tempos de espera, lavagem e permanência.
+- **Configurações:** vagas e tempo de cada lavagem (previsão), prioridade da fila, chave PIX e quais avisos do
+  WhatsApp são enviados.
+
+![Aba Finanças com os últimos 30 dias](docs/prints/admin-financas.png)
+
+<details>
+<summary>Configurações: tempo previsto, prioridade da fila e avisos do WhatsApp</summary>
+
+![Configurações do admin (o cartão do PIX foi omitido do print)](docs/prints/admin-configuracoes.png)
+
+</details>
+
+<details>
+<summary>Tela de login</summary>
+
+![Tela de login com as abas Entrar e Criar conta](docs/prints/login.png)
+
+</details>
 
 ## Stack
 
 | Parte | Tecnologias |
 |---|---|
-| Front | React, TypeScript (strict), Vite, Tailwind CSS, shadcn/ui, React Router, TanStack Query, ESLint, Vitest |
-| Back | Python 3.14, FastAPI, uv, pytest, ruff |
-| Banco | SQLite local, Turso em produção, migrações versionadas |
-| Tempo real e avisos | SSE e WhatsApp Cloud API |
-| Entrega | Docker multi-stage, docker-compose, GitHub Actions, Render |
+| Front | React 19, TypeScript (strict), Vite, Tailwind CSS v4, shadcn/ui (Radix), React Router, TanStack Query |
+| Back | Python 3.14, FastAPI, Uvicorn, Pydantic, uv |
+| Banco | SQLite local e Turso (SQLite na nuvem) em produção, com migrações versionadas próprias |
+| Tempo real | Server-Sent Events (SSE) |
+| Avisos | WhatsApp Cloud API (oficial da Meta), com modo console |
+| Qualidade | pytest, ruff, ESLint, Vitest, Testing Library |
+| Entrega | Docker multi-stage, docker-compose, GitHub Actions |
 
-A API fica em `/api/v1` e a documentação interativa em `/docs`.
+A API fica em `/api/v1`, com documentação interativa em `/docs`. Em produção é um serviço só: o FastAPI
+entrega a API e o React compilado na mesma origem.
 
-## Documentos
+## Arquitetura
 
-- [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
-- [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist
-- [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
-- [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
+```mermaid
+flowchart LR
+    subgraph Navegador
+        SPA["React SPA<br/>cliente, operador e admin"]
+        PUB["Página pública<br/>/acompanhar/token"]
+    end
 
-## Configuração
+    subgraph API["FastAPI (1 processo)"]
+        REST["REST /api/v1"]
+        HUB["Hub SSE em memória"]
+        OUT["Outbox de notificações"]
+        DESP["Despachante<br/>com novas tentativas"]
+        WH["Webhook de status<br/>assinatura conferida"]
+    end
 
-```bash
-copy .env.example .env      # no Linux/macOS: cp .env.example .env
+    DB[("SQLite / Turso")]
+    WA["WhatsApp Cloud API"]
+    LOG["Modo console<br/>log + botão wa.me"]
+
+    SPA -- "HTTPS + cookie de sessão" --> REST
+    PUB -- "token público" --> REST
+    HUB -- "SSE" --> SPA
+    HUB -- "SSE" --> PUB
+    REST --> DB
+    REST -- "mesma transação" --> OUT
+    OUT --> DB
+    REST -- "depois do commit" --> HUB
+    OUT --> DESP
+    DESP -- "WHATSAPP_ATIVO=true" --> WA
+    DESP -- "padrão" --> LOG
+    WA -- "status entregue/lido" --> WH
+    WH --> DB
 ```
 
-Sem nada preenchido, a API usa um SQLite local em `backend/data/lavajato.db`, criado na primeira subida.
+O documento completo (modelo de dados, rotas × papéis, regras da fila, telas) está em
+[`docs/ARQUITETURA.md`](docs/ARQUITETURA.md).
 
-## Avisos por WhatsApp
+## Decisões técnicas
 
-Os avisos de início e de conclusão da lavagem saem pela **WhatsApp Cloud API** (oficial da Meta), com um botão que
-abre a página pública de acompanhamento do pedido (`/acompanhar/{token}`).
+- **Tempo real com SSE**, não WebSocket: o fluxo é do servidor para a tela, passa por proxies comuns e o navegador
+  reconecta sozinho. O hub fica em memória, por isso a API roda com 1 processo.
+- **Outbox de notificações:** o aviso é gravado na mesma transação da mudança de status e enviado depois do commit,
+  com até 3 novas tentativas (2 s, 10 s e 30 s) em erros temporários. O webhook da Meta só é aceito com a assinatura
+  `X-Hub-Signature-256` conferida.
+- **Modo console do WhatsApp por padrão:** o envio real exige a verificação empresarial da Meta (sem ela, até a
+  conta de teste pode ser bloqueada). Sem a verificação, os avisos vão para o log e o operador envia cada um pelo
+  `wa.me`.
+- **Token público de acompanhamento:** 16 bytes aleatórios, expira 24 h depois da entrega, mostra só o necessário e
+  tem limite por IP (60 requisições por minuto, 20 tokens errados em 10 min) contra varredura.
+- **Faturamento pelo preço gravado no atendimento:** mudar o preço de um tipo de lavagem não reescreve o passado.
+- **Dias no fuso America/Recife:** tudo é gravado em UTC e convertido só para exibir e para decidir o que é "hoje"
+  e a que dia pertence uma entrega.
+- **Mediana nos tempos:** um carro esquecido até o dia seguinte não distorce o "tempo típico"; a média aparece ao lado.
+- **Gráfico em SVG feito à mão:** sem biblioteca de gráficos no bundle, com resumo em texto e tabela para leitor
+  de tela.
+- **Fila com prioridade configurável:** quem vem pela primeira vez passa na frente, mas a cada N novos (N de 1 a 10,
+  escolhido pelo dono) a vez é de um cliente antigo, para ninguém esperar para sempre. A regra é uma função pura,
+  testada sem banco nem relógio.
 
-O envio real exige a **verificação empresarial da Meta**: sem ela, até a conta de teste pode ser bloqueada com o
-erro **131031** (*Business Account locked*). Por isso o projeto roda em **modo console por padrão**
-(`WHATSAPP_ATIVO=false`): os avisos vão só para o log da API, ficam como "registrada" e o operador manda cada um
-pelo botão **Enviar pelo WhatsApp** (`wa.me` com o texto e o link prontos), só para clientes que autorizaram.
+## Como rodar
 
-Com a empresa verificada e os templates aprovados, ative o envio real no `.env`:
-
-```dotenv
-WHATSAPP_ATIVO=true
-WHATSAPP_TOKEN=...
-WHATSAPP_PHONE_NUMBER_ID=...
-WHATSAPP_SEGREDO_APP=...
-WHATSAPP_TOKEN_VERIFICACAO=...
-URL_SITE=https://seu-dominio
-```
-
-Faltando qualquer uma, a API não sobe e o log diz qual. O passo a passo (app na Meta, número de teste, templates,
-webhook e teste local com cloudflared ou ngrok) está em [`docs/WHATSAPP.md`](docs/WHATSAPP.md).
-
-## Rodar com Docker (recomendado)
+### Com Docker (recomendado)
 
 Pré-requisito: Docker Desktop.
 
 ```bash
+copy .env.example .env      # no Linux/macOS: cp .env.example .env
 docker compose up --build
 ```
 
@@ -91,60 +153,109 @@ docker compose up --build
 | http://localhost:8000/docs | Documentação da API |
 | http://localhost:8000/api/v1/health | Saúde da API |
 
-O código de `backend/` e `frontend/` é montado nos contêineres: salvar um arquivo recarrega o serviço.
-Para parar: `Ctrl+C` e depois `docker compose down`.
-
-### Imagem de produção
+Para parar: `Ctrl+C` e `docker compose down`. A imagem de produção (um contêiner com o React e a API na
+mesma porta):
 
 ```bash
 docker build -t lavajato-inteligente .
 docker run --rm -p 8000:8000 lavajato-inteligente
 ```
 
-Abra http://localhost:8000: a mesma porta entrega o React e a API. A porta vem da variável `PORT` (padrão 8000).
-
-## Rodar sem Docker
+### Sem Docker
 
 Pré-requisitos: [uv](https://docs.astral.sh/uv/) e Node.js 24.
 
-Em um terminal, a API:
-
 ```bash
+# terminal 1: a API
 cd backend
 uv sync
 uv run uvicorn app.main:app --reload --port 8000
-```
 
-Em outro terminal, o front:
-
-```bash
+# terminal 2: o front
 cd frontend
 npm install
 npm run dev
 ```
 
-Abra http://localhost:5173. O Vite encaminha `/api` para `http://127.0.0.1:8000`, então o navegador vê
-uma origem só (o cookie de sessão funciona igual à produção).
+Abra http://localhost:5173. O Vite encaminha `/api` para a API, então o navegador vê uma origem só.
 
-## Testes e qualidade
+> **Windows:** se o Controle de Aplicativos do Windows bloquear os executáveis criados pelo uv, rode pelo Python:
+> `uv run python -m uvicorn app.main:app --reload --port 8000` e `uv run python -m pytest`.
 
-Backend:
+### Variáveis de ambiente
+
+Todas estão comentadas no [`.env.example`](.env.example). As principais:
+
+| Variável | Para quê |
+|---|---|
+| `ADMIN_EMAIL`, `ADMIN_SENHA` | Cria o admin na primeira subida (só se ainda não houver nenhum) |
+| `SQLITE_PATH` | Banco local; padrão `backend/data/lavajato.db` |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Com as duas, a API usa o Turso |
+| `TIMEZONE` | Fuso do "hoje" e das datas na tela; padrão `America/Recife` |
+| `WHATSAPP_ATIVO` | `false` (padrão) = modo console; `true` exige as credenciais da Meta (veja [`docs/WHATSAPP.md`](docs/WHATSAPP.md)) |
+| `URL_SITE` | Endereço usado nos links de acompanhamento |
+
+### Dados de demonstração
+
+Para ver as telas cheias sem cadastrar nada, crie um banco **novo** com dados fictícios:
 
 ```bash
 cd backend
-uv run pytest                 # testes
-uv run ruff check .           # lint
-uv run ruff format --check .  # formatação (sem --check para corrigir)
+uv run python scripts/seed_demo.py data/demo.db
 ```
 
-Frontend:
+Depois suba a API com `SQLITE_PATH=data/demo.db` (no `.env` ou no terminal). O script cria cerca de 4 semanas
+de entregas, o dia de hoje em andamento (fila, carros em lavagem, um pronto e um agendado) e estas contas, todas
+com a senha `demo1234`:
 
-```bash
-cd frontend
-npm test                      # Vitest
-npm run lint                  # ESLint
-npm run typecheck             # TypeScript
-npm run build                 # build de produção
-```
+| Conta | Papel |
+|---|---|
+| `dono@exemplo.com` | Admin |
+| `carlos@exemplo.com`, `aline@exemplo.com` | Operadores |
+| `marina.albuquerque@exemplo.com` | Cliente com o carro em lavagem |
+| `rafael.lins@exemplo.com` | Cliente sem pedido ativo (tela de agendamento) |
 
-O GitHub Actions roda tudo isso, mais o build da imagem Docker, em cada PR e em cada push para `main` e `develop`.
+> Essas contas existem **só** no banco local criado pelo `seed_demo.py`, nunca em um ambiente publicado. Os dados
+> são inventados (e-mails `@exemplo.com`, celulares `(81) 90000-00xx`) e sempre os mesmos (`random.Random(42)`).
+> O script se recusa a rodar se o arquivo já existir, com `AMBIENTE=producao`, com o Turso configurado ou com
+> `WHATSAPP_ATIVO=true` (os celulares fictícios podem ser de alguém e o seed não pode disparar envios). Nada do
+> app chama o script.
+
+## Testes e qualidade
+
+| Parte | O que roda | Comando |
+|---|---|---|
+| Backend | 663 testes (pytest), lint e formatação (ruff) | `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` |
+| Frontend | 267 testes (Vitest + Testing Library), ESLint, TypeScript e build | `npm test`, `npm run lint`, `npm run typecheck`, `npm run build` |
+
+O GitHub Actions roda três jobs em cada PR e em cada push para `main` e `develop`: backend (ruff + pytest),
+frontend (lint, typecheck, testes e build) e o build da imagem Docker. Antes de abrir um PR com mudança no front,
+`npm run ci:linux` (na pasta `frontend`) repete a verificação do front no mesmo Linux do CI, via Docker.
+
+## Fluxo de trabalho
+
+- **Git Flow:** `feature/*` sai de `develop` e volta por PR; `develop` vai para `main` por uma `release/*`.
+- **Conventional Commits** em português (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `ci:`).
+- **PR revisado com CI verde** antes do merge; a documentação muda no mesmo PR que a regra.
+
+Detalhes em [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## Próximos passos
+
+- Deploy no Render (`release/1.0.0`), com o Turso, backup e o teste do fluxo completo em produção.
+- Envio real pelo WhatsApp, depois da verificação empresarial na Meta e da aprovação dos templates.
+- Abas **Ao vivo** e **Histórico** do admin e a gestão da equipe e dos tipos de lavagem pela tela.
+- Dividir o bundle do front por rota (code splitting).
+
+## Documentação
+
+- [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
+- [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist do PR
+- [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
+
+## Autor
+
+**Kaiky Jefferson Fernandes Lima**
+[linkedin.com/in/kaikyjefferson](https://www.linkedin.com/in/kaikyjefferson) ·
+[github.com/kaikyjefferson0](https://github.com/kaikyjefferson0)
