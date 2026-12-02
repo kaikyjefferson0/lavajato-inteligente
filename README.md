@@ -30,6 +30,7 @@ A API fica em `/api/v1` e a documentação interativa em `/docs`.
 
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist
+- [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
 - [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
 
 ## Configuração
@@ -39,6 +40,30 @@ copy .env.example .env      # no Linux/macOS: cp .env.example .env
 ```
 
 Sem nada preenchido, a API usa um SQLite local em `backend/data/lavajato.db`, criado na primeira subida.
+
+## Avisos por WhatsApp
+
+Os avisos de início e de conclusão da lavagem saem pela **WhatsApp Cloud API** (oficial da Meta), com um botão que
+abre a página pública de acompanhamento do pedido (`/acompanhar/{token}`).
+
+O envio real exige a **verificação empresarial da Meta**: sem ela, até a conta de teste pode ser bloqueada com o
+erro **131031** (*Business Account locked*). Por isso o projeto roda em **modo console por padrão**
+(`WHATSAPP_ATIVO=false`): os avisos vão só para o log da API, ficam como "registrada" e o operador manda cada um
+pelo botão **Enviar pelo WhatsApp** (`wa.me` com o texto e o link prontos), só para clientes que autorizaram.
+
+Com a empresa verificada e os templates aprovados, ative o envio real no `.env`:
+
+```dotenv
+WHATSAPP_ATIVO=true
+WHATSAPP_TOKEN=...
+WHATSAPP_PHONE_NUMBER_ID=...
+WHATSAPP_SEGREDO_APP=...
+WHATSAPP_TOKEN_VERIFICACAO=...
+URL_SITE=https://seu-dominio
+```
+
+Faltando qualquer uma, a API não sobe e o log diz qual. O passo a passo (app na Meta, número de teste, templates,
+webhook e teste local com cloudflared ou ngrok) está em [`docs/WHATSAPP.md`](docs/WHATSAPP.md).
 
 ## Rodar com Docker (recomendado)
 
