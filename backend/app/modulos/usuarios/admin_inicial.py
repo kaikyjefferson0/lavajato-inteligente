@@ -10,7 +10,7 @@
 import logging
 from datetime import datetime
 
-from app.core.banco import Conexao
+from app.core.banco import Conexao, transacao
 from app.core.config import Settings
 from app.modulos.usuarios import repositorio
 from app.modulos.usuarios.regras import normalizar_email, validar_senha
@@ -42,7 +42,7 @@ def garantir_admin_inicial(conexao: Conexao, config: Settings, agora: datetime) 
             "ADMIN_EMAIL já pertence a outra conta; use outro e-mail para o admin"
         )
 
-    with conexao:
+    with transacao(conexao):
         repositorio.criar_usuario(
             conexao, nome="Administrador", email=email, senha=senha, papel="admin", agora=agora
         )

@@ -50,7 +50,7 @@ navegador ──HTTPS──▶ Render (1 contêiner, 1 processo)
                        ├─ /docs          Swagger
                        └─ /*             React compilado (fallback para index.html)
                               │
-                              ├──▶ Turso (SQLite na nuvem, HTTP)    ← produção
+                              ├──▶ Neon (PostgreSQL 18, TLS)         ← produção
                               └──▶ graph.facebook.com (WhatsApp)    ← avisos
 ```
 
@@ -67,7 +67,7 @@ navegador ──HTTPS──▶ Render (1 contêiner, 1 processo)
 | Qualidade do front | ESLint (typescript-eslint) + Vitest + Testing Library | TypeScript fixado em 6.0: o typescript-eslint ainda não suporta o 7 |
 | Back | Python 3.14 + FastAPI + Uvicorn | Gerenciado com **uv** (`pyproject.toml` + `uv.lock`) |
 | Qualidade do back | pytest + ruff (lint e formatação) | |
-| Banco | SQLite local; **Turso** em produção | Migrações versionadas na tabela `schema_migracoes` |
+| Banco | **PostgreSQL 18** (psycopg 3 síncrono + `psycopg_pool`): docker compose no desenvolvimento e nos testes, **Neon** em produção | Migrações versionadas na tabela `schema_migracoes`; o mesmo locale do Neon em todo lugar (provedor `builtin`, `C.UTF-8`) |
 | Tempo real | SSE em `GET /api/v1/eventos` | Hub em memória: exige 1 processo |
 | Notificação | WhatsApp Cloud API (oficial da Meta) | Modelos aprovados pela Meta |
 | Entrega | Docker multi-stage, docker-compose (dev), GitHub Actions, Render | |
@@ -83,7 +83,7 @@ navegador ──HTTPS──▶ Render (1 contêiner, 1 processo)
 | A1 | **Existe agendamento** com data e horário. O cliente só entra na fila quando o operador faz o **check-in** ("Chegou"). |
 | A2 | `chegada_em` = horário do check-in. A fila ordena por ela. |
 | A3 | Capacidade de cada horário = **vagas** configuradas. As vagas também limitam quantos carros ficam `em_lavagem` ao mesmo tempo. |
-| A4 | Fuso **America/Recife**. Tudo gravado em ISO 8601 UTC; convertido só para exibir e para definir "hoje". |
+| A4 | Fuso **America/Recife**. Tudo gravado em UTC (`TIMESTAMPTZ`, sessão do banco em UTC); a API devolve ISO 8601 com `+00:00`; convertido só para exibir e para definir "hoje". |
 | A5 | Dinheiro em **centavos** (`INTEGER`). |
 | A6 | API REST versionada em `/api/v1`, documentação em `/docs`. Uma URL responde de acordo com o papel. |
 | A7 | Sessão em cookie `HttpOnly` + `SameSite=Lax` (+ `Secure` em produção) com token opaco; o **hash** do token fica em `sessoes`. Senha com `hashlib.scrypt`. |
@@ -144,13 +144,13 @@ lavajato-inteligente/
 ├── backend/                     FastAPI (uv)
 │   ├── pyproject.toml, uv.lock
 │   ├── app/
-│   │   ├── main.py              criar_app(), lifespan (migrações), router /api/v1, front estático
+│   │   ├── main.py              criar_app(), lifespan (pool e migrações), router /api/v1, front estático
 │   │   ├── core/                infraestrutura comum
 │   │   │   ├── config.py        Settings (variáveis de ambiente)
 │   │   │   ├── erros.py         ErroApp e o formato {"erro": {...}}
-│   │   │   ├── banco.py         SQLite local ou Turso (ConexaoTurso), get_conexao
+│   │   │   ├── banco.py         PostgreSQL: pool, conectar, transacao(_imediata), get_conexao
 │   │   │   ├── migracoes.py     executor das migrações
-│   │   │   ├── esquema.py       lista MIGRACOES (tabelas, índices, dados iniciais)
+│   │   │   ├── esquema.py       lista MIGRACOES (v1: tabelas, índices, dados iniciais)
 │   │   │   ├── estaticos.py     React compilado com fallback para index.html (nunca em /api)
 │   │   │   ├── seguranca.py     scrypt, token de sessão e hash SHA-256
 │   │   │   ├── relogio.py       o "agora" das rotas (dependência; os testes trocam por um relógio fixo)
@@ -170,7 +170,8 @@ lavajato-inteligente/
 │   │       └── configuracoes/   leitura tipada e escrita com histórico (repositorio.py), o interruptor da
 │   │                            previsão (previsao.py: pendências e desligamento automático), a chave PIX
 │   │                            (pix.py: validação por tipo e formatação), GET e PATCH /configuracoes
-│   └── tests/
+│   ├── scripts/seed_demo.py     banco de demonstração (cria um banco novo no Postgres local)
+│   └── tests/                   contra um PostgreSQL real (banco por execução, TRUNCATE entre testes)
 ├── frontend/                    Vite + React + TS
 │   ├── src/
 │   │   ├── index.css            tokens (seção 15)
@@ -191,7 +192,7 @@ lavajato-inteligente/
 ├── config/                      mensagens-bot.json: iniciou, concluiu e entrega (seção 13)
 ├── docs/                        ARQUITETURA.md (este), PLANO-REFERENCIA.md
 ├── Dockerfile                   multi-stage: front → api-dev → produção
-├── docker-compose.yml           desenvolvimento
+├── docker-compose.yml           desenvolvimento: db (PostgreSQL 18), api e web
 ├── .github/                     CI e modelo de PR
 └── .env.example
 ```
@@ -368,7 +369,7 @@ no balcão: o texto pronto para o operador copiar (D10).
 "forma_pagamento": <a que foi desfeita>}` e retira o agradecimento do chat. Também recusa se a conta ou a placa já têm
 outro pedido ativo (o cliente agendou de novo nesses 2 minutos): voltar a `concluido` daria dois pedidos ativos (P2).
 Fora disso → **409** `desfazer_indisponivel`, com o motivo na mensagem. A conferência roda de novo dentro da trava
-(`BEGIN IMMEDIATE`). Na tela, o aviso "Entregue — <nome> (<placa>) · <forma>" traz **Desfazer** por 10 s.
+(`transacao_imediata`). Na tela, o aviso "Entregue — <nome> (<placa>) · <forma>" traz **Desfazer** por 10 s.
 
 **Desfazer o "Concluir"** (`concluido → em_lavagem`, só operador e admin): no PR do tempo real, "Concluir" vai avisar o
 cliente (chat e WhatsApp), então o engano precisa ser corrigível na hora. Mesmo padrão do desfazer o check-in: só se o
@@ -433,7 +434,7 @@ Recusa de `PATCH .../status`:
 `GET /horarios-disponiveis`, `GET /atendimentos` e `GET /atendimentos/{id}`. Motivo: o Render free dorme
 e uma tarefa periódica pararia junto; com a varredura antes de cada leitura, ninguém vê um `agendado`
 vencido, e o comportamento fica testável com o relógio fixo. É idempotente (`UPDATE ... WHERE status =
-'agendado'`, numa transação `BEGIN IMMEDIATE`) e, quando não há vencidos, faz só um `SELECT ... LIMIT 1`.
+'agendado'`, numa `transacao_imediata`) e, quando não há vencidos, faz só um `SELECT ... LIMIT 1`.
 
 O não compareceu manual (P5) grava o operador no evento e `detalhe = {"motivo": "manual"}`; só no dia agendado e a
 partir do horário marcado (6.2).
@@ -458,9 +459,11 @@ cliente entendia que 16:01 ainda era pontual.
 - Dia fora de `dias_semana` ou horário fora de `[abertura, fechamento)` → **422** `fora_do_funcionamento`.
 - Ocupam vaga do horário: `agendado`, `aguardando`, `em_lavagem`, `concluido`, `entregue`.
   Liberam: `cancelado` e `nao_compareceu`.
-- A checagem "ocupados < vagas" e o `INSERT`/`UPDATE` ficam **na mesma transação** (`BEGIN IMMEDIATE`,
-  `core/banco.py: transacao_imediata`). Lotado → **409** `horario_lotado`. Na remarcação, o próprio atendimento
-  não conta contra ele mesmo. Há um teste com duas requisições simultâneas pela última vaga (uma 201, outra 409).
+- A checagem "ocupados < vagas" e o `INSERT`/`UPDATE` ficam **na mesma transação**
+  (`core/banco.py: transacao_imediata`: `pg_advisory_xact_lock` global, que serializa as escritas que conferem
+  antes de gravar; no READ COMMITTED do Postgres, sem a trava, duas requisições veriam a mesma vaga livre). Lotado → **409** `horario_lotado`. Na remarcação, o próprio atendimento
+  não conta contra ele mesmo. Há testes com duas requisições simultâneas (threads, contra o Postgres) pela última vaga (uma 201, outra
+  409 `horario_lotado`) e pela mesma placa (409 `placa_ativa`, nunca 500).
 - Ordem das validações: data fora da janela → dia fechado ou horário fora da grade → início antes de
   agora + antecedência → P2 (`pedido_ativo`, `placa_ativa`) → capacidade.
 - Placa: maiúsculas, sem hífen nem espaço; padrão antigo `ABC1234` ou Mercosul `ABC1D23` (senão **422** no campo
@@ -523,7 +526,7 @@ O motivo de cada posição, mostrado ao operador em linguagem simples:
 | `vez_dos_antigos` | Antigo chamado porque os últimos N foram novos | "Vez dos clientes que já vieram" |
 | `ordem_de_chegada` | Ninguém foi passado para trás (só novos, só antigos, ou o novo já era o primeiro a chegar) | "Ordem de chegada" |
 
-**`POST /fila/proximo`** (operador e admin): numa transação `BEGIN IMMEDIATE`, lê as configurações, recalcula a ordem,
+**`POST /fila/proximo`** (operador e admin): numa `transacao_imediata` (advisory lock), lê as configurações, recalcula a ordem,
 conta os `em_lavagem` e faz `aguardando → em_lavagem` do primeiro com `iniciado_em = agora`. O evento guarda
 `detalhe = {"motivo", "posicao"}`. Fila vazia → **409** `fila_vazia`; `em_lavagem ≥ vagas` → **409** `vagas_cheias`
 (D8, "Todas as vagas estão ocupadas (2 de 2)"). Dois operadores tocando juntos ficam em fila na trava: o segundo já
@@ -630,8 +633,12 @@ no cartão Próximo da fila (o leitor de tela lê "Termina por volta das 14:35")
 
 ## 9. Modelo de dados
 
-Convenções: datas em `TEXT` ISO 8601 UTC com `+00:00` (comparação de texto funciona); dinheiro em
-`*_centavos INTEGER`; booleanos `INTEGER` 0/1 com `CHECK`; nada é apagado (status e `ativo`).
+Convenções (PostgreSQL): instantes em `TIMESTAMPTZ` (UTC; o app os lê como texto ISO com `+00:00` e sem
+microssegundos, igual à API de antes); `data_agendada` em `DATE`; `horario_agendado` em `TEXT` `HH:MM` com
+`CHECK` de formato; dinheiro em `*_centavos INTEGER`; `BOOLEAN` de verdade; ids `BIGINT GENERATED ALWAYS AS
+IDENTITY`; `notificacoes.parametros` e `atendimento_eventos.detalhe` em `JSONB` (gravados com `Jsonb`); nada é
+apagado (status e `ativo`). Nomes de pessoa ordenam com `COLLATE "pt-BR-x-icu"` (Álvaro, Bruno, érica, Zé): o
+locale do banco é `C.UTF-8` (provedor `builtin`, igual ao Neon), que sozinho poria o "é" depois do "Z".
 
 ### 9.0 Controle de migrações (já existe)
 
@@ -639,220 +646,243 @@ Convenções: datas em `TEXT` ISO 8601 UTC com `+00:00` (comparação de texto f
 CREATE TABLE schema_migracoes (
   versao      INTEGER PRIMARY KEY,
   nome        TEXT NOT NULL,
-  aplicada_em TEXT NOT NULL
+  aplicada_em TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
 
-Executor em `backend/app/core/migracoes.py`, lista oficial em `backend/app/core/esquema.py`: versões 1, 2, 3… sem buraco; cada migração em uma
-transação (`BEGIN IMMEDIATE`); uma migração aplicada **nunca** é editada; banco à frente do código
-impede a subida. Um comando SQL por item (o Turso não executa scripts com vários `;`). Os testes montam
-o banco pelo **mesmo** executor.
+Executor em `backend/app/core/migracoes.py`, lista oficial em `backend/app/core/esquema.py`: versões 1, 2, 3… sem
+buraco; cada migração numa transação (o DDL do Postgres é transacional: falhou, nada fica pela metade); uma
+migração aplicada **nunca** é editada; banco à frente do código impede a subida. O executor segura um
+`pg_advisory_lock` de sessão enquanto roda: duas instâncias subindo juntas migram uma vez só (há teste). Sem
+Alembic: o executor próprio tem poucas linhas e os testes montam o banco pelo **mesmo** executor.
+
+Na troca do SQLite pelo PostgreSQL, as dez migrações do SQLite (v1–v10) viraram **uma** `v1` consolidada
+("esquema inicial"), já com tudo o que elas criavam: não havia banco de produção a preservar.
 
 ### 9.1 Tabelas de negócio (PR "banco e migrações de negócio")
 
-Código em `backend/app/core/esquema.py` (lista `MIGRACOES`, uma migração por assunto). Os dados
-iniciais usam `INSERT OR IGNORE` sobre uma chave única (`servicos.nome`, `configuracoes.chave`):
-mesmo repetido, o comando não duplica nada. As datas dos dados iniciais vêm do próprio banco
-(`strftime('%Y-%m-%dT%H:%M:%S+00:00', 'now')`), no mesmo formato ISO UTC do Python.
+Código em `backend/app/core/esquema.py` (`V1_ESQUEMA_INICIAL`). Os dados iniciais usam
+`INSERT ... ON CONFLICT DO NOTHING` sobre uma chave única (`servicos.nome`, `configuracoes.chave`): mesmo
+repetido, o comando não duplica nada (os testes os regravam depois de cada `TRUNCATE`). As datas dos dados
+iniciais vêm do próprio banco (`date_trunc('second', now())`).
+
+O esquema atual, como está na v1 (os comentários de cada tabela ficam no código):
 
 ```sql
--- v1: usuários e sessões
 CREATE TABLE usuarios (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   nome TEXT NOT NULL,
-  email TEXT NOT NULL,                         -- minúsculas
-  celular TEXT,                                -- E.164: +5581999999999
-  whatsapp_consentimento INTEGER NOT NULL DEFAULT 0 CHECK (whatsapp_consentimento IN (0,1)),
-  whatsapp_consentimento_em TEXT,
+  email TEXT NOT NULL,
+  celular TEXT,
+  whatsapp_consentimento BOOLEAN NOT NULL DEFAULT FALSE,
+  whatsapp_consentimento_em TIMESTAMPTZ,
   senha_hash TEXT NOT NULL,
   papel TEXT NOT NULL CHECK (papel IN ('cliente','operador','admin')),
-  ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0,1)),
-  criado_por_id INTEGER REFERENCES usuarios(id),
-  criado_em TEXT NOT NULL,
-  atualizado_em TEXT NOT NULL,
+  ativo BOOLEAN NOT NULL DEFAULT TRUE,
+  -- Senha provisória (operador criado pelo admin): só libera a API depois da troca.
+  deve_trocar_senha BOOLEAN NOT NULL DEFAULT FALSE,
+  criado_por_id BIGINT REFERENCES usuarios(id),
+  criado_em TIMESTAMPTZ NOT NULL,
+  atualizado_em TIMESTAMPTZ NOT NULL,
   CHECK (email = lower(email)),
   CHECK (papel <> 'cliente' OR celular IS NOT NULL),
-  CHECK (celular IS NULL OR (celular GLOB '+[1-9]*' AND length(celular) BETWEEN 8 AND 16))
+  CONSTRAINT usuarios_celular_e164 CHECK (celular IS NULL OR celular ~ '^\+[1-9][0-9]{6,14}$')
 );
+
 CREATE UNIQUE INDEX idx_usuarios_email ON usuarios(email);
 
 CREATE TABLE sessoes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  usuario_id INTEGER NOT NULL REFERENCES usuarios(id),
-  token_hash TEXT NOT NULL UNIQUE,             -- sha256 do token
-  criada_em TEXT NOT NULL,
-  expira_em TEXT NOT NULL,
-  ultimo_uso_em TEXT NOT NULL
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  usuario_id BIGINT NOT NULL REFERENCES usuarios(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  criada_em TIMESTAMPTZ NOT NULL,
+  expira_em TIMESTAMPTZ NOT NULL,
+  ultimo_uso_em TIMESTAMPTZ NOT NULL
 );
-CREATE INDEX idx_sessoes_usuario ON sessoes(usuario_id);
-CREATE INDEX idx_sessoes_expira ON sessoes(expira_em);         -- limpeza das vencidas
 
--- v2: tipos de lavagem
---     + 3 de exemplo: simples (R$ 30, 30 min), completa (R$ 50, 60 min), completa com cera (R$ 80, 90 min)
+CREATE INDEX idx_sessoes_usuario ON sessoes(usuario_id);
+
+CREATE INDEX idx_sessoes_expira ON sessoes(expira_em);
+
 CREATE TABLE servicos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   nome TEXT NOT NULL,
   descricao TEXT NOT NULL DEFAULT '',
-  preco_centavos INTEGER NOT NULL CHECK (typeof(preco_centavos) = 'integer' AND preco_centavos >= 0),
-  duracao_min INTEGER CHECK (duracao_min IS NULL OR (typeof(duracao_min) = 'integer' AND duracao_min > 0)),
-  ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0,1)),
+  preco_centavos INTEGER NOT NULL CHECK (preco_centavos >= 0),
+  duracao_min INTEGER CHECK (duracao_min IS NULL OR duracao_min > 0),
+  ativo BOOLEAN NOT NULL DEFAULT TRUE,
   ordem INTEGER NOT NULL DEFAULT 0,
-  criado_em TEXT NOT NULL,
-  atualizado_em TEXT NOT NULL
+  criado_em TIMESTAMPTZ NOT NULL,
+  atualizado_em TIMESTAMPTZ NOT NULL
 );
+
 CREATE UNIQUE INDEX idx_servicos_nome ON servicos(nome);
 
--- v3: atendimentos (app + balcão) e histórico
+CREATE TABLE servicos_historico (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  servico_id BIGINT NOT NULL REFERENCES servicos(id),
+  campo TEXT NOT NULL,
+  valor_anterior TEXT,
+  valor_novo TEXT,
+  alterado_em TIMESTAMPTZ NOT NULL,
+  usuario_id BIGINT REFERENCES usuarios(id)
+);
+
+CREATE INDEX idx_serv_hist_servico ON servicos_historico(servico_id, alterado_em);
+
+CREATE INDEX idx_serv_hist_em ON servicos_historico(alterado_em);
+
 CREATE TABLE atendimentos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   origem TEXT NOT NULL CHECK (origem IN ('app','balcao')),
-  usuario_id INTEGER REFERENCES usuarios(id),  -- NULL = balcão sem conta
-  criado_por_id INTEGER NOT NULL REFERENCES usuarios(id),
-  -- cópias do momento (o histórico não muda se a conta ou o tipo mudarem)
+  usuario_id BIGINT REFERENCES usuarios(id),
+  criado_por_id BIGINT NOT NULL REFERENCES usuarios(id),
   nome_cliente TEXT NOT NULL,
-  celular TEXT CHECK (celular IS NULL        -- E.164; opcional no balcão
-                      OR (celular GLOB '+[1-9]*' AND length(celular) BETWEEN 8 AND 16)),
-  whatsapp_consentimento INTEGER NOT NULL DEFAULT 0 CHECK (whatsapp_consentimento IN (0,1)),
-  placa TEXT NOT NULL,                         -- normalizada: ABC1D23 / ABC1234
+  celular TEXT CONSTRAINT atendimentos_celular_e164 CHECK (celular IS NULL OR celular ~ '^\+[1-9][0-9]{6,14}$'),
+  whatsapp_consentimento BOOLEAN NOT NULL DEFAULT FALSE,
+  placa TEXT NOT NULL,
   modelo TEXT NOT NULL,
-  servico_id INTEGER NOT NULL REFERENCES servicos(id),
+  servico_id BIGINT NOT NULL REFERENCES servicos(id),
   servico_nome TEXT NOT NULL,
-  preco_centavos INTEGER NOT NULL CHECK (typeof(preco_centavos) = 'integer' AND preco_centavos >= 0),
+  preco_centavos INTEGER NOT NULL CHECK (preco_centavos >= 0),
   duracao_min INTEGER,
-  -- agenda
-  agendado_para TEXT,                          -- ISO UTC do horário marcado
-  data_agendada TEXT NOT NULL,                 -- AAAA-MM-DD em Recife: dia da fila (no balcão, o dia da chegada)
-  horario_agendado TEXT,                       -- HH:MM em Recife; NULL no balcão
-  -- fluxo
-  status TEXT NOT NULL CHECK (status IN
-    ('agendado','aguardando','em_lavagem','concluido','entregue','cancelado','nao_compareceu')),
-  cliente_novo INTEGER CHECK (cliente_novo IN (0,1)),   -- cópia gravada no check-in
-  chegada_em TEXT,                             -- check-in
-  iniciado_em TEXT, concluido_em TEXT, entregue_em TEXT,
-  cancelado_em TEXT, nao_compareceu_em TEXT,
+  agendado_para TIMESTAMPTZ,
+  data_agendada DATE NOT NULL,
+  horario_agendado TEXT
+    CHECK (horario_agendado IS NULL OR horario_agendado ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+  status TEXT NOT NULL CHECK (status IN ('agendado','aguardando','em_lavagem',
+    'concluido','entregue','cancelado','nao_compareceu')),
+  cliente_novo BOOLEAN,
+  chegada_em TIMESTAMPTZ,
+  iniciado_em TIMESTAMPTZ,
+  concluido_em TIMESTAMPTZ,
+  entregue_em TIMESTAMPTZ,
+  cancelado_em TIMESTAMPTZ,
+  nao_compareceu_em TIMESTAMPTZ,
   forma_pagamento TEXT CHECK (forma_pagamento IN ('pix','dinheiro','debito','credito')),
-  criado_em TEXT NOT NULL,
-  atualizado_em TEXT NOT NULL,
+  -- Link público de acompanhamento (secrets.token_urlsafe), gerado no check-in.
+  token_acompanhamento TEXT,
+  criado_em TIMESTAMPTZ NOT NULL,
+  atualizado_em TIMESTAMPTZ NOT NULL,
   CHECK (origem <> 'app'
-         OR (usuario_id IS NOT NULL AND agendado_para IS NOT NULL AND horario_agendado IS NOT NULL)),
+         OR (usuario_id IS NOT NULL AND agendado_para IS NOT NULL
+             AND horario_agendado IS NOT NULL)),
   CHECK (status IN ('agendado','cancelado','nao_compareceu')
          OR (chegada_em IS NOT NULL AND cliente_novo IS NOT NULL)),
-  CHECK (status <> 'entregue' OR (entregue_em IS NOT NULL AND forma_pagamento IS NOT NULL))
+  CHECK (status <> 'entregue'
+         OR (entregue_em IS NOT NULL AND forma_pagamento IS NOT NULL))
 );
-CREATE INDEX idx_atend_data_agendada ON atendimentos(data_agendada, horario_agendado, status);
+
+CREATE INDEX idx_atend_data_agendada
+  ON atendimentos(data_agendada, horario_agendado, status);
+
 CREATE INDEX idx_atend_status_chegada ON atendimentos(status, chegada_em);
+
 CREATE INDEX idx_atend_iniciado ON atendimentos(iniciado_em);
+
 CREATE INDEX idx_atend_entregue ON atendimentos(entregue_em);
+
 CREATE INDEX idx_atend_placa ON atendimentos(placa);
+
 CREATE INDEX idx_atend_usuario ON atendimentos(usuario_id);
--- P2: um pedido ativo por conta e um atendimento ativo por placa
+
 CREATE UNIQUE INDEX idx_atend_usuario_ativo ON atendimentos(usuario_id)
   WHERE usuario_id IS NOT NULL AND status IN ('agendado','aguardando','em_lavagem','concluido');
+
 CREATE UNIQUE INDEX idx_atend_placa_ativa ON atendimentos(placa)
   WHERE status IN ('agendado','aguardando','em_lavagem','concluido');
 
+CREATE UNIQUE INDEX idx_atend_token ON atendimentos(token_acompanhamento)
+  WHERE token_acompanhamento IS NOT NULL;
+
 CREATE TABLE atendimento_eventos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  atendimento_id BIGINT NOT NULL REFERENCES atendimentos(id),
   tipo TEXT NOT NULL CHECK (tipo IN ('criado','status','remarcado')),
   status_de TEXT,
   status_para TEXT,
-  em TEXT NOT NULL,
-  usuario_id INTEGER REFERENCES usuarios(id),  -- NULL = sistema (ex.: nao_compareceu automático)
-  detalhe TEXT                                 -- JSON: {"de": "...", "para": "..."} na remarcação, forma de pagamento
+  em TIMESTAMPTZ NOT NULL,
+  usuario_id BIGINT REFERENCES usuarios(id),
+  detalhe JSONB
 );
+
 CREATE INDEX idx_eventos_atend ON atendimento_eventos(atendimento_id, em);
+
 CREATE INDEX idx_eventos_em ON atendimento_eventos(em);
+
 CREATE INDEX idx_eventos_usuario ON atendimento_eventos(usuario_id, em);
 
--- v4: configurações (chave/valor, validadas no Python) e histórico de mudanças
---     + as linhas da tabela 9.2
 CREATE TABLE configuracoes (
   chave TEXT PRIMARY KEY,
   valor TEXT NOT NULL,
-  atualizado_em TEXT NOT NULL,
-  atualizado_por_id INTEGER REFERENCES usuarios(id)
+  atualizado_em TIMESTAMPTZ NOT NULL,
+  atualizado_por_id BIGINT REFERENCES usuarios(id)
 );
 
-CREATE TABLE configuracoes_historico (         -- "Histórico de mudanças" do admin
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+CREATE TABLE configuracoes_historico (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   chave TEXT NOT NULL REFERENCES configuracoes(chave),
   valor_anterior TEXT,
   valor_novo TEXT NOT NULL,
-  alterado_em TEXT NOT NULL,
-  usuario_id INTEGER REFERENCES usuarios(id)
+  alterado_em TIMESTAMPTZ NOT NULL,
+  usuario_id BIGINT REFERENCES usuarios(id),
+  motivo TEXT
 );
+
 CREATE INDEX idx_config_hist_em ON configuracoes_historico(alterado_em);
+
 CREATE INDEX idx_config_hist_chave ON configuracoes_historico(chave, alterado_em);
 
--- v9 (PR "tempo real e chatbot"): mensagem retirada, PIX usado no envio e as chaves do PIX
--- ALTER TABLE mensagens_bot ADD COLUMN retirada_em TEXT;   -- desfazer o Iniciar/Concluir retira (não apaga)
--- ALTER TABLE mensagens_bot ADD COLUMN pix_chave TEXT;     -- a chave usada no envio ("Copiar chave PIX")
--- ALTER TABLE mensagens_bot ADD COLUMN pix_tipo TEXT CHECK (pix_tipo IS NULL OR pix_tipo IN
---   ('celular','email','cpf_cnpj','aleatoria'));
--- ALTER TABLE mensagens_bot ADD COLUMN pix_nome TEXT;
--- CREATE INDEX idx_msg_atend_tipo ON mensagens_bot(atendimento_id, tipo, retirada_em);
--- INSERT OR IGNORE INTO configuracoes: pix_chave, pix_tipo e pix_nome com valor '' (vazias)
-
--- v8 (PR "tempo previsto"): histórico dos tipos de lavagem (configuracoes_historico.chave aponta para configuracoes)
--- CREATE TABLE servicos_historico (id, servico_id → servicos, campo, valor_anterior, valor_novo, alterado_em, usuario_id → usuarios)
--- CREATE INDEX idx_serv_hist_servico ON servicos_historico(servico_id, alterado_em)
--- CREATE INDEX idx_serv_hist_em ON servicos_historico(alterado_em)
-
--- v7 (PR "tempo previsto"): motivo da mudança feita pelo sistema
--- ALTER TABLE configuracoes_historico ADD COLUMN motivo TEXT;   -- ex.: "desligada automaticamente" (usuario_id NULL)
-
--- v6 (PR "autenticação e perfis"): senha provisória
--- ALTER TABLE usuarios ADD COLUMN deve_trocar_senha INTEGER NOT NULL DEFAULT 0
---   CHECK (deve_trocar_senha IN (0,1));   -- 1 = só libera a API depois de trocar a senha
-
--- v5: chat do bot e notificações
 CREATE TABLE mensagens_bot (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
-  usuario_id INTEGER REFERENCES usuarios(id),  -- NULL no balcão
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  atendimento_id BIGINT NOT NULL REFERENCES atendimentos(id),
+  usuario_id BIGINT REFERENCES usuarios(id),
   tipo TEXT NOT NULL CHECK (tipo IN ('agendado','check_in','iniciou','concluiu','entrega')),
-                                               -- o app grava só iniciou, concluiu e entrega
-  texto TEXT NOT NULL,                         -- já montado
-  criado_em TEXT NOT NULL
+  texto TEXT NOT NULL,
+  criado_em TIMESTAMPTZ NOT NULL,
+  retirada_em TIMESTAMPTZ,
+  pix_chave TEXT,
+  pix_tipo TEXT
+    CHECK (pix_tipo IS NULL OR pix_tipo IN ('celular','email','cpf_cnpj','aleatoria')),
+  pix_nome TEXT
 );
+
 CREATE INDEX idx_msg_usuario ON mensagens_bot(usuario_id, criado_em);
+
 CREATE INDEX idx_msg_atend ON mensagens_bot(atendimento_id);
 
--- v10 (PR "WhatsApp"): a `notificacoes` da v5 (nunca usada) foi recriada como outbox (seção 12.1).
+CREATE INDEX idx_msg_atend_tipo ON mensagens_bot(atendimento_id, tipo, retirada_em);
+
 CREATE TABLE notificacoes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  atendimento_id BIGINT NOT NULL REFERENCES atendimentos(id),
   tipo TEXT NOT NULL CHECK (tipo IN ('iniciou','concluiu','entrega')),
-  telefone TEXT,                               -- E.164 sem o "+" (5581999999999); NULL sem celular
-  template TEXT NOT NULL,                      -- nome do template aprovado na Meta
-  parametros TEXT NOT NULL DEFAULT '{}',       -- JSON: {"corpo": [...], "botao": token | null}
+  telefone TEXT CHECK (telefone IS NULL OR telefone ~ '^[1-9][0-9]*$'),
+  template TEXT NOT NULL,
+  parametros JSONB NOT NULL DEFAULT '{}'::jsonb,
   status TEXT NOT NULL CHECK (status IN ('pendente','registrada','enviada','entregue',
     'lida','falhou','ignorada')),
-  wamid TEXT,                                  -- id da mensagem na Meta
+  wamid TEXT,
   tentativas INTEGER NOT NULL DEFAULT 0 CHECK (tentativas >= 0),
-  erro_codigo TEXT,                            -- código da Meta (131031...) ou o motivo da ignorada
-  erro TEXT,                                   -- em linguagem simples, para o card do operador
-  criado_em TEXT NOT NULL,
-  atualizado_em TEXT NOT NULL,
-  CHECK (telefone IS NULL OR telefone GLOB '[1-9]*')
+  erro_codigo TEXT,
+  erro TEXT,
+  criado_em TIMESTAMPTZ NOT NULL,
+  atualizado_em TIMESTAMPTZ NOT NULL
 );
+
 CREATE INDEX idx_notif_status ON notificacoes(status, criado_em);
+
 CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id, id);
+
 CREATE UNIQUE INDEX idx_notif_wamid ON notificacoes(wamid) WHERE wamid IS NOT NULL;
 
--- v10: o número como a Meta o identifica (pode vir sem o 9 depois do DDD).
 CREATE TABLE whatsapp_contatos (
   telefone TEXT PRIMARY KEY,
   wa_id TEXT NOT NULL,
-  atualizado_em TEXT NOT NULL
+  atualizado_em TIMESTAMPTZ NOT NULL
 );
-CREATE INDEX idx_contatos_wa_id ON whatsapp_contatos(wa_id);
 
--- v10: link público de acompanhamento (seção 12.6).
-ALTER TABLE atendimentos ADD COLUMN token_acompanhamento TEXT;
-CREATE UNIQUE INDEX idx_atend_token ON atendimentos(token_acompanhamento)
-  WHERE token_acompanhamento IS NOT NULL;
+CREATE INDEX idx_contatos_wa_id ON whatsapp_contatos(wa_id);
 ```
 
 O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
@@ -862,12 +892,11 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | `origem`: `'agendamento'` → `'app'` | Nome definido para a feature: o cliente agenda pelo app; o outro valor continua `balcao` |
 | `data_local`/`horario_local` → `data_agendada`/`horario_agendado` | Nome definido para a feature. No balcão, `data_agendada` é o dia da chegada (a fila é sempre do dia) e `horario_agendado` fica `NULL` |
 | Agendamento pelo app exige também `horario_agendado` | Sem horário não há como contar a vaga do horário (seção 6.5) |
-| `typeof(...) = 'integer'` em `preco_centavos` e `duracao_min` | `INTEGER` no SQLite aceita `49.9` ou texto sem reclamar; o CHECK garante centavos inteiros |
-| `CHECK (email = lower(email))` e tamanho do E.164 (8 a 16 caracteres) | O banco recusa o que o Python deveria ter normalizado |
+| `CHECK (email = lower(email))` e E.164 por expressão regular (`^\+[1-9][0-9]{6,14}$`) | O banco recusa o que o Python deveria ter normalizado |
 | Tabela nova `configuracoes_historico` | Histórico de mudanças de configuração na aba do admin (seção 14); `configuracoes` só guarda o valor atual |
 | Índice `idx_sessoes_expira` | Limpeza das sessões vencidas sem varrer a tabela |
 | `whatsapp_avisos` em texto separado por vírgula (`concluiu,entrega`) | Mesmo formato de `dias_semana`; os nomes são os tipos de `mensagens_bot.tipo` |
-| `vagas` passa de `1` para `2`; `previsao_ativa` guardada como `0`/`1` | Valores iniciais definidos para a feature; booleanos seguem a convenção 0/1 |
+| `vagas` passa de `1` para `2`; `previsao_ativa` guardada como `0`/`1` | Valores iniciais definidos para a feature; `configuracoes` é chave/valor em texto, então o interruptor continua `0`/`1` (as colunas booleanas das tabelas são `BOOLEAN`) |
 
 ### 9.2 Configurações (linhas iniciais)
 
@@ -882,12 +911,12 @@ O que mudou no modelo no PR "banco e migrações de negócio", e por quê:
 | `dias_semana` | `1,2,3,4,5,6` | ISO, 1 = segunda (P1) | todos |
 | `antecedencia_min` | `30` | 0–1440 (P3) | todos |
 | `horizonte_dias` | `30` | 1–365 (P3) | todos |
-| `whatsapp_avisos` | `iniciou,concluiu` (v10; a v4 gravou `concluiu,entrega`) | subconjunto de `iniciou`, `concluiu`, `entrega`, separados por vírgula (o `PATCH` só aceita esses 3; a leitura ainda tolera os 5 tipos de `mensagens_bot.tipo`) | admin |
+| `whatsapp_avisos` | `iniciou,concluiu` | subconjunto de `iniciou`, `concluiu`, `entrega`, separados por vírgula (o `PATCH` só aceita esses 3; a leitura ainda tolera os 5 tipos de `mensagens_bot.tipo`) | admin |
 | `pix_chave` | vazio | normalizada pelo tipo (celular E.164, e-mail minúsculo, CPF/CNPJ só dígitos, aleatória UUID minúsculo); vazio = sem PIX | admin (o cliente só a vê dentro da mensagem do bot) |
 | `pix_tipo` | vazio | `celular`, `email`, `cpf_cnpj` ou `aleatoria` | admin |
 | `pix_nome` | vazio | nome de quem recebe, 2 a 80 caracteres (obrigatório com chave) | admin |
 
-As chaves do PIX ficam fora de `CONFIGURACOES_PADRAO` (que monta a v4, já aplicada): entram pela v9.
+As chaves do PIX ficam em `CONFIGURACOES_PIX`, separadas de `CONFIGURACOES_PADRAO`; as duas entram nos dados iniciais da v1.
 
 ---
 
@@ -930,7 +959,7 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | Método | Rota | Público | Cliente | Operador | Admin | Observação |
 |---|---|---|---|---|---|---|
 | GET | `/health` | ✅ | ✅ | ✅ | ✅ | `{"status":"ok"}` |
-| GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair ou faltar tabela (`banco_incompleto`); health check do Render |
+| GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair, faltar tabela (`banco_incompleto`) ou o pool esgotar; para conferir à mão (o Render usa `/health`, que não toca no banco) |
 | POST | `/sessoes` | ✅ | ✅ | ✅ | ✅ | Login. 201, grava o cookie, devolve `{usuario, destino}` |
 | GET | `/sessoes/atual` | ✅ | ✅ | ✅ | ✅ | Há sessão? Sempre 200: `{autenticado, usuario}` |
 | DELETE | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Logout, 204 (liberada com a troca de senha pendente) |
@@ -952,7 +981,7 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 | PATCH | `/atendimentos/{id}` | — | 🔸 próprio, remarcar em `agendado` | ❌ | ❌ | `{data, horario}`; mesmas validações do agendamento; fora de `agendado` → 409 `transicao_invalida` |
 | PATCH | `/atendimentos/{id}/status` | — | 🔸 próprio: `agendado → cancelado` | ✅ tabela 6.2 | ✅ | `{status, status_atual?, forma_pagamento?}`; 403/409/422 conforme 6.2; `aguardando → em_lavagem` dá 409 (use `/fila/proximo`); `em_lavagem → aguardando`, `concluido → em_lavagem` e `entregue → concluido` são os desfazer do Iniciar, do Concluir e da entrega; `→ entregue` exige `forma_pagamento` (422 `pagamento_obrigatorio`). A resposta tem também `entregue_em`, `forma_pagamento` e, só na entrega do balcão, `mensagem_entrega` (o texto para copiar) |
 | GET | `/fila` | — | 🔸 `{visao: "cliente", meu: {atendimento_id, status, posicao, previsto, minutos_restantes, atrasado} \| null, previsao_ativa}`: só o próprio pedido ativo (`posicao` só em `aguardando`; previsão só em `aguardando` e `em_lavagem`), nada de outro cliente | ✅ `{visao: "equipe", ordem: [{posicao, motivo, atendimento, previsto, atrasado}], em_lavagem: [atendimento + previsto, atrasado], concluidos: [atendimento + valor_a_cobrar_centavos] (todo concluído ainda não entregue, de qualquer dia, o mais recente primeiro), vagas, prioridade_n, previsao_ativa}` | ✅ | Ordem de `calcular_ordem_da_fila` (seção 7) e previsão de `calcular_previsao` (seção 8); com a previsão desligada, os campos da previsão vêm nulos. Confere o desligamento automático |
-| POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | "Iniciar lavagem": `{atendimento_id_esperado?}`; inicia o 1º da ordem (`BEGIN IMMEDIATE`) e devolve o atendimento; 409 `fila_vazia` / `vagas_cheias` / `status_mudou` (o 1º não é o esperado) |
+| POST | `/fila/proximo` | — | ❌ | ✅ | ✅ | "Iniciar lavagem": `{atendimento_id_esperado?}`; inicia o 1º da ordem (`transacao_imediata`) e devolve o atendimento; 409 `fila_vazia` / `vagas_cheias` / `status_mudou` (o 1º não é o esperado) |
 | GET | `/mensagens` | — | 🔸 chat do próprio atendimento ativo; sem ele, o do último atendimento se foi entregue | ❌ | ❌ | `{itens: [{id, atendimento_id, tipo, texto, criado_em, pix: {chave, tipo, nome} \| null, com_pix, retirada}]}`, da mais antiga para a mais nova; as retiradas vêm com `retirada: true`, `texto: null` e `pix: null` (sem o texto original nem a chave; `com_pix` diz se ela levou PIX); sem pedido ativo, as do atendimento mais recente da conta **se ele foi entregue** (o agradecimento fica visível até o cliente agendar de novo); senão, lista vazia. A equipe não lê o chat: o "Copiar mensagem" do balcão vem na resposta da entrega (`mensagem_entrega`) |
 | GET | `/eventos` | — | 🔸 visão do cliente | ✅ visão da operação | ✅ | SSE (seção 11): `estado`, `fila`, `mensagem`, `mensagem_retirada` e `ping` |
 | GET | `/acompanhar/{token}` | ✅ pelo token | ✅ | ✅ | ✅ | Página pública de acompanhamento (seção 12.6): só primeiro nome, veículo, tipo, status, posição, previsão e horários. Inválido ou expirado → 404; limite por IP → 429 |
@@ -1379,7 +1408,9 @@ serve só de referência visual: o código pago dele não entra no projeto.
 
 ## 16. Datas, fuso e dinheiro
 
-- Gravação: `datetime.now(UTC).isoformat(timespec="seconds")` → `2026-11-26T18:30:00+00:00`.
+- Gravação: `datetime.now(UTC).isoformat(timespec="seconds")` → `2026-11-26T18:30:00+00:00`, numa coluna
+  `TIMESTAMPTZ`. A conexão abre com `TimeZone=UTC` e um conversor do psycopg lê `TIMESTAMPTZ` de volta como esse
+  mesmo texto (e `DATE` como `AAAA-MM-DD`): a API não mudou com a troca de banco.
 - "Hoje", grade de horários e relatórios: o dia local de **America/Recife** convertido em intervalo UTC em Python.
 - Exibição: no front com `Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Recife' })`; no back só
   para textos do bot e de entrega (`DD/MM/AAAA - HH:MM`).
@@ -1403,16 +1434,21 @@ O FastAPI entrega os arquivos do React; qualquer rota que não seja arquivo cai 
 
 ### 17.2 docker-compose (desenvolvimento)
 
-- `api`: estágio `api-dev`, código montado em `/app/backend` e `config/` em `/app/config` (só leitura), `--reload` (com polling), porta 8000, `.env` opcional.
+- `db`: `postgres:18.7` (Debian: a imagem alpine, com musl, não dá o mesmo locale), `initdb` com
+  `--locale-provider=builtin --builtin-locale=C.UTF-8` (o do Neon), volume `pg_dados`, porta só em
+  `127.0.0.1:${POSTGRES_PORTA_LOCAL:-5432}` e health check `pg_isready`.
+- `api`: estágio `api-dev`, `DATABASE_URL` apontando para `db`, sobe depois do banco saudável; código montado em `/app/backend` e `config/` em `/app/config` (só leitura), `--reload` (com polling), porta 8000, `.env` opcional.
 - `web`: `node:24-slim` com o Vite dev server na porta 5173 e proxy de `/api` para `http://api:8000`.
 
 ### 17.3 Variáveis de ambiente
 
-Lista completa e comentada em `.env.example`: `AMBIENTE`, `TIMEZONE`, `PORT`, `SQLITE_PATH`,
-`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`, `ADMIN_EMAIL`, `ADMIN_SENHA`, `SESSAO_HORAS`,
+Lista completa e comentada em `.env.example`: `AMBIENTE`, `TIMEZONE`, `PORT`, `DATABASE_URL`,
+`BANCO_POOL_MIN`, `BANCO_POOL_MAX`, `BANCO_POOL_MAX_OCIOSA`, `BANCO_POOL_TIMEOUT`, `BANCO_TIMEOUT_CONEXAO`,
+`DATABASE_URL_TESTE`, `POSTGRES_PORTA_LOCAL`, `ADMIN_EMAIL`, `ADMIN_SENHA`, `SESSAO_HORAS`,
 `COOKIE_SEGURO`, `WHATSAPP_ATIVO`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_SEGREDO_APP`,
 `WHATSAPP_TOKEN_VERIFICACAO`, `WHATSAPP_VERSAO_API`, `WHATSAPP_IDIOMA`, `URL_SITE`, `MENSAGENS_BOT`,
-`FRONTEND_DIST`, `VITE_API_PROXY`. Com `WHATSAPP_ATIVO=true`, faltar credencial ou `URL_SITE` impede a subida.
+`FRONTEND_DIST`, `VITE_API_PROXY`. Com `WHATSAPP_ATIVO=true`, faltar credencial ou `URL_SITE` impede a subida. Com `AMBIENTE=producao`, uma
+`DATABASE_URL` sem `sslmode=require` (ou `verify-full`) também impede.
 
 ### 17.4 CI (`.github/workflows/ci.yml`)
 
@@ -1420,16 +1456,27 @@ Em `pull_request` e `push` para `main` e `develop`, três jobs em paralelo:
 
 | Job | Passos |
 |---|---|
-| backend | `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest` |
+| backend | serviço `postgres:18.7` com o locale do Neon, `uv sync --locked`, `ruff check`, `ruff format --check`, `pytest` (`DATABASE_URL_TESTE` aponta para o serviço) |
 | frontend | `npm ci`, `lint`, `typecheck`, `test` (Vitest), `build` |
 | docker | `docker build` da imagem de produção, sem push |
 
 ### 17.5 Deploy (Render)
 
-Web service **Docker** a partir da `main`, health check `/api/v1/health/db`, 1 instância.
-Segredos (`TURSO_*`, `ADMIN_*`, `WHATSAPP_*`) só no painel do Render. O plano free dorme após 15 min:
-o SSE reconecta sozinho e a varredura de "não compareceu" também roda nas leituras.
-Antes de uma migração em produção: `turso db shell <banco> .dump > backup.sql`.
+Web service **Docker** a partir da `main`, health check `/api/v1/health` (não toca no banco: o Neon dormindo
+não derruba a instância), 1 instância. Segredos (`DATABASE_URL`, `ADMIN_*`, `WHATSAPP_*`) só no painel do Render.
+O plano free dorme após 15 min: o SSE reconecta sozinho e a varredura de "não compareceu" também roda nas leituras.
+
+Banco no **Neon** (PostgreSQL 18), na mesma região do Render:
+
+- `DATABASE_URL` com o endpoint **direto** (sem `-pooler`): o pool fica no app, e o advisory lock da migração e
+  das escritas precisa de sessão de verdade (o PgBouncer do Neon em modo transação não a garante).
+  `?sslmode=require&channel_binding=require`.
+- Pool pequeno (`BANCO_POOL_MIN=1`, `BANCO_POOL_MAX=5`), `check_connection` antes de entregar a conexão e
+  `BANCO_POOL_MAX_OCIOSA=240` (abaixo dos 300 s em que o Neon derruba conexão ociosa). `BANCO_TIMEOUT_CONEXAO=10`
+  e `BANCO_POOL_TIMEOUT=15` dão tempo para o Neon acordar; pool esgotado vira 503, não trava a requisição.
+- Antes de uma migração em produção: `pg_dump --format=custom --no-owner "$DATABASE_URL" > backup.dump`
+  (restaurar com `pg_restore --no-owner -d <url> backup.dump`). O Neon também guarda o histórico para
+  restaurar um ponto no tempo dentro da janela do plano.
 
 ---
 
@@ -1484,7 +1531,9 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Carro concluído num dia e não entregue sumia da aba Prontos no dia seguinte (`concluidos` era só de hoje) | **Resolvido** no PR "entrega e agradecimento": a lista tem todo concluído ainda não entregue, de qualquer dia, com o selo "Pronto desde ontem" / "Pronto desde 28/11" |
 | Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. Desde o PR 8, o `PATCH` de `whatsapp_avisos` só aceita `iniciou`, `concluiu` e `entrega` (a leitura ainda tolera os 5 tipos) |
 | Render free dorme | Conexões SSE caem. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4) |
-| Driver do Turso síncrono e sem timeout | Uma lentidão do Turso prende threads do pool; avaliar timeout no PR 2 |
+| Driver do Turso síncrono e sem timeout | **Resolvido** com a troca pelo PostgreSQL: psycopg 3 com timeout de conexão e de espera no pool (503 em vez de thread presa) |
+| Escritas serializadas pelo advisory lock | Uma trava global (`transacao_imediata`) para tudo que confere antes de gravar: simples e correto no volume de um lava-jato; com muito volume, valeria uma trava por dia/horário |
+| Suíte do backend mais lenta no Windows | Contra o Postgres do Docker Desktop, a suíte leva ~4 min 45 s (cada conexão nova custa ~20 ms); o grosso do tempo continua no scrypt das senhas |
 | TypeScript 6.0 | Fixado até o typescript-eslint suportar o 7 |
 | `cliente_novo` no balcão por placa | Um cliente que troca de carro conta como novo; aceito pela regra |
 | Tempo previsto é uma estimativa | A simulação das vagas (seção 8) não sabe de quem ainda vai chegar e passar na frente pela prioridade, nem do tempo entre um carro e outro. A tela promete "por volta de" e arredonda para cima |

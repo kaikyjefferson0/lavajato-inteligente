@@ -1,12 +1,14 @@
-"""Dados de demonstração num banco SQLite NOVO, só para testar o sistema e tirar prints.
+"""Dados de demonstração num banco PostgreSQL NOVO, só para testar o sistema e tirar prints.
 
-Uso (na pasta backend):
+Uso (na pasta backend, com o Postgres do docker compose no ar):
 
-    uv run python scripts/seed_demo.py data/demo.db
+    uv run python scripts/seed_demo.py lavajato_demo
 
-Depois suba a API apontando para ele (no Windows, `uv run python -m uvicorn`):
+O script cria o banco `lavajato_demo` (CREATE DATABASE) no mesmo servidor de DATABASE_URL e o
+preenche. Depois suba a API apontando para ele (no Windows, `uv run python -m uvicorn`):
 
-    SQLITE_PATH=data/demo.db uv run uvicorn app.main:app --port 8000
+    DATABASE_URL=postgresql://lavajato:lavajato@127.0.0.1:5432/lavajato_demo \
+        uv run uvicorn app.main:app --port 8000
 
 O que cria (tudo fictício: nomes inventados, e-mails @exemplo.com, celulares (81) 90000-00xx e
 placas inventadas; todas as contas com a senha `demo1234`):
@@ -20,8 +22,9 @@ placas inventadas; todas as contas com a senha `demo1234`):
 
 Os dados são sempre os mesmos (`random.Random(42)`); só as datas acompanham o dia em que roda.
 
-Recusa rodar (e não cria nada) se: o arquivo já existir, AMBIENTE=producao, o Turso estiver
-configurado ou WHATSAPP_ATIVO=true. Nada do app importa este script: ele nunca roda sozinho.
+Recusa rodar (e não cria nada) se: o banco já existir, AMBIENTE=producao, o servidor não for
+local (localhost/127.0.0.1: nunca o Neon) ou WHATSAPP_ATIVO=true. Se falhar no meio, o banco
+criado é apagado. Nada do app importa este script: ele nunca roda sozinho.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from __future__ import annotations
 import argparse
 import logging
 import random
-import sqlite3
+import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -37,11 +40,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # para rodar de dentro de backend/
 
 from fastapi.testclient import TestClient
+from psycopg import sql
+from pydantic import SecretStr
 
+from app.core.banco import Conexao, conectar
 from app.core.config import Settings, settings
 from app.core.relogio import agora as relogio_do_app
 from app.main import criar_app
@@ -61,19 +68,40 @@ API = "/api/v1"
 # --------------------------------------------------------------------------------------------
 
 
-def motivo_para_recusar(caminho: Path, config: Settings) -> str | None:
-    """Por que o seed não pode rodar, ou None. Nenhuma recusa cria arquivo."""
-    if caminho.exists():
+HOSTS_LOCAIS = frozenset({"localhost", "127.0.0.1", "::1", "db"})
+NOME_VALIDO = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+
+
+def url_do_banco(config: Settings, nome: str) -> str:
+    """A URL de DATABASE_URL trocando só o nome do banco."""
+    return urlunsplit(urlsplit(config.url_banco)._replace(path=f"/{nome}"))
+
+
+def banco_existe(config: Settings, nome: str) -> bool:
+    with conectar(config.url_banco) as con:
         return (
-            f"{caminho} já existe. O seed só cria um banco NOVO: escolha outro caminho "
-            "(ele nunca mexe num banco que já existe)."
+            con.execute("SELECT 1 FROM pg_database WHERE datname = %s", (nome,)).fetchone()
+            is not None
+        )
+
+
+def motivo_para_recusar(nome: str, config: Settings) -> str | None:
+    """Por que o seed não pode rodar, ou None. Nenhuma recusa cria nada.
+
+    As travas de ambiente vêm antes de qualquer conexão: um servidor remoto nunca é contatado.
+    """
+    if not NOME_VALIDO.fullmatch(nome):
+        return (
+            f"{nome!r} não é um nome de banco válido: use letras minúsculas, números e _ "
+            "(ex.: lavajato_demo)."
         )
     if config.AMBIENTE == "producao":
         return "AMBIENTE=producao: o seed de demonstração nunca roda em produção."
-    if config.usa_turso:
+    host = urlsplit(config.url_banco).hostname
+    if host not in HOSTS_LOCAIS:
         return (
-            "O Turso está configurado (TURSO_DATABASE_URL e TURSO_AUTH_TOKEN): o seed só grava "
-            "num arquivo SQLite local. Deixe as duas variáveis vazias para rodar."
+            f"DATABASE_URL aponta para {host}, que não é um servidor local: o seed só cria "
+            "bancos no PostgreSQL do docker compose (localhost/127.0.0.1), nunca no Neon."
         )
     if config.WHATSAPP_ATIVO:
         return (
@@ -81,7 +109,28 @@ def motivo_para_recusar(caminho: Path, config: Settings) -> str | None:
             "fictícios ((81) 90000-00xx) podem pertencer a pessoas reais. Rode com "
             "WHATSAPP_ATIVO=false (modo console)."
         )
+    if banco_existe(config, nome):
+        return (
+            f"O banco {nome} já existe. O seed só cria um banco NOVO: escolha outro nome "
+            "(ele nunca mexe num banco que já existe)."
+        )
     return None
+
+
+def criar_banco(config: Settings, nome: str) -> None:
+    """Cria o banco vazio com o mesmo locale do Neon (provedor builtin, C.UTF-8)."""
+    with conectar(config.url_banco) as con:
+        con.execute(
+            sql.SQL(
+                "CREATE DATABASE {} TEMPLATE template0 ENCODING 'UTF8' "
+                "LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' LOCALE 'C.UTF-8'"
+            ).format(sql.Identifier(nome))
+        )
+
+
+def apagar_banco(config: Settings, nome: str) -> None:
+    with conectar(config.url_banco) as con:
+        con.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(nome)))
 
 
 # --------------------------------------------------------------------------------------------
@@ -202,7 +251,7 @@ class Demo:
     """O estado do seed: a API em processo, o relógio que ela vê e os ids criados."""
 
     http: TestClient
-    caminho: Path
+    url: str
     hoje: date
     relogio: list[datetime]
     rng: random.Random = field(default_factory=lambda: random.Random(SEMENTE))
@@ -211,15 +260,10 @@ class Demo:
     servicos: list[dict[str, Any]] = field(default_factory=list)
 
     @contextmanager
-    def banco(self) -> Iterator[sqlite3.Connection]:
-        con = sqlite3.connect(self.caminho)
-        con.row_factory = sqlite3.Row
-        con.execute("PRAGMA foreign_keys = ON")
-        try:
-            with con:
-                yield con
-        finally:
-            con.close()
+    def banco(self) -> Iterator[Conexao]:
+        """Uma conexão direta com o banco novo, numa transação (commit no fim do bloco)."""
+        with conectar(self.url) as con, con.transaction():
+            yield con
 
     def como(self, email: str) -> TestClient:
         """O cliente HTTP com a sessão de `email` (faz o login na primeira vez)."""
@@ -347,7 +391,7 @@ def gerar_historico(demo: Demo) -> None:
                         "criado_por_id": demo.ids[conta.chave],
                         "nome_cliente": conta.nome,
                         "celular": celular(1 + (CONTAS_ANTIGAS + CONTAS_NOVAS).index(conta)),
-                        "whatsapp_consentimento": int(conta.whatsapp),
+                        "whatsapp_consentimento": conta.whatsapp,
                         "placa": conta.placa,
                         "modelo": conta.modelo,
                         "agendado_para": iso(slot),
@@ -364,7 +408,7 @@ def gerar_historico(demo: Demo) -> None:
                         "criado_por_id": quem_inicia,
                         "nome_cliente": balcao.nome,
                         "celular": balcao.celular,
-                        "whatsapp_consentimento": int(balcao.whatsapp),
+                        "whatsapp_consentimento": balcao.whatsapp,
                         "placa": balcao.placa,
                         "modelo": balcao.modelo,
                         "agendado_para": None,
@@ -382,7 +426,7 @@ def gerar_historico(demo: Demo) -> None:
                         "duracao_min": servico["duracao_min"],
                         "data_agendada": dia.isoformat(),
                         "status": "entregue",
-                        "cliente_novo": int(novo),
+                        "cliente_novo": novo,
                         "chegada_em": iso(chegada),
                         "iniciado_em": iso(iniciado),
                         "concluido_em": iso(concluido),
@@ -546,16 +590,16 @@ def gerar_hoje(demo: Demo, agora: datetime) -> dict[str, Any]:
 
     with demo.banco() as con:
         token = con.execute(
-            "SELECT token_acompanhamento FROM atendimentos WHERE id = ?", (marina,)
-        ).fetchone()[0]
+            "SELECT token_acompanhamento FROM atendimentos WHERE id = %s", (marina,)
+        ).fetchone()["token_acompanhamento"]
     return {"token_marina": token, "em_lavagem": [marina, sandra], "pronto": g}
 
 
 @contextmanager
-def configuracao_do_seed(caminho: Path) -> Iterator[None]:
+def configuracao_do_seed(url: str) -> Iterator[None]:
     """Aponta a API para o banco novo, sem admin do .env e com cookie sem Secure (HTTP local)."""
     trocas = {
-        "SQLITE_PATH": caminho,
+        "DATABASE_URL": SecretStr(url),
         "ADMIN_EMAIL": None,
         "ADMIN_SENHA": None,
         "COOKIE_SEGURO": False,
@@ -570,23 +614,31 @@ def configuracao_do_seed(caminho: Path) -> Iterator[None]:
             setattr(settings, nome, valor)
 
 
-def semear(caminho: Path, agora: datetime | None = None) -> dict[str, Any]:
-    """Cria o banco de demonstração em `caminho`. Levanta ValueError se não puder rodar."""
-    caminho = caminho.resolve()
-    if motivo := motivo_para_recusar(caminho, settings):
+def semear(nome: str, agora: datetime | None = None) -> dict[str, Any]:
+    """Cria e preenche o banco de demonstração `nome`. Levanta ValueError se não puder rodar."""
+    if motivo := motivo_para_recusar(nome, settings):
         raise ValueError(motivo)
     agora = (agora or datetime.now(UTC)).astimezone(UTC).replace(second=0, microsecond=0)
     local = agora.astimezone(settings.fuso)
     if local.hour < 3:
         raise ValueError("Rode depois das 03:00 (o dia de hoje começa ~3 h antes do agora).")
-    hoje = local.date()
-    relogio = [agora]
+    config = settings.model_copy()
+    criar_banco(config, nome)
+    try:
+        return _preencher(url_do_banco(config, nome), local.date(), agora)
+    except BaseException:
+        # Nada pela metade: o banco criado some e o mesmo nome pode ser usado de novo.
+        apagar_banco(config, nome)
+        raise
 
-    with configuracao_do_seed(caminho):
+
+def _preencher(url: str, hoje: date, agora: datetime) -> dict[str, Any]:
+    relogio = [agora]
+    with configuracao_do_seed(url):
         app = criar_app()
         app.dependency_overrides[relogio_do_app] = lambda: relogio[0]
         with TestClient(app) as http:
-            demo = Demo(http=http, caminho=caminho, hoje=hoje, relogio=relogio)
+            demo = Demo(http=http, url=url, hoje=hoje, relogio=relogio)
             inicio = no_fuso(hoje - timedelta(days=DIAS_DE_HISTORICO + 1), time(7, 30))
             criar_pessoas(demo, inicio)
             if hoje.isoweekday() == 7:
@@ -602,7 +654,7 @@ def semear(caminho: Path, agora: datetime | None = None) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     leitor = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    leitor.add_argument("banco", type=Path, help="caminho do banco NOVO (ex.: data/demo.db)")
+    leitor.add_argument("banco", help="nome do banco NOVO (ex.: lavajato_demo)")
     args = leitor.parse_args(argv)
     # As requisições internas (TestClient) não interessam no terminal; os avisos do console sim.
     for nome in ("httpx", "httpx2"):
@@ -612,7 +664,11 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as erro:
         print(f"seed_demo: {erro}", file=sys.stderr)
         return 2
-    print(f"Banco de demonstração criado em {args.banco.resolve()}")
+    servidor = urlsplit(settings.url_banco)
+    # Sem usuário e senha na saída: só o servidor e o nome do banco.
+    endereco = f"{servidor.hostname}:{servidor.port or 5432}"
+    print(f"Banco de demonstração criado: {args.banco} em {endereco}")
+    print("Suba a API com DATABASE_URL apontando para ele (troque só o nome do banco).")
     print(f"Contas (senha {SENHA_DEMO}): dono@exemplo.com, carlos@exemplo.com, ")
     print("  aline@exemplo.com, marina.albuquerque@exemplo.com (em lavagem agora) e ")
     print("  rafael.lins@exemplo.com (sem pedido: tela de agendamento).")

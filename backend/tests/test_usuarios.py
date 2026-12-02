@@ -1,21 +1,21 @@
 """Cadastro público, dados próprios, gestão da equipe, autorização por papel e admin inicial."""
 
 import logging
-import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import DictRow
 from pydantic import SecretStr
 
 from app.core.config import settings
 from app.core.seguranca import verificar_senha
 from app.main import criar_app
 from app.modulos.usuarios.admin_inicial import ErroAdminInicial, garantir_admin_inicial
-from tests.conftest import SENHA_PADRAO, entrar
+from tests.conftest import SENHA_PADRAO, Linha, conectar_banco, entrar
 
 USUARIOS = "/api/v1/usuarios"
 EU = "/api/v1/usuarios/eu"
@@ -30,9 +30,8 @@ CADASTRO: dict[str, Any] = {
 }
 
 
-def _linha(banco: Path, sql: str, parametros: tuple[object, ...] = ()) -> sqlite3.Row:
-    con = sqlite3.connect(banco)
-    con.row_factory = sqlite3.Row
+def _linha(banco: str, sql: str, parametros: tuple[object, ...] = ()) -> Linha:
+    con = conectar_banco(banco)
     try:
         return con.execute(sql, parametros).fetchone()
     finally:
@@ -42,7 +41,7 @@ def _linha(banco: Path, sql: str, parametros: tuple[object, ...] = ()) -> sqlite
 # --- cadastro público ---------------------------------------------------------------------
 
 
-def test_cadastro_cria_cliente_ja_logado(cliente: TestClient, banco_temporario: Path) -> None:
+def test_cadastro_cria_cliente_ja_logado(cliente: TestClient, banco_temporario: str) -> None:
     resposta = cliente.post(USUARIOS, json=CADASTRO)
 
     assert resposta.status_code == 201
@@ -63,7 +62,7 @@ def test_cadastro_cria_cliente_ja_logado(cliente: TestClient, banco_temporario: 
         "ativo": True,
         "deve_trocar_senha": False,
     }
-    linha = _linha(banco_temporario, "SELECT * FROM usuarios WHERE id = ?", (eu["id"],))
+    linha = _linha(banco_temporario, "SELECT * FROM usuarios WHERE id = %s", (eu["id"],))
     assert linha["senha_hash"].startswith("scrypt$16384$8$1$")
     assert verificar_senha("lavagem2026", linha["senha_hash"])
     assert linha["whatsapp_consentimento_em"] is not None
@@ -133,7 +132,7 @@ def test_campo_obrigatorio_faltando_da_422(cliente: TestClient) -> None:
 
 
 def test_cliente_atualiza_nome_celular_e_consentimento(
-    cliente: TestClient, banco_temporario: Path
+    cliente: TestClient, banco_temporario: str
 ) -> None:
     cliente.post(USUARIOS, json=CADASTRO)
 
@@ -197,6 +196,18 @@ def test_admin_cria_operador_que_consegue_entrar(admin: TestClient) -> None:
         assert entrar(outro, "davi@lavajato.com", "provisoria1")["destino"] == "/operador"
 
 
+def test_lista_de_usuarios_em_ordem_alfabetica_com_acentos(
+    admin: TestClient, novo_usuario: Callable[..., int]
+) -> None:
+    """Ordem do português, igual no Docker e no Neon (collation ICU pt-BR), e não por código."""
+    for i, nome in enumerate(["Zé", "érica", "Bruno", "Álvaro"]):
+        novo_usuario("operador", email=f"op{i}@exemplo.com", nome=nome)
+
+    resposta = admin.get(USUARIOS, params={"papel": "operador"})
+
+    assert [u["nome"] for u in resposta.json()["itens"]] == ["Álvaro", "Bruno", "érica", "Zé"]
+
+
 def test_admin_lista_operadores(admin: TestClient, novo_usuario: Callable[..., int]) -> None:
     novo_usuario("operador", email="op1@exemplo.com", nome="Bruno")
     novo_usuario("operador", email="op2@exemplo.com", nome="Alice")
@@ -209,7 +220,7 @@ def test_admin_lista_operadores(admin: TestClient, novo_usuario: Callable[..., i
 
 
 def test_operador_desativado_perde_o_acesso_na_hora(
-    admin: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    admin: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     operador_id = novo_usuario("operador")
     with TestClient(criar_app()) as operador:
@@ -223,7 +234,7 @@ def test_operador_desativado_perde_o_acesso_na_hora(
         assert operador.get(EU).status_code == 401
         sessoes = _linha(
             banco_temporario,
-            "SELECT COUNT(*) AS n FROM sessoes WHERE usuario_id = ?",
+            "SELECT COUNT(*) AS n FROM sessoes WHERE usuario_id = %s",
             (operador_id,),
         )
         assert sessoes["n"] == 0
@@ -299,7 +310,7 @@ def com_admin_no_ambiente(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("com_admin_no_ambiente")
-def test_admin_inicial_e_criado_na_subida(banco_temporario: Path) -> None:
+def test_admin_inicial_e_criado_na_subida(banco_temporario: str) -> None:
     with TestClient(criar_app()) as http:
         corpo = entrar(http, "dono@lavajato.com", "donoforte1")
 
@@ -308,7 +319,7 @@ def test_admin_inicial_e_criado_na_subida(banco_temporario: Path) -> None:
 
 @pytest.mark.usefixtures("com_admin_no_ambiente")
 def test_admin_inicial_nao_e_recriado_nem_tem_a_senha_trocada(
-    banco_temporario: Path, monkeypatch: pytest.MonkeyPatch
+    banco_temporario: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with TestClient(criar_app()):
         pass
@@ -327,7 +338,7 @@ def test_admin_inicial_nao_e_recriado_nem_tem_a_senha_trocada(
 
 
 def test_sem_variaveis_nao_cria_admin_e_avisa(
-    banco_temporario: Path, caplog: pytest.LogCaptureFixture
+    banco_temporario: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING), TestClient(criar_app()):
         pass
@@ -341,10 +352,10 @@ def test_sem_variaveis_nao_cria_admin_e_avisa(
     [("dono@lavajato.com", "fraca", "8 caracteres"), ("nao-e-email", "donoforte1", "e-mail")],
 )
 def test_admin_inicial_invalido_impede_a_subida(
-    tmp_path: Path, email: str, senha: str, mensagem: str
+    banco_temporario: str, email: str, senha: str, mensagem: str
 ) -> None:
     config = settings.model_copy(update={"ADMIN_EMAIL": email, "ADMIN_SENHA": SecretStr(senha)})
-    con = _banco_migrado(tmp_path)
+    con = _banco_migrado(banco_temporario)
     try:
         with pytest.raises(ErroAdminInicial, match=mensagem):
             garantir_admin_inicial(con, config, datetime.now(UTC))
@@ -353,9 +364,9 @@ def test_admin_inicial_invalido_impede_a_subida(
 
 
 def test_admin_inicial_nao_promove_conta_existente(
-    tmp_path: Path, novo_usuario: Callable[..., int]
+    banco_temporario: str, novo_usuario: Callable[..., int]
 ) -> None:
-    con = _banco_migrado(tmp_path)
+    con = _banco_migrado(banco_temporario)
     try:
         con.execute(
             "INSERT INTO usuarios (nome, email, celular, senha_hash, papel, criado_em, "
@@ -374,13 +385,9 @@ def test_admin_inicial_nao_promove_conta_existente(
     assert papel == "cliente"
 
 
-def _banco_migrado(tmp_path: Path) -> sqlite3.Connection:
-    from app.core.migracoes import executar_migracoes
-
-    con = sqlite3.connect(tmp_path / "admin.db")
-    con.row_factory = sqlite3.Row
-    executar_migracoes(con)
-    return con
+def _banco_migrado(banco: str) -> psycopg.Connection[DictRow]:
+    """O banco da execução (já migrado e zerado), com autocommit como no app."""
+    return conectar_banco(banco, autocommit=True)
 
 
 @pytest.mark.parametrize(
@@ -396,7 +403,7 @@ def _banco_migrado(tmp_path: Path) -> sqlite3.Connection:
     ],
 )
 def test_exigir_papel_admin_contem_operador_mas_nao_cliente(
-    banco_temporario: Path,
+    banco_temporario: str,
     novo_usuario: Callable[..., int],
     papeis_da_rota: tuple[str, ...],
     papel: str,

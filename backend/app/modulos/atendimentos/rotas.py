@@ -156,7 +156,7 @@ def _agendar(conexao: Conexao, dados: NovoAgendamento, usuario: UsuarioLogado, a
                 "criado_por_id": usuario.id,
                 "nome_cliente": conta["nome"],
                 "celular": conta["celular"],
-                "whatsapp_consentimento": int(bool(conta["whatsapp_consentimento"])),
+                "whatsapp_consentimento": bool(conta["whatsapp_consentimento"]),
                 "placa": dados.placa,
                 "modelo": dados.modelo,
                 **_copia_do_servico(servico),
@@ -193,7 +193,7 @@ def _cadastrar_balcao(
                 "criado_por_id": usuario.id,
                 "nome_cliente": dados.nome,
                 "celular": dados.celular,
-                "whatsapp_consentimento": int(dados.consentimento_whatsapp),
+                "whatsapp_consentimento": bool(dados.consentimento_whatsapp),
                 "placa": dados.placa,
                 "modelo": dados.modelo,
                 **_copia_do_servico(servico),
@@ -201,7 +201,7 @@ def _cadastrar_balcao(
                 "status": "aguardando",
                 "chegada_em": iso(agora),
                 "token_acompanhamento": gerar_token(),
-                "cliente_novo": int(
+                "cliente_novo": bool(
                     repositorio.eh_cliente_novo(conexao, usuario_id=None, placa=dados.placa)
                 ),
                 "criado_em": iso(agora),
@@ -564,7 +564,7 @@ def mudar_status(
         extras["chegada_em"] = iso(agora)
         # Desfazer o check-in mantém o token: o link mandado antes continua valendo.
         extras["token_acompanhamento"] = atual["token_acompanhamento"] or gerar_token()
-        extras["cliente_novo"] = int(
+        extras["cliente_novo"] = bool(
             repositorio.eh_cliente_novo(
                 conexao, usuario_id=atual["usuario_id"], placa=atual["placa"]
             )

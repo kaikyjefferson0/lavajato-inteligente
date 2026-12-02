@@ -66,7 +66,7 @@ inclusive para o cliente de balcão, e mostra só o primeiro nome, o carro e o a
 |---|---|
 | Front | React 19, TypeScript (strict), Vite, Tailwind CSS v4, shadcn/ui (Radix), React Router, TanStack Query |
 | Back | Python 3.14, FastAPI, Uvicorn, Pydantic, uv |
-| Banco | SQLite local e Turso (SQLite na nuvem) em produção, com migrações versionadas próprias |
+| Banco | PostgreSQL 18 (psycopg 3 com pool): docker compose no desenvolvimento, Neon em produção, com migrações versionadas próprias |
 | Tempo real | Server-Sent Events (SSE) |
 | Avisos | WhatsApp Cloud API (oficial da Meta), com modo console |
 | Qualidade | pytest, ruff, ESLint, Vitest, Testing Library |
@@ -92,7 +92,7 @@ flowchart LR
         WH["Webhook de status<br/>assinatura conferida"]
     end
 
-    DB[("SQLite / Turso")]
+    DB[("PostgreSQL<br/>Neon em produção")]
     WA["WhatsApp Cloud API"]
     LOG["Modo console<br/>log + botão wa.me"]
 
@@ -147,6 +147,9 @@ copy .env.example .env      # no Linux/macOS: cp .env.example .env
 docker compose up --build
 ```
 
+O compose sobe três serviços: o PostgreSQL 18 (`db`, com o mesmo locale do Neon), a API e o front. A API só
+sobe depois do banco responder e aplica as migrações na subida.
+
 | Endereço | O quê |
 |---|---|
 | http://localhost:5173 | Front (Vite, com recarga automática) |
@@ -158,12 +161,14 @@ mesma porta):
 
 ```bash
 docker build -t lavajato-inteligente .
-docker run --rm -p 8000:8000 lavajato-inteligente
+docker run --rm -p 8000:8000 -e DATABASE_URL=postgresql://... lavajato-inteligente
 ```
 
 ### Sem Docker
 
-Pré-requisitos: [uv](https://docs.astral.sh/uv/) e Node.js 24.
+Pré-requisitos: [uv](https://docs.astral.sh/uv/), Node.js 24 e um PostgreSQL 18. O mais simples é subir só
+o banco do compose (`docker compose up -d db`); a API usa `DATABASE_URL` (padrão
+`postgresql://lavajato:lavajato@127.0.0.1:5432/lavajato`).
 
 ```bash
 # terminal 1: a API
@@ -189,8 +194,9 @@ Todas estão comentadas no [`.env.example`](.env.example). As principais:
 | Variável | Para quê |
 |---|---|
 | `ADMIN_EMAIL`, `ADMIN_SENHA` | Cria o admin na primeira subida (só se ainda não houver nenhum) |
-| `SQLITE_PATH` | Banco local; padrão `backend/data/lavajato.db` |
-| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Com as duas, a API usa o Turso |
+| `DATABASE_URL` | PostgreSQL; padrão o do docker compose. Em produção, a URL do Neon com `sslmode=require` |
+| `DATABASE_URL_TESTE` | Servidor PostgreSQL **local** onde o pytest cria o banco de cada execução |
+| `BANCO_POOL_MIN`, `BANCO_POOL_MAX` | Tamanho do pool de conexões; padrão 1 e 5 |
 | `TIMEZONE` | Fuso do "hoje" e das datas na tela; padrão `America/Recife` |
 | `WHATSAPP_ATIVO` | `false` (padrão) = modo console; `true` exige as credenciais da Meta (veja [`docs/WHATSAPP.md`](docs/WHATSAPP.md)) |
 | `URL_SITE` | Endereço usado nos links de acompanhamento |
@@ -201,10 +207,11 @@ Para ver as telas cheias sem cadastrar nada, crie um banco **novo** com dados fi
 
 ```bash
 cd backend
-uv run python scripts/seed_demo.py data/demo.db
+uv run python scripts/seed_demo.py lavajato_demo
 ```
 
-Depois suba a API com `SQLITE_PATH=data/demo.db` (no `.env` ou no terminal). O script cria cerca de 4 semanas
+O script cria o banco `lavajato_demo` no mesmo servidor de `DATABASE_URL` (com o banco do compose no ar). Depois
+suba a API com `DATABASE_URL` apontando para ele, trocando só o nome do banco no fim da URL. O script cria cerca de 4 semanas
 de entregas, o dia de hoje em andamento (fila, carros em lavagem, um pronto e um agendado) e estas contas, todas
 com a senha `demo1234`:
 
@@ -217,18 +224,24 @@ com a senha `demo1234`:
 
 > Essas contas existem **só** no banco local criado pelo `seed_demo.py`, nunca em um ambiente publicado. Os dados
 > são inventados (e-mails `@exemplo.com`, celulares `(81) 90000-00xx`) e sempre os mesmos (`random.Random(42)`).
-> O script se recusa a rodar se o arquivo já existir, com `AMBIENTE=producao`, com o Turso configurado ou com
-> `WHATSAPP_ATIVO=true` (os celulares fictícios podem ser de alguém e o seed não pode disparar envios). Nada do
-> app chama o script.
+> O script se recusa a rodar (sem criar nada) se o banco já existir, com `AMBIENTE=producao`, se `DATABASE_URL`
+> não for um servidor local (nunca o Neon) ou com `WHATSAPP_ATIVO=true` (os celulares fictícios podem ser de
+> alguém e o seed não pode disparar envios). Se falhar no meio, apaga o banco que criou. Nada do app chama o
+> script.
 
 ## Testes e qualidade
 
 | Parte | O que roda | Comando |
 |---|---|---|
-| Backend | 663 testes (pytest), lint e formatação (ruff) | `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` |
+| Backend | 685 testes (pytest) contra um PostgreSQL real, lint e formatação (ruff) | `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` |
 | Frontend | 267 testes (Vitest + Testing Library), ESLint, TypeScript e build | `npm test`, `npm run lint`, `npm run typecheck`, `npm run build` |
 
-O GitHub Actions roda três jobs em cada PR e em cada push para `main` e `develop`: backend (ruff + pytest),
+Os testes do backend precisam de um PostgreSQL local (o do compose: `docker compose up -d db`). Cada execução
+cria um banco próprio (`lavajato_teste_...`), limpa as tabelas entre os testes e apaga o banco no fim; o conftest
+recusa servidores que não sejam locais.
+
+O GitHub Actions roda três jobs em cada PR e em cada push para `main` e `develop`: backend (ruff + pytest com um
+PostgreSQL 18 de serviço),
 frontend (lint, typecheck, testes e build) e o build da imagem Docker. Antes de abrir um PR com mudança no front,
 `npm run ci:linux` (na pasta `frontend`) repete a verificação do front no mesmo Linux do CI, via Docker.
 
@@ -242,7 +255,7 @@ Detalhes em [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Próximos passos
 
-- Deploy no Render (`release/1.0.0`), com o Turso, backup e o teste do fluxo completo em produção.
+- Deploy no Render (`release/1.0.0`) com o banco no Neon, backup com `pg_dump` e o teste do fluxo completo em produção.
 - Envio real pelo WhatsApp, depois da verificação empresarial na Meta e da aprovação dos templates.
 - Abas **Ao vivo** e **Histórico** do admin e a gestão da equipe e dos tipos de lavagem pela tela.
 - Dividir o bundle do front por rota (code splitting).

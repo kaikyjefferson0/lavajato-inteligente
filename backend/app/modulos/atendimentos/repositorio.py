@@ -1,9 +1,10 @@
 """SQL de `atendimentos` e `atendimento_eventos`. Sempre parametrizado; quem chama faz o commit."""
 
-import json
-import sqlite3
 from datetime import date, datetime, timedelta
 from typing import Any
+
+import psycopg
+from psycopg.types.json import Jsonb
 
 from app.core.banco import Conexao
 from app.core.erros import ErroApp
@@ -12,7 +13,7 @@ from app.modulos.autenticacao.repositorio import iso
 
 
 def _marcadores(valores: tuple[str, ...]) -> str:
-    return ", ".join("?" for _ in valores)
+    return ", ".join("%s" for _ in valores)
 
 
 _OCUPAM = f"status IN ({_marcadores(STATUS_QUE_OCUPAM_VAGA)})"
@@ -27,7 +28,7 @@ _PLACA_ATIVA = ErroApp(409, "placa_ativa", "Essa placa já tem uma lavagem marca
 def ocupados_por_horario(conexao: Conexao, dia: date) -> dict[str, int]:
     linhas = conexao.execute(
         "SELECT horario_agendado AS h, COUNT(*) AS n FROM atendimentos "
-        f"WHERE data_agendada = ? AND horario_agendado IS NOT NULL AND {_OCUPAM} "
+        f"WHERE data_agendada = %s AND horario_agendado IS NOT NULL AND {_OCUPAM} "
         "GROUP BY horario_agendado",
         (dia.isoformat(), *STATUS_QUE_OCUPAM_VAGA),
     ).fetchall()
@@ -39,7 +40,7 @@ def ocupados_no_horario(
 ) -> int:
     linha = conexao.execute(
         "SELECT COUNT(*) AS n FROM atendimentos "
-        f"WHERE data_agendada = ? AND horario_agendado = ? AND {_OCUPAM} AND id <> ?",
+        f"WHERE data_agendada = %s AND horario_agendado = %s AND {_OCUPAM} AND id <> %s",
         (dia.isoformat(), horario, *STATUS_QUE_OCUPAM_VAGA, exceto_id or 0),
     ).fetchone()
     return int(linha["n"])
@@ -51,13 +52,13 @@ def recusar_se_ocupado(
     """P2: um pedido ativo por conta (409 `pedido_ativo`) e por placa (409 `placa_ativa`)."""
     if usuario_id is not None:
         linha = conexao.execute(
-            f"SELECT 1 FROM atendimentos WHERE usuario_id = ? AND {_ATIVOS} AND id <> ?",
+            f"SELECT 1 FROM atendimentos WHERE usuario_id = %s AND {_ATIVOS} AND id <> %s",
             (usuario_id, *STATUS_ATIVOS, exceto_id or 0),
         ).fetchone()
         if linha is not None:
             raise _PEDIDO_ATIVO
     linha = conexao.execute(
-        f"SELECT 1 FROM atendimentos WHERE placa = ? AND {_ATIVOS} AND id <> ?",
+        f"SELECT 1 FROM atendimentos WHERE placa = %s AND {_ATIVOS} AND id <> %s",
         (placa, *STATUS_ATIVOS, exceto_id or 0),
     ).fetchone()
     if linha is not None:
@@ -67,9 +68,9 @@ def recusar_se_ocupado(
 def eh_cliente_novo(conexao: Conexao, *, usuario_id: int | None, placa: str) -> bool:
     """Seção 7, regra 2: conta sem atendimento concluído; no balcão (sem conta), a placa."""
     if usuario_id is not None:
-        sql, valor = "usuario_id = ?", usuario_id
+        sql, valor = "usuario_id = %s", usuario_id
     else:
-        sql, valor = "placa = ?", placa
+        sql, valor = "placa = %s", placa
     linha = conexao.execute(
         f"SELECT 1 FROM atendimentos WHERE {sql} AND concluido_em IS NOT NULL LIMIT 1", (valor,)
     ).fetchone()
@@ -80,19 +81,19 @@ def inserir(conexao: Conexao, campos: dict[str, Any]) -> int:
     """Insere o atendimento. Violação dos índices da P2 (corrida) vira o 409 certo."""
     colunas = ", ".join(campos)
     try:
-        cursor = conexao.execute(
-            f"INSERT INTO atendimentos ({colunas}) VALUES ({_marcadores(tuple(campos))})",
+        linha = conexao.execute(
+            f"INSERT INTO atendimentos ({colunas}) VALUES ({_marcadores(tuple(campos))}) "
+            "RETURNING id",
             tuple(campos.values()),
-        )
-    except sqlite3.IntegrityError as erro:
-        texto = str(erro)
-        if "atendimentos.usuario_id" in texto:
+        ).fetchone()
+    except psycopg.errors.UniqueViolation as erro:
+        indice = erro.diag.constraint_name
+        if indice == "idx_atend_usuario_ativo":
             raise _PEDIDO_ATIVO from erro
-        if "atendimentos.placa" in texto:
+        if indice == "idx_atend_placa_ativa":
             raise _PLACA_ATIVA from erro
         raise
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+    return int(linha["id"])
 
 
 def registrar_evento(
@@ -109,7 +110,7 @@ def registrar_evento(
     conexao.execute(
         "INSERT INTO atendimento_eventos "
         "(atendimento_id, tipo, status_de, status_para, em, usuario_id, detalhe) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
         (
             atendimento_id,
             tipo,
@@ -117,13 +118,13 @@ def registrar_evento(
             status_para,
             iso(em),
             usuario_id,
-            json.dumps(detalhe, ensure_ascii=False) if detalhe is not None else None,
+            Jsonb(detalhe) if detalhe is not None else None,
         ),
     )
 
 
 def buscar(conexao: Conexao, atendimento_id: int) -> Any:
-    return conexao.execute("SELECT * FROM atendimentos WHERE id = ?", (atendimento_id,)).fetchone()
+    return conexao.execute("SELECT * FROM atendimentos WHERE id = %s", (atendimento_id,)).fetchone()
 
 
 def listar(
@@ -144,10 +145,10 @@ def listar(
     condicoes: list[str] = []
     valores: list[Any] = []
     if usuario_id is not None:
-        condicoes.append("usuario_id = ?")
+        condicoes.append("usuario_id = %s")
         valores.append(usuario_id)
     if dia is not None:
-        condicoes.append("data_agendada = ?")
+        condicoes.append("data_agendada = %s")
         valores.append(dia.isoformat())
     if status:
         condicoes.append(f"status IN ({_marcadores(tuple(status))})")
@@ -156,13 +157,13 @@ def listar(
         condicoes.append(_ATIVOS if ativo else f"NOT {_ATIVOS}")
         valores.extend(STATUS_ATIVOS)
     if placa_contem:
-        condicoes.append("placa LIKE ?")
+        condicoes.append("placa LIKE %s")
         valores.append(f"%{placa_contem}%")
     onde = f" WHERE {' AND '.join(condicoes)}" if condicoes else ""
     ordem = (
         "criado_em DESC, id DESC"
         if usuario_id is not None
-        else "data_agendada, horario_agendado IS NULL, horario_agendado, chegada_em, id"
+        else "data_agendada, horario_agendado NULLS LAST, chegada_em NULLS FIRST, id"
     )
     return conexao.execute(
         f"SELECT * FROM atendimentos{onde} ORDER BY {ordem}", tuple(valores)
@@ -180,9 +181,9 @@ def mudar_status(
 ) -> bool:
     """UPDATE condicional ao status atual. False = outro operador mudou antes (status_mudou)."""
     colunas = {"status": para, "atualizado_em": iso(agora), **(extras or {})}
-    sets = ", ".join(f"{coluna} = ?" for coluna in colunas)
+    sets = ", ".join(f"{coluna} = %s" for coluna in colunas)
     cursor = conexao.execute(
-        f"UPDATE atendimentos SET {sets} WHERE id = ? AND status = ?",
+        f"UPDATE atendimentos SET {sets} WHERE id = %s AND status = %s",
         (*colunas.values(), atendimento_id, de),
     )
     return cursor.rowcount == 1
@@ -198,8 +199,8 @@ def remarcar(
     agora: datetime,
 ) -> bool:
     cursor = conexao.execute(
-        "UPDATE atendimentos SET data_agendada = ?, horario_agendado = ?, agendado_para = ?, "
-        "atualizado_em = ? WHERE id = ? AND status = 'agendado'",
+        "UPDATE atendimentos SET data_agendada = %s, horario_agendado = %s, agendado_para = %s, "
+        "atualizado_em = %s WHERE id = %s AND status = 'agendado'",
         (dia.isoformat(), horario, iso(agendado_para), iso(agora), atendimento_id),
     )
     return cursor.rowcount == 1
@@ -213,7 +214,7 @@ def marcar_nao_compareceu_vencidos(conexao: Conexao, agora: datetime, tolerancia
     """
     limite = iso(agora - timedelta(minutes=tolerancia_min))
     vencidos = conexao.execute(
-        "SELECT id FROM atendimentos WHERE status = 'agendado' AND agendado_para < ?", (limite,)
+        "SELECT id FROM atendimentos WHERE status = 'agendado' AND agendado_para < %s", (limite,)
     ).fetchall()
     mudaram = 0
     for linha in vencidos:
@@ -242,7 +243,7 @@ def marcar_nao_compareceu_vencidos(conexao: Conexao, agora: datetime, tolerancia
 def ha_vencidos(conexao: Conexao, agora: datetime, tolerancia_min: int) -> bool:
     limite = iso(agora - timedelta(minutes=tolerancia_min))
     linha = conexao.execute(
-        "SELECT 1 FROM atendimentos WHERE status = 'agendado' AND agendado_para < ? LIMIT 1",
+        "SELECT 1 FROM atendimentos WHERE status = 'agendado' AND agendado_para < %s LIMIT 1",
         (limite,),
     ).fetchone()
     return linha is not None
@@ -254,7 +255,7 @@ def ha_vencidos(conexao: Conexao, agora: datetime, tolerancia_min: int) -> bool:
 def listar_por_status(conexao: Conexao, status: str) -> list[Any]:
     """Todos os atendimentos num status, na ordem de chegada (a fila reordena depois)."""
     return conexao.execute(
-        "SELECT * FROM atendimentos WHERE status = ? ORDER BY chegada_em, id", (status,)
+        "SELECT * FROM atendimentos WHERE status = %s ORDER BY chegada_em, id", (status,)
     ).fetchall()
 
 
@@ -269,7 +270,7 @@ def iniciados_desde(conexao: Conexao, inicio: datetime) -> list[Any]:
     """Quem foi para a vaga a partir de `inicio` (o começo do dia em Recife, D6)."""
     return conexao.execute(
         "SELECT id, iniciado_em, cliente_novo FROM atendimentos "
-        "WHERE iniciado_em IS NOT NULL AND iniciado_em >= ? ORDER BY iniciado_em DESC, id DESC",
+        "WHERE iniciado_em IS NOT NULL AND iniciado_em >= %s ORDER BY iniciado_em DESC, id DESC",
         (iso(inicio),),
     ).fetchall()
 
@@ -285,7 +286,7 @@ def prontos_para_entrega(conexao: Conexao) -> list[Any]:
 def ativo_do_cliente(conexao: Conexao, usuario_id: int) -> Any:
     """O pedido ativo da conta (P2: no máximo um)."""
     return conexao.execute(
-        f"SELECT * FROM atendimentos WHERE usuario_id = ? AND {_ATIVOS} LIMIT 1",
+        f"SELECT * FROM atendimentos WHERE usuario_id = %s AND {_ATIVOS} LIMIT 1",
         (usuario_id, *STATUS_ATIVOS),
     ).fetchone()
 

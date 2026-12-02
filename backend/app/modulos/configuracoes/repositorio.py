@@ -125,20 +125,20 @@ def gravar(
     motivo: str | None = None,
 ) -> bool:
     """Grava `valor` em `chave` e o histórico. Devolve False (e não grava nada) se não mudou."""
-    linha = conexao.execute("SELECT valor FROM configuracoes WHERE chave = ?", (chave,)).fetchone()
+    linha = conexao.execute("SELECT valor FROM configuracoes WHERE chave = %s", (chave,)).fetchone()
     anterior = linha["valor"] if linha is not None else None
     if anterior == valor:
         return False
     conexao.execute(
         "INSERT INTO configuracoes (chave, valor, atualizado_em, atualizado_por_id) "
-        "VALUES (?, ?, ?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, "
+        "VALUES (%s, %s, %s, %s) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, "
         "atualizado_em = excluded.atualizado_em, atualizado_por_id = excluded.atualizado_por_id",
         (chave, valor, iso(agora), usuario_id),
     )
     conexao.execute(
         "INSERT INTO configuracoes_historico "
         "(chave, valor_anterior, valor_novo, alterado_em, usuario_id, motivo) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
+        "VALUES (%s, %s, %s, %s, %s, %s)",
         (chave, anterior, valor, iso(agora), usuario_id, motivo),
     )
     return True

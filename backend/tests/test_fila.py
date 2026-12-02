@@ -4,21 +4,18 @@ Todo teste usa o relógio fixo (`relogio`): quarta, 10/03/2027, 09:00 em Recife.
 Cliente "antigo" = placa (balcão) ou conta com um atendimento concluído num dia anterior.
 """
 
-import json
-import sqlite3
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import Relogio, entrar
+from tests.conftest import Linha, Relogio, conectar_banco, entrar
 
 API = "/api/v1"
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 
 @pytest.fixture
@@ -33,11 +30,11 @@ def pessoas(
 
 
 @pytest.fixture
-def ja_veio(banco_temporario: Path, pessoas: dict[str, int]) -> Callable[..., None]:
+def ja_veio(banco_temporario: str, pessoas: dict[str, int]) -> Callable[..., None]:
     """Grava uma lavagem entregue em 01/03 para a placa (ou a conta): vira cliente antigo."""
 
     def _gravar(placa: str, usuario_id: int | None = None) -> None:
-        con = sqlite3.connect(banco_temporario)
+        con = conectar_banco(banco_temporario)
         try:
             with con:
                 con.execute(
@@ -45,8 +42,8 @@ def ja_veio(banco_temporario: Path, pessoas: dict[str, int]) -> Callable[..., No
                     "placa, modelo, servico_id, servico_nome, preco_centavos, agendado_para, "
                     "data_agendada, horario_agendado, status, cliente_novo, chegada_em, "
                     "iniciado_em, concluido_em, entregue_em, forma_pagamento, criado_em, "
-                    "atualizado_em) VALUES (?, ?, ?, 'Antes', ?, 'Gol', 1, 'Lavagem simples', "
-                    "3000, ?, '2027-03-01', ?, 'entregue', 1, ?, ?, ?, ?, 'pix', ?, ?)",
+                    "atualizado_em) VALUES (%s, %s, %s, 'Antes', %s, 'Gol', 1, 'Lavagem simples', "
+                    "3000, %s, '2027-03-01', %s, 'entregue', TRUE, %s, %s, %s, %s, 'pix', %s, %s)",
                     (
                         "app" if usuario_id else "balcao",
                         usuario_id,
@@ -197,7 +194,7 @@ def test_iniciar_segue_a_ordem_novo_novo_antigo_novo_antigo(
         "JOIN atendimentos a ON a.id = e.atendimento_id "
         "WHERE e.status_para = 'em_lavagem' ORDER BY e.id"
     )
-    assert [(e["nome_cliente"], json.loads(e["detalhe"])["motivo"]) for e in eventos] == [
+    assert [(e["nome_cliente"], e["detalhe"]["motivo"]) for e in eventos] == [
         ("Novo1", "primeira_visita"),
         ("Novo2", "primeira_visita"),
         ("Antigo1", "vez_dos_antigos"),
@@ -313,7 +310,8 @@ def test_dois_operadores_juntos_nunca_iniciam_o_mesmo_carro(
 
     assert _dois_ao_mesmo_tempo(cliente) == [200, 409]
     eventos = consultar(
-        "SELECT 1 FROM atendimento_eventos WHERE atendimento_id = ? AND status_para = 'em_lavagem'",
+        "SELECT 1 FROM atendimento_eventos "
+        "WHERE atendimento_id = %s AND status_para = 'em_lavagem'",
         unico["id"],
     )
     assert len(eventos) == 1
@@ -458,7 +456,7 @@ def test_concluir_grava_concluido_em_e_o_evento(
     assert resposta.json()["status"] == "concluido"
     assert resposta.json()["concluido_em"] == "2027-03-10T12:25:00+00:00"
     ultimo = consultar(
-        "SELECT * FROM atendimento_eventos WHERE atendimento_id = ? ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM atendimento_eventos WHERE atendimento_id = %s ORDER BY id DESC LIMIT 1",
         lavando["id"],
     )[0]
     assert (ultimo["status_de"], ultimo["status_para"], ultimo["usuario_id"]) == (
@@ -492,7 +490,7 @@ def test_cancelar_em_lavagem(
     assert cliente.get(f"{API}/fila").json()["em_lavagem"] == []
     assert (
         consultar(
-            "SELECT status_de FROM atendimento_eventos WHERE atendimento_id = ? "
+            "SELECT status_de FROM atendimento_eventos WHERE atendimento_id = %s "
             "AND status_para = 'cancelado'",
             lavando["id"],
         )[0]["status_de"]
@@ -514,11 +512,11 @@ def test_desfazer_concluir_dentro_do_prazo(
     assert (corpo["status"], corpo["concluido_em"]) == ("em_lavagem", None)
     assert corpo["iniciado_em"] == lavando["iniciado_em"]  # a lavagem continua de onde estava
     ultimo = consultar(
-        "SELECT * FROM atendimento_eventos WHERE atendimento_id = ? ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM atendimento_eventos WHERE atendimento_id = %s ORDER BY id DESC LIMIT 1",
         lavando["id"],
     )[0]
     assert (ultimo["status_de"], ultimo["status_para"]) == ("concluido", "em_lavagem")
-    assert json.loads(ultimo["detalhe"]) == {"motivo": "conclusão desfeita"}
+    assert ultimo["detalhe"] == {"motivo": "conclusão desfeita"}
 
 
 def test_desfazer_concluir_depois_de_2_minutos_da_409(
@@ -536,16 +534,16 @@ def test_desfazer_concluir_depois_de_2_minutos_da_409(
 
 
 def test_desfazer_concluir_depois_da_entrega_da_409(
-    cliente: TestClient, pessoas: dict[str, int], banco_temporario: Path
+    cliente: TestClient, pessoas: dict[str, int], banco_temporario: str
 ) -> None:
     lavando = _lavando(cliente)
     status(cliente, lavando["id"], "concluido")
     # A entrega entra no PR 9; aqui é simulada direto no banco.
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     with con:
         con.execute(
             "UPDATE atendimentos SET status = 'entregue', entregue_em = concluido_em, "
-            "forma_pagamento = 'pix' WHERE id = ?",
+            "forma_pagamento = 'pix' WHERE id = %s",
             (lavando["id"],),
         )
     con.close()
@@ -672,11 +670,11 @@ def test_desfazer_iniciar_volta_para_a_fila_na_mesma_posicao(
     # A sequência de novos do dia não conta o início desfeito: a ordem volta a ser a mesma.
     assert [i["atendimento"]["id"] for i in op.get(f"{API}/fila").json()["ordem"]] == ordem_antes
     ultimo = consultar(
-        "SELECT * FROM atendimento_eventos WHERE atendimento_id = ? ORDER BY id DESC LIMIT 1",
+        "SELECT * FROM atendimento_eventos WHERE atendimento_id = %s ORDER BY id DESC LIMIT 1",
         iniciado["id"],
     )[0]
     assert (ultimo["status_de"], ultimo["status_para"]) == ("em_lavagem", "aguardando")
-    assert json.loads(ultimo["detalhe"]) == {"motivo": "início desfeito"}
+    assert ultimo["detalhe"] == {"motivo": "início desfeito"}
 
 
 def test_desfazer_iniciar_depois_de_2_minutos_da_409(

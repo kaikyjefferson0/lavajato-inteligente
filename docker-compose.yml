@@ -1,9 +1,36 @@
-# Desenvolvimento: API com --reload e o Vite dev server, cada um com o código montado.
+# Desenvolvimento: PostgreSQL, API com --reload e o Vite dev server (código montado).
 #   docker compose up        -> front em http://localhost:5173 (proxy de /api para a API)
 #                               API e /docs em http://localhost:8000
+#                               PostgreSQL em 127.0.0.1:5432 (POSTGRES_PORTA_LOCAL muda a porta)
 # Produção NÃO usa este arquivo: o Render constrói o Dockerfile (último estágio).
 
 services:
+  db:
+    # Mesma versão do Neon (produção) e do CI (.github/workflows/ci.yml). Tag fixa. Imagem
+    # Debian, não a alpine: com musl o datcollate vira "C" em vez do C.UTF-8 do Neon.
+    image: postgres:18.7
+    environment:
+      # Credencial só de desenvolvimento; a porta fica presa ao 127.0.0.1.
+      POSTGRES_USER: lavajato
+      POSTGRES_PASSWORD: lavajato
+      POSTGRES_DB: lavajato
+      # Igual ao Neon: UTF-8 com o provedor builtin C.UTF-8 (não depende da libc da imagem).
+      # A ordem dos nomes em português usa a collation ICU "pt-BR-x-icu" nas consultas.
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8
+      TZ: UTC
+    volumes:
+      # A partir do 18, a imagem guarda os dados em /var/lib/postgresql/18/docker.
+      - pg_dados:/var/lib/postgresql
+    ports:
+      # Porta do host configurável (ex.: POSTGRES_PORTA_LOCAL=5434 no .env) para quem já tem
+      # um PostgreSQL instalado na 5432. Os testes do pytest usam este banco pelo host.
+      - "127.0.0.1:${POSTGRES_PORTA_LOCAL:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lavajato -d lavajato"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   api:
     build:
       context: .
@@ -15,7 +42,8 @@ services:
         required: false
     environment:
       AMBIENTE: desenvolvimento
-      SQLITE_PATH: data/lavajato.db
+      # O banco do serviço `db` (o .env pode trazer outra DATABASE_URL; esta prevalece).
+      DATABASE_URL: postgresql://lavajato:lavajato@db:5432/lavajato
       # Bind mount no Windows/macOS não propaga eventos de arquivo: o reload usa polling.
       WATCHFILES_FORCE_POLLING: "true"
     volumes:
@@ -24,6 +52,9 @@ services:
       - ./config:/app/config:ro
     ports:
       - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -52,4 +83,5 @@ services:
         condition: service_healthy
 
 volumes:
+  pg_dados:
   web_node_modules:

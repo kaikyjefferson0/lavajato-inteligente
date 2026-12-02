@@ -13,9 +13,9 @@ Nas regras de negócio, levante ErroApp:
 """
 
 import logging
-import sqlite3
 from typing import Any
 
+import psycopg
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -124,5 +124,5 @@ def registrar_tratadores_de_erro(app: FastAPI) -> None:
     app.add_exception_handler(ErroApp, _erro_app)
     app.add_exception_handler(StarletteHTTPException, _erro_http)
     app.add_exception_handler(RequestValidationError, _erro_validacao)
-    app.add_exception_handler(sqlite3.Error, _erro_banco)
+    app.add_exception_handler(psycopg.Error, _erro_banco)
     app.add_exception_handler(Exception, _erro_inesperado)

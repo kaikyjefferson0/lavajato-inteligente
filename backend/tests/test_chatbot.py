@@ -6,7 +6,6 @@ Serviço 1 = Lavagem simples (R$ 30,00, 30 min). Os textos são os de `TEXTOS_DE
 """
 
 import json
-import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,10 +18,10 @@ from app.main import criar_app
 from app.modulos.configuracoes.pix import cnpj_valido, cpf_valido, normalizar_chave
 from app.modulos.mensagens.servico import formatar_reais
 from app.modulos.mensagens.textos import ErroMensagensBot, carregar_textos, montar
-from tests.conftest import Relogio, entrar
+from tests.conftest import Linha, Relogio, entrar
 
 API = "/api/v1"
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 INICIOU = "Olá, Ana Souza! A lavagem do seu Onix (ABC1D23) foi iniciada e está em andamento."
 CONCLUIU = "Lavagem concluída! Seu Onix (ABC1D23) está pronto. Pode vir buscar o veículo."
@@ -271,7 +270,7 @@ def test_admin_cadastra_o_pix_e_cada_mudanca_vai_para_o_historico(
         "SELECT chave, valor_anterior, valor_novo, usuario_id FROM configuracoes_historico "
         "WHERE chave LIKE 'pix_%' ORDER BY chave"
     )
-    assert [tuple(h) for h in historico] == [
+    assert [tuple(h.values()) for h in historico] == [
         ("pix_chave", "", "+5581988887777", pessoas["admin"]),
         ("pix_nome", "", "Lava Jato Sol", pessoas["admin"]),
         ("pix_tipo", "", "celular", pessoas["admin"]),
