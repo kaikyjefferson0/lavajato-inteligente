@@ -782,3 +782,36 @@ def test_corrida_dois_operadores_viram_o_mesmo_proximo_so_um_inicia(
     assert [linha["atendimento_id"] for linha in iniciados] == [primeiro["id"]]
     fila = op.get(f"{API}/fila").json()
     assert [i["atendimento"]["id"] for i in fila["ordem"]] == [segundo["id"]]
+
+
+# --- O N configurado pelo admin ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("n", "esperada"),
+    [
+        (1, ["Novo1", "Antigo1", "Novo2", "Antigo2", "Novo3"]),
+        (3, ["Novo1", "Novo2", "Novo3", "Antigo1", "Antigo2"]),
+    ],
+)
+def test_fila_segue_o_n_salvo_pelo_admin(
+    cliente: TestClient,
+    pessoas: dict[str, int],
+    relogio: Relogio,
+    ja_veio: Callable[..., None],
+    n: int,
+    esperada: list[str],
+) -> None:
+    montar_fila(como(cliente, "operador"), relogio, ja_veio)
+    assert (
+        como(cliente, "admin").patch(f"{API}/configuracoes", json={"prioridade_n": n}).status_code
+        == 200
+    )
+
+    op = como(cliente, "operador")
+    corpo = op.get(f"{API}/fila").json()
+    assert corpo["prioridade_n"] == n
+    assert [i["atendimento"]["nome_cliente"] for i in corpo["ordem"]] == esperada
+    # E o "Iniciar lavagem" segue a mesma ordem.
+    assert iniciar(op).json()["nome_cliente"] == esperada[0]
+    assert iniciar(op).json()["nome_cliente"] == esperada[1]

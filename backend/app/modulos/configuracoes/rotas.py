@@ -2,9 +2,9 @@
 
 A tela do cliente usa os dias de funcionamento, a antecedência e o horizonte para montar os
 botões de data; a grade de cada dia vem de GET /horarios-disponiveis. Nesta versão o PATCH
-aceita `vagas`, `previsao_ativa`, `duracoes` (o tempo de cada tipo de lavagem, seção 8) e o PIX
-(`pix_chave`, `pix_tipo`, `pix_nome`, seção 13), tudo numa transação; as outras chaves entram no
-painel do admin.
+aceita `vagas`, `previsao_ativa`, `duracoes` (o tempo de cada tipo de lavagem, seção 8), o PIX
+(`pix_chave`, `pix_tipo`, `pix_nome`, seção 13), `whatsapp_avisos` e `prioridade_n` (o N da fila,
+seção 7), tudo numa transação.
 """
 
 from typing import Annotated, Any, Literal
@@ -65,6 +65,8 @@ class MudancaDeConfiguracoes(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     vagas: Annotated[int, Field(ge=1, le=20)] | None = None
+    # A cada N clientes novos iniciados hoje, a vez é de um antigo (seção 7).
+    prioridade_n: Annotated[int, Field(ge=1, le=10)] | None = None
     previsao_ativa: bool | None = None
     # {"<id do tipo de lavagem>": minutos}: o "Salvar" da tela grava tudo numa chamada só.
     duracoes: dict[int, Annotated[int, Field(ge=5, le=240)]] | None = None
@@ -161,7 +163,7 @@ def ler(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep, textos:
     "",
     response_model=ConfiguracoesVisiveis,
     response_model_exclude_none=True,
-    summary="Muda vagas, tempo previsto, PIX e avisos por WhatsApp (admin)",
+    summary="Muda vagas, prioridade da fila, tempo previsto, PIX e avisos por WhatsApp (admin)",
     responses={422: {"description": "dados_invalidos ou previsao_incompleta"}},
 )
 def mudar(
@@ -181,8 +183,8 @@ def mudar(
 
     PIX: `pix_tipo` (celular, email, cpf_cnpj, aleatoria), `pix_chave` validada pelo tipo
     (celular E.164, e-mail, CPF/CNPJ com dígitos verificadores, aleatória no formato UUID) e
-    `pix_nome`; erro → 422 no campo. Depois do commit, a fila é avisada no tempo real (vagas e
-    tempos mudam a previsão)."""
+    `pix_nome`; erro → 422 no campo. `prioridade_n` (1 a 10) é o N da fila (seção 7). Depois do
+    commit, a fila é avisada no tempo real (vagas e tempos mudam a previsão; o N muda a ordem)."""
     with transacao_imediata(conexao):
         if dados.duracoes:
             desconhecidos = sorted(set(dados.duracoes) - servicos.ids_existentes(conexao))
@@ -215,6 +217,10 @@ def mudar(
             )
         if dados.vagas is not None:
             gravar(conexao, "vagas", str(vagas), usuario_id=admin.id, agora=agora)
+        if dados.prioridade_n is not None:
+            gravar(
+                conexao, "prioridade_n", str(dados.prioridade_n), usuario_id=admin.id, agora=agora
+            )
         if dados.previsao_ativa is not None:
             gravar(
                 conexao, "previsao_ativa", "1" if ligar else "0", usuario_id=admin.id, agora=agora
@@ -226,6 +232,7 @@ def mudar(
             for chave, valor in _pix_novo(conexao, dados).items():
                 gravar(conexao, chave, valor, usuario_id=admin.id, agora=agora)
         c = desligar_se_incompleta(conexao, agora)
-    if dados.vagas is not None or dados.previsao_ativa is not None or dados.duracoes:
+    mudou_a_fila = (dados.vagas, dados.previsao_ativa, dados.prioridade_n) != (None, None, None)
+    if mudou_a_fila or dados.duracoes:
         hub.publicar_fila(agora)
     return _visiveis(conexao, c, admin.papel, textos)

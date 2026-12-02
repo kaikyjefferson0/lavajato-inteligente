@@ -11,8 +11,20 @@ Sistema de **agendamento e fila do dia** para lava-jato, com três perfis:
 A fila dá prioridade a clientes novos sem deixar os antigos esperando demais. Os avisos chegam em tempo
 real (SSE) e por WhatsApp.
 
-> **Estado atual:** estrutura inicial. Ainda não há regra de negócio; a ordem das funcionalidades está em
-> [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md#18-git-flow-e-ordem-das-funcionalidades).
+### O que já funciona
+
+- Contas e perfis (cliente, operador, admin), com senha provisória e redefinição pelo admin.
+- Agendamento com horários e vagas, remarcar e cancelar; check-in, cliente de balcão e não compareceu.
+- Fila com prioridade para clientes novos; o N ("a cada N novos, 1 antigo") é configurável pelo admin.
+- Tempo previsto, tempo real (SSE), chat do bot com a chave PIX e entrega com forma de pagamento.
+- Avisos por WhatsApp (modo console ou Cloud API) e página pública de acompanhamento.
+- **Finanças** no painel do admin: faturamento, atendimentos e ticket médio por período (até 31 dias),
+  gráfico por dia, divisão por tipo de lavagem, forma de pagamento e operador, e os tempos de espera,
+  lavagem e permanência (mediana e média).
+- Ainda não: as abas Ao vivo e Histórico do admin e a gestão da equipe e dos tipos de lavagem pela tela.
+
+A ordem das funcionalidades está em
+[`docs/ARQUITETURA.md`](docs/ARQUITETURA.md#18-git-flow-e-ordem-das-funcionalidades).
 
 ## Stack
 

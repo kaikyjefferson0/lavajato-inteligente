@@ -22,8 +22,10 @@ import type {
   Servico,
   StatusAtendimento,
 } from '@/lib/agenda'
+import { somarDias } from '@/lib/agenda'
 import type { Usuario } from '@/lib/auth'
 import { ehTipoPix, normalizarChave, validarChave, validarNomeDoPix } from '@/lib/pix'
+import { validarPeriodo, type Periodo, type Relatorio } from '@/lib/relatorios'
 import type { MensagemDoBot } from '@/lib/tempo-real'
 import { respostaJson, usuarioFalso } from '@/test/renderizar'
 
@@ -224,9 +226,32 @@ type Opcoes = {
   vagas?: number
   /** O chat do bot, de todos os atendimentos (GET /mensagens filtra pelo do cliente). */
   mensagens?: MensagemDoBot[]
+  /** GET /relatorios (admin): o corpo de cada período; o padrão é um período sem atendimentos. */
+  relatorio?: (periodo: Periodo) => Relatorio | Response
 }
 
 type Corpo = Record<string, unknown>
+
+/** Um relatório de GET /relatorios: o período inteiro com zeros, mais o que vier em `extra`. */
+export function relatorioFalso(periodo: Periodo, extra: Partial<Relatorio> = {}): Relatorio {
+  const dias: string[] = []
+  for (let d = periodo.de; d <= periodo.ate; d = somarDias(d, 1)) dias.push(d)
+  const vazio = { media: null, mediana: null }
+  return {
+    ...periodo,
+    totais: { faturamento_centavos: 0, atendimentos: 0, ticket_medio_centavos: 0 },
+    por_dia: dias.map((data) => ({ data, faturamento_centavos: 0, atendimentos: 0 })),
+    por_tipo: [],
+    por_forma: (['pix', 'dinheiro', 'debito', 'credito'] as const).map((forma) => ({
+      forma,
+      atendimentos: 0,
+      faturamento_centavos: 0,
+    })),
+    tempos_min: { espera: vazio, lavagem: vazio, permanencia: vazio },
+    por_operador: [],
+    ...extra,
+  }
+}
 
 function erro(status: number, codigo: string, mensagem: string): Response {
   return respostaJson(status, { erro: { codigo, mensagem } })
@@ -296,6 +321,7 @@ export function servidorFalso(opcoes: Opcoes = {}) {
   function configVisivel() {
     const {
       pendencias_previsao: _,
+      prioridade_n,
       pix_chave,
       pix_tipo,
       pix_nome,
@@ -305,9 +331,11 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       ...base
     } = estado.config
     void _
+    const comN = { ...base, prioridade_n: prioridade_n ?? PRIORIDADE_N }
+    if (estado.usuario.papel === 'operador') return comN
     if (estado.usuario.papel === 'admin') {
       return {
-        ...base,
+        ...comN,
         pendencias_previsao: pendencias(base.vagas),
         pix_chave,
         pix_tipo,
@@ -418,6 +446,19 @@ export function servidorFalso(opcoes: Opcoes = {}) {
           },
         })
       }
+      if ('prioridade_n' in corpo) {
+        const n = corpo.prioridade_n
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > 10) {
+          return respostaJson(422, {
+            erro: {
+              codigo: 'dados_invalidos',
+              mensagem: 'Confira os dados enviados',
+              detalhes: [{ campo: 'body.prioridade_n', mensagem: 'Input should be less than or equal to 10' }],
+            },
+          })
+        }
+        estado.config = { ...estado.config, prioridade_n: n }
+      }
       const pix = 'pix_chave' in corpo || 'pix_tipo' in corpo || 'pix_nome' in corpo ? pixNovo(corpo) : {}
       if (pix instanceof Response) return pix
       estado.servicos = tentativa
@@ -431,6 +472,15 @@ export function servidorFalso(opcoes: Opcoes = {}) {
         ...(typeof corpo.previsao_ativa === 'boolean' ? { previsao_ativa: corpo.previsao_ativa } : {}),
       }
       return respostaJson(200, configVisivel())
+    }
+    if (chave === 'GET /relatorios') {
+      if (estado.usuario.papel !== 'admin') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const de = url.searchParams.get('de') ?? HOJE
+      const ate = url.searchParams.get('ate') ?? de
+      const problema = validarPeriodo({ de, ate })
+      if (problema) return erro(422, 'dados_invalidos', problema)
+      const relatorio = opcoes.relatorio?.({ de, ate }) ?? relatorioFalso({ de, ate })
+      return relatorio instanceof Response ? relatorio : respostaJson(200, relatorio)
     }
     const servico = caminho.match(/^\/servicos\/(\d+)$/)
     if (metodo === 'PATCH' && servico) {

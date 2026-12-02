@@ -28,6 +28,7 @@ from app.modulos.mensagens.textos import carregar_textos
 from app.modulos.notificacoes import rotas as rotas_webhook_whatsapp
 from app.modulos.notificacoes.envio import Despachante
 from app.modulos.notificacoes.provedores import criar_provedor
+from app.modulos.relatorios import rotas as rotas_relatorios
 from app.modulos.servicos import rotas as rotas_servicos
 from app.modulos.tempo_real import rotas as rotas_tempo_real
 from app.modulos.tempo_real.estado import calcular_acompanhamentos, calcular_visoes
@@ -89,6 +90,7 @@ def criar_api_v1() -> APIRouter:
     api.include_router(rotas_tempo_real.router)
     api.include_router(rotas_acompanhamento.router)
     api.include_router(rotas_webhook_whatsapp.router)
+    api.include_router(rotas_relatorios.router)
     return api
 
 

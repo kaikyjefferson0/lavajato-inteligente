@@ -32,6 +32,8 @@ export type Configuracoes = {
   dias_semana: number[]
   antecedencia_min: number
   horizonte_dias: number
+  /** Operador e admin: o N da fila (seção 7), a cada N clientes novos, 1 que já veio. */
+  prioridade_n?: number
   /** Só para o admin: o que falta para ligar o tempo previsto (seção 8). */
   pendencias_previsao?: Pendencia[]
   /** Só para o admin: o PIX das mensagens (seção 13). Vazios = sem PIX. */
