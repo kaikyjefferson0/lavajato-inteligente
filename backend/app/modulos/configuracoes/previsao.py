@@ -7,7 +7,7 @@ desliga sozinha, com `usuario_id` NULL e o motivo "desligada automaticamente" no
 
 from datetime import datetime
 
-from app.core.banco import Conexao, transacao_imediata
+from app.core.banco import ORDEM_POR_NOME, Conexao, transacao_imediata
 from app.modulos.configuracoes.repositorio import Configuracoes, gravar, ler_configuracoes
 
 MOTIVO_AUTOMATICO = "desligada automaticamente"
@@ -21,8 +21,8 @@ def pendencias_da_previsao(conexao: Conexao, vagas: int) -> list[dict[str, str]]
             {"campo": "vagas", "mensagem": "Informe quantos carros são lavados ao mesmo tempo"}
         )
     sem_tempo = conexao.execute(
-        "SELECT id, nome FROM servicos WHERE ativo = 1 AND duracao_min IS NULL "
-        "ORDER BY ordem, lower(nome), nome, id"
+        "SELECT id, nome FROM servicos WHERE ativo AND duracao_min IS NULL "
+        f"ORDER BY ordem, {ORDEM_POR_NOME}, id"
     ).fetchall()
     pendencias.extend(
         {

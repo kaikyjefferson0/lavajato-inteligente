@@ -5,7 +5,6 @@ Serviço 1 = Lavagem simples (R$ 30,00, 30 min). Os textos são os de `TEXTOS_DE
 """
 
 import json
-import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,10 +16,10 @@ from app.core.config import settings
 from app.main import criar_app
 from app.modulos.mensagens import servico as mensagens
 from app.modulos.mensagens.textos import VARIAVEIS_DA_ENTREGA, ErroMensagensBot
-from tests.conftest import TEXTOS_DE_TESTE, Relogio, entrar
+from tests.conftest import TEXTOS_DE_TESTE, Linha, Relogio, entrar
 
 API = "/api/v1"
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 AGRADECIMENTO = (
     "Olá, Ana Souza! 🚗✨\nSeu Onix (ABC1D23) está pronto e já foi entregue.\n\n"
@@ -127,7 +126,7 @@ def test_entregar_com_cada_forma_de_pagamento(
         "SELECT usuario_id, detalhe FROM atendimento_eventos WHERE status_para = 'entregue'"
     )
     assert evento["usuario_id"] == pessoas["operador"]
-    assert json.loads(evento["detalhe"]) == {"forma_pagamento": forma}
+    assert evento["detalhe"] == {"forma_pagamento": forma}
 
 
 def test_admin_tambem_entrega(
@@ -231,7 +230,7 @@ def test_desfazer_a_entrega_dentro_do_prazo(
     )
     assert corpo["concluido_em"] == "2027-03-10T12:30:00+00:00"  # a conclusão continua a mesma
     [evento] = consultar("SELECT detalhe FROM atendimento_eventos WHERE status_de = 'entregue'")
-    assert json.loads(evento["detalhe"]) == {"motivo": "entrega desfeita", "forma_pagamento": "pix"}
+    assert evento["detalhe"] == {"motivo": "entrega desfeita", "forma_pagamento": "pix"}
 
 
 def test_desfazer_a_entrega_fora_do_prazo_da_409(

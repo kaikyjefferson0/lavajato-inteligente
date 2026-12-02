@@ -5,17 +5,15 @@ que devolve as respostas da fila `respostas` e guarda cada pedido em `pedidos`.
 """
 
 import json
-import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
 from fastapi.testclient import TestClient
 
 from app.modulos.notificacoes.provedores import ProvedorCloudApi
-from tests.conftest import entrar
+from tests.conftest import conectar_banco, entrar
 
 API = "/api/v1"
 CELULAR_DA_ANA = "+5581997934388"
@@ -34,11 +32,11 @@ def criar_pessoas(novo_usuario: Callable[..., int]) -> None:
     novo_usuario("admin", email="admin@exemplo.com")
 
 
-def mudar_celular(banco: Path, email: str, celular: str | None) -> None:
-    con = sqlite3.connect(banco)
+def mudar_celular(banco: str, email: str, celular: str | None) -> None:
+    con = conectar_banco(banco)
     try:
         with con:
-            con.execute("UPDATE usuarios SET celular = ? WHERE email = ?", (celular, email))
+            con.execute("UPDATE usuarios SET celular = %s WHERE email = %s", (celular, email))
     finally:
         con.close()
 

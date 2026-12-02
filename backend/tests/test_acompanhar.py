@@ -4,12 +4,11 @@ Relógio fixo: quarta, 10/03/2027, 09:00 em Recife. Serviço 1 = Lavagem simples
 """
 
 import asyncio
-import sqlite3
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,11 +16,11 @@ from app.core.relogio import agora
 from app.main import criar_app
 from app.modulos.acompanhamento.servico import BYTES_DO_TOKEN, gerar_token
 from tests.apoio_whatsapp import API, ana_na_fila, como, criar_pessoas, iniciar, mudar_status
-from tests.conftest import Relogio
+from tests.conftest import Linha, Relogio, conectar_banco
 from tests.sse import LeitorSSE, TransporteComStreaming
 from tests.test_tempo_real import MOMENTO, agendar_e_chegar, logado, no_ar
 
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 CAMPOS_PERMITIDOS = {
     "primeiro_nome",
@@ -46,9 +45,9 @@ def pessoas(cliente: TestClient, novo_usuario: Callable[..., int], relogio: Relo
 
 
 def token_de(consultar: Consultar, atendimento_id: int) -> str:
-    return consultar("SELECT token_acompanhamento FROM atendimentos WHERE id = ?", atendimento_id)[
+    return consultar("SELECT token_acompanhamento FROM atendimentos WHERE id = %s", atendimento_id)[
         0
-    ][0]
+    ]["token_acompanhamento"]
 
 
 def acompanhar(http: TestClient, token: str) -> Any:
@@ -105,18 +104,20 @@ def test_tokens_sao_unicos_e_tem_o_tamanho_minimo() -> None:
     assert all(len(t) >= 22 for t in tokens)  # 16 bytes em base64url
 
 
-def test_o_banco_recusa_token_repetido(pessoas: TestClient, banco_temporario: Path) -> None:
+def test_o_banco_recusa_token_repetido(pessoas: TestClient, banco_temporario: str) -> None:
     ana_na_fila(pessoas)
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     try:
-        token = con.execute("SELECT token_acompanhamento FROM atendimentos").fetchone()[0]
-        with pytest.raises(sqlite3.IntegrityError):
+        token = con.execute("SELECT token_acompanhamento FROM atendimentos").fetchone()[
+            "token_acompanhamento"
+        ]
+        with pytest.raises(psycopg.errors.UniqueViolation):
             con.execute(
                 "INSERT INTO atendimentos (origem, criado_por_id, nome_cliente, placa, modelo, "
                 "servico_id, servico_nome, preco_centavos, data_agendada, status, chegada_em, "
                 "cliente_novo, criado_em, atualizado_em, token_acompanhamento) VALUES "
                 "('balcao', 2, 'X', 'AAA1A11', 'Gol', 1, 'S', 1, '2027-03-10', 'aguardando', "
-                "'2027-03-10T12:00:00+00:00', 1, 'x', 'x', ?)",
+                "'2027-03-10T12:00:00+00:00', TRUE, now(), now(), %s)",
                 (token,),
             )
     finally:

@@ -87,7 +87,7 @@ def _pix_novo(conexao: Any, dados: MudancaDeConfiguracoes) -> dict[str, str]:
     Combina o que foi enviado com o que está gravado: trocar só o tipo confere a chave guardada.
     Chave vazia desliga o PIX (o tipo e o nome podem ficar vazios)."""
     linhas = conexao.execute(
-        f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join('?' * 3)})",
+        f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join(['%s'] * 3)})",
         CONFIGURACOES_PIX,
     ).fetchall()
     gravado = {linha["chave"]: linha["valor"] for linha in linhas}
@@ -138,7 +138,7 @@ def _visiveis(
         corpo["whatsapp_modo"] = settings.whatsapp_modo
         corpo["pendencias_previsao"] = pendencias_da_previsao(conexao, c.vagas)
         linhas = conexao.execute(
-            f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join('?' * 3)})",
+            f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join(['%s'] * 3)})",
             CONFIGURACOES_PIX,
         ).fetchall()
         gravado = {linha["chave"]: linha["valor"] for linha in linhas}

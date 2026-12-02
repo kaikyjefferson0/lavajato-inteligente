@@ -5,17 +5,17 @@ gravados direto no banco, com os horários de Recife, e os eventos de início e 
 fez; um teste final passa pelas rotas de verdade (entregar e desfazer a entrega).
 """
 
-import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from itertools import count
-from pathlib import Path
 from typing import Any
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import DictRow
 
-from tests.conftest import RECIFE, Relogio, entrar
+from tests.conftest import RECIFE, Relogio, conectar_banco, entrar
 
 API = "/api/v1"
 _PLACAS = count(1)
@@ -44,7 +44,7 @@ def utc(local: str) -> str:
 
 
 @pytest.fixture
-def gravar(banco_temporario: Path, pessoas: dict[str, int]) -> Callable[..., int]:
+def gravar(banco_temporario: str, pessoas: dict[str, int]) -> Callable[..., int]:
     """Grava um atendimento (entregue por padrão) e os eventos de quem iniciou e concluiu."""
 
     def _gravar(
@@ -60,16 +60,16 @@ def gravar(banco_temporario: Path, pessoas: dict[str, int]) -> Callable[..., int
         concluiu: str = "operador",
         status: str = "entregue",
     ) -> int:
-        con = sqlite3.connect(banco_temporario)
+        con = conectar_banco(banco_temporario)
         try:
             with con:
-                cursor = con.execute(
+                linha = con.execute(
                     "INSERT INTO atendimentos (origem, criado_por_id, nome_cliente, placa, modelo, "
                     "servico_id, servico_nome, preco_centavos, data_agendada, status, "
                     "cliente_novo, chegada_em, iniciado_em, concluido_em, entregue_em, "
                     "forma_pagamento, criado_em, atualizado_em) "
-                    "VALUES ('balcao', ?, 'Cliente', ?, 'Uno', ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, "
-                    "?, ?)",
+                    "VALUES ('balcao', %s, 'Cliente', %s, 'Uno', %s, %s, %s, %s, %s, TRUE, "
+                    "%s, %s, %s, %s, %s, %s, %s) RETURNING id",
                     (
                         pessoas["operador"],
                         f"REL{next(_PLACAS):04d}",
@@ -85,8 +85,8 @@ def gravar(banco_temporario: Path, pessoas: dict[str, int]) -> Callable[..., int
                         utc(chegada),
                         utc(chegada),
                     ),
-                )
-                atendimento_id = cursor.lastrowid
+                ).fetchone()
+                atendimento_id = linha["id"]
                 for de, para, em, quem in [
                     ("aguardando", "em_lavagem", inicio, iniciou),
                     ("em_lavagem", "concluido", conclusao, concluiu),
@@ -101,11 +101,11 @@ def gravar(banco_temporario: Path, pessoas: dict[str, int]) -> Callable[..., int
 
 
 def evento(
-    con: sqlite3.Connection, atendimento_id: int, de: str, para: str, em: str, quem: int
+    con: psycopg.Connection[DictRow], atendimento_id: int, de: str, para: str, em: str, quem: int
 ) -> None:
     con.execute(
         "INSERT INTO atendimento_eventos (atendimento_id, tipo, status_de, status_para, em, "
-        "usuario_id) VALUES (?, 'status', ?, ?, ?, ?)",
+        "usuario_id) VALUES (%s, 'status', %s, %s, %s, %s)",
         (atendimento_id, de, para, utc(em), quem),
     )
 
@@ -303,11 +303,11 @@ def test_por_tipo_por_forma_e_por_operador(cliente: TestClient, gravar: Callable
 
 
 def test_operador_conta_so_o_ultimo_inicio_de_cada_atendimento(
-    cliente: TestClient, gravar: Callable[..., int], banco_temporario: Path, pessoas: dict[str, int]
+    cliente: TestClient, gravar: Callable[..., int], banco_temporario: str, pessoas: dict[str, int]
 ) -> None:
     # Caio inicia, desfaz e Bia inicia de novo: o início que valeu é o da Bia.
     atendimento_id = gravar(iniciou="outro")
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     with con:
         evento(
             con, atendimento_id, "em_lavagem", "aguardando", "2027-03-10 08:11", pessoas["outro"]

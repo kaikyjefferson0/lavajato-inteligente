@@ -3,13 +3,10 @@
 Todo teste usa o relógio fixo (`relogio`): quarta, 10/03/2027, 09:00 em Recife.
 """
 
-import json
-import sqlite3
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,10 +15,10 @@ from fastapi.testclient import TestClient
 from app.modulos.atendimentos import repositorio
 from app.modulos.atendimentos.regras import normalizar_placa
 from app.modulos.atendimentos.transicoes import TRANSICOES, Veredito, avaliar
-from tests.conftest import Relogio, entrar
+from tests.conftest import Linha, Relogio, conectar_banco, entrar
 
 API = "/api/v1/atendimentos"
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 AMANHA = "2027-03-11"
 
@@ -81,9 +78,9 @@ def erro(resposta: Any) -> str:
     return resposta.json()["erro"]["codigo"]
 
 
-def eventos(consultar: Consultar, atendimento_id: int) -> list[sqlite3.Row]:
+def eventos(consultar: Consultar, atendimento_id: int) -> list[Linha]:
     return consultar(
-        "SELECT * FROM atendimento_eventos WHERE atendimento_id = ? ORDER BY id", atendimento_id
+        "SELECT * FROM atendimento_eventos WHERE atendimento_id = %s ORDER BY id", atendimento_id
     )
 
 
@@ -142,7 +139,7 @@ def test_cliente_agenda_com_os_dados_da_conta(
         30,
     )
     [linha] = consultar("SELECT criado_por_id, usuario_id FROM atendimentos")
-    assert tuple(linha) == (pessoas["ana"], pessoas["ana"])
+    assert (linha["criado_por_id"], linha["usuario_id"]) == (pessoas["ana"], pessoas["ana"])
     [evento] = eventos(consultar, criado["id"])
     assert (evento["tipo"], evento["status_de"], evento["status_para"]) == (
         "criado",
@@ -173,11 +170,11 @@ def test_agendamento_fora_da_janela_ou_do_funcionamento(
 
 
 def test_servico_inexistente_ou_inativo_da_422(
-    cliente: TestClient, pessoas: dict[str, int], banco_temporario: Path
+    cliente: TestClient, pessoas: dict[str, int], banco_temporario: str
 ) -> None:
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     with con:
-        con.execute("UPDATE servicos SET ativo = 0 WHERE id = 3")
+        con.execute("UPDATE servicos SET ativo = FALSE WHERE id = 3")
     con.close()
     http = como(cliente, "ana")
 
@@ -204,7 +201,7 @@ def test_horario_lotado(
 def test_horario_lotado_com_duas_requisicoes_simultaneas(
     cliente: TestClient, pessoas: dict[str, int], configurar: Callable[..., None]
 ) -> None:
-    """Duas pessoas pela última vaga ao mesmo tempo: o BEGIN IMMEDIATE deixa só uma entrar."""
+    """Duas pessoas pela última vaga ao mesmo tempo: a trava de escrita deixa só uma entrar."""
     configurar(vagas="1")
     app = cliente.app
     ana, bia = TestClient(app), TestClient(app)  # cada um com o próprio cookie
@@ -258,12 +255,12 @@ def test_p2_libera_depois_de_cancelar(cliente: TestClient, pessoas: dict[str, in
 # --- Consentimento do WhatsApp (seção 5.1) -----------------------------------------------
 
 
-def _consentimento(consultar: Consultar, usuario_id: int) -> tuple[int, str | None]:
+def _consentimento(consultar: Consultar, usuario_id: int) -> tuple[bool, str | None]:
     [linha] = consultar(
-        "SELECT whatsapp_consentimento, whatsapp_consentimento_em FROM usuarios WHERE id = ?",
+        "SELECT whatsapp_consentimento, whatsapp_consentimento_em FROM usuarios WHERE id = %s",
         usuario_id,
     )
-    return linha[0], linha[1]
+    return linha["whatsapp_consentimento"], linha["whatsapp_consentimento_em"]
 
 
 def test_avisar_whatsapp_true_grava_o_consentimento(
@@ -297,7 +294,7 @@ def test_avisar_whatsapp_false_nunca_remove_o_consentimento(
     criado = agendar(http, avisar_whatsapp=False)
 
     assert _consentimento(consultar, pessoas["ana"]) == antes
-    assert antes[0] == 1
+    assert antes[0] is True
     assert criado["whatsapp_consentimento"] is True  # cópia do que a conta tem
 
 
@@ -383,7 +380,7 @@ def test_remarcar_muda_data_e_horario(
     assert corpo["agendado_para"] == "2027-03-12T18:30:00+00:00"
     ultimo = eventos(consultar, criado["id"])[-1]
     assert ultimo["tipo"] == "remarcado"
-    assert json.loads(ultimo["detalhe"]) == {"de": f"{AMANHA} 10:00", "para": "2027-03-12 15:30"}
+    assert ultimo["detalhe"] == {"de": f"{AMANHA} 10:00", "para": "2027-03-12 15:30"}
 
 
 def test_remarcar_valida_janela_funcionamento_e_capacidade(
@@ -515,21 +512,21 @@ def test_admin_tambem_faz_check_in(cliente: TestClient, pessoas: dict[str, int])
     assert resposta.status_code == 200
 
 
-def _concluir_na_mao(banco: Path, atendimento_id: int) -> None:
+def _concluir_na_mao(banco: str, atendimento_id: int) -> None:
     """A conclusão entra no PR da fila; aqui ela é simulada direto no banco."""
-    con = sqlite3.connect(banco)
+    con = conectar_banco(banco)
     with con:
         con.execute(
             "UPDATE atendimentos SET status = 'entregue', iniciado_em = chegada_em, "
             "concluido_em = chegada_em, entregue_em = chegada_em, forma_pagamento = 'pix' "
-            "WHERE id = ?",
+            "WHERE id = %s",
             (atendimento_id,),
         )
     con.close()
 
 
 def test_cliente_novo_calculado_no_check_in_pela_conta(
-    cliente: TestClient, pessoas: dict[str, int], banco_temporario: Path
+    cliente: TestClient, pessoas: dict[str, int], banco_temporario: str
 ) -> None:
     primeiro = agendar(como(cliente, "ana"), data="2027-03-10", horario="10:00")
     novo = status(como(cliente, "operador"), primeiro["id"], "aguardando").json()
@@ -563,7 +560,7 @@ def test_balcao_entra_direto_em_aguardando(
     assert corpo["whatsapp_consentimento"] is True
     assert corpo["servico_nome"] == "Lavagem completa"
     [linha] = consultar("SELECT usuario_id, criado_por_id FROM atendimentos")
-    assert tuple(linha) == (None, pessoas["operador"])
+    assert (linha["usuario_id"], linha["criado_por_id"]) == (None, pessoas["operador"])
     [evento] = eventos(consultar, corpo["id"])
     assert (evento["tipo"], evento["status_para"]) == ("criado", "aguardando")
 
@@ -594,7 +591,7 @@ def test_balcao_respeita_a_p2_da_placa(cliente: TestClient, pessoas: dict[str, i
 
 
 def test_cliente_novo_no_balcao_e_pela_placa(
-    cliente: TestClient, pessoas: dict[str, int], banco_temporario: Path
+    cliente: TestClient, pessoas: dict[str, int], banco_temporario: str
 ) -> None:
     op = como(cliente, "operador")
     primeiro = op.post(API, json=balcao()).json()
@@ -622,7 +619,7 @@ def test_nao_compareceu_manual(
     assert resposta.json()["nao_compareceu_em"] == "2027-03-10T13:05:00+00:00"
     ultimo = eventos(consultar, criado["id"])[-1]
     assert ultimo["usuario_id"] == pessoas["operador"]
-    assert json.loads(ultimo["detalhe"]) == {"motivo": "manual"}
+    assert ultimo["detalhe"] == {"motivo": "manual"}
 
 
 def test_nao_compareceu_manual_nao_vale_antes_do_horario(
@@ -669,7 +666,7 @@ def test_nao_compareceu_automatico_depois_da_tolerancia(
         "nao_compareceu",
         None,
     )
-    assert json.loads(ultimo["detalhe"]) == {"motivo": "automático"}
+    assert ultimo["detalhe"] == {"motivo": "automático"}
 
     # Idempotente: outras leituras não mudam mais nada nem duplicam o evento.
     op.get(API)
@@ -690,7 +687,7 @@ def test_varredura_roda_na_grade_e_libera_a_vaga(
     relogio.ir_para("2027-03-10 10:01")
     cliente.get("/api/v1/horarios-disponiveis", params={"data": AMANHA})
 
-    [linha] = consultar("SELECT status FROM atendimentos WHERE id = ?", criado["id"])
+    [linha] = consultar("SELECT status FROM atendimentos WHERE id = %s", criado["id"])
     assert linha["status"] == "nao_compareceu"
     # A placa e a conta ficam livres de novo (P2).
     assert agendar(cliente, data=AMANHA)["status"] == "agendado"
@@ -752,15 +749,14 @@ def test_status_mudou_quando_a_tela_estava_desatualizada(
 
 
 def test_update_e_condicional_ao_status_lido(
-    cliente: TestClient, pessoas: dict[str, int], banco_temporario: Path
+    cliente: TestClient, pessoas: dict[str, int], banco_temporario: str
 ) -> None:
     """Dois operadores leram "agendado"; o primeiro grava, o UPDATE do segundo não acha a linha."""
     criado = agendar(como(cliente, "ana"), data="2027-03-10", horario="10:00")
     agora = datetime(2027, 3, 10, 12, 0, tzinfo=UTC)
-    con = sqlite3.connect(banco_temporario)
-    con.row_factory = sqlite3.Row
+    con = conectar_banco(banco_temporario)
     try:
-        extras = {"chegada_em": "2027-03-10T12:00:00+00:00", "cliente_novo": 1}
+        extras = {"chegada_em": "2027-03-10T12:00:00+00:00", "cliente_novo": True}
         primeiro = repositorio.mudar_status(
             con, criado["id"], de="agendado", para="aguardando", agora=agora, extras=extras
         )
@@ -868,7 +864,7 @@ def test_desfazer_check_in_dentro_do_prazo(
         "agendado",
         pessoas["operador"],
     )
-    assert json.loads(ultimo["detalhe"]) == {"motivo": "check-in desfeito"}
+    assert ultimo["detalhe"] == {"motivo": "check-in desfeito"}
     # Volta para a agenda e pode fazer o check-in de novo.
     assert status(cliente, na_fila["id"], "aguardando").status_code == 200
 

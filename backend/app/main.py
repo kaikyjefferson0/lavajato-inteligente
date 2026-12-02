@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, FastAPI
 
 from app.core import saude
-from app.core.banco import abrir_conexao
+from app.core.banco import abrir_conexao, abrir_pool, fechar_pool
 from app.core.config import settings
 from app.core.erros import registrar_tratadores_de_erro
 from app.core.estaticos import registrar_front
@@ -42,21 +42,25 @@ PREFIXO_API = "/api/v1"
 
 
 def preparar_banco() -> None:
-    """Roda as migrações pendentes e cria o admin inicial. Chamada uma vez, na subida."""
-    conexao = abrir_conexao(criar=True)
-    try:
+    """Roda as migrações pendentes e cria o admin inicial. Chamada uma vez, na subida, com a
+    primeira conexão do pool (abrir outra só para isso custaria uma conexão a mais no Neon)."""
+    with abrir_conexao() as conexao:
         executar_migracoes(conexao)
         garantir_admin_inicial(conexao, settings, agora_utc())
-    finally:
-        conexao.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    preparar_banco()
-    # Textos do bot validados na subida: arquivo errado (chave faltando ou a mais, variável
-    # desconhecida) levanta ErroMensagensBot e a API não sobe.
-    app.state.mensagens_bot = carregar_textos(settings.arquivo_mensagens_bot)
+    # Pool de conexões (seção 4). Se a subida falhar daqui em diante, ele é fechado.
+    pool = abrir_pool()
+    try:
+        preparar_banco()
+        # Textos do bot validados na subida: arquivo errado (chave faltando ou a mais, variável
+        # desconhecida) levanta ErroMensagensBot e a API não sobe.
+        app.state.mensagens_bot = carregar_textos(settings.arquivo_mensagens_bot)
+    except BaseException:
+        fechar_pool(pool)
+        raise
     # O loop do servidor fica guardado no hub: as rotas síncronas (threads) publicam nele.
     app.state.hub.iniciar(asyncio.get_running_loop())
     # WhatsApp: as `pendente` de menos de 1 h (o processo caiu no meio do envio) voltam à fila.
@@ -68,6 +72,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         with contextlib.suppress(asyncio.CancelledError):
             await reprocesso
         await app.state.hub.parar()
+        fechar_pool(pool)
 
 
 def criar_api_v1() -> APIRouter:

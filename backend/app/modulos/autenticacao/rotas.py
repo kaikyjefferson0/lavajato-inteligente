@@ -96,7 +96,7 @@ def entrar(dados: Login, request: Request, response: Response, conexao: ConexaoD
 
     usuario = conexao.execute(
         "SELECT id, nome, papel, ativo, senha_hash, deve_trocar_senha FROM usuarios "
-        "WHERE email = ?",
+        "WHERE email = %s",
         (dados.email,),
     ).fetchone()
     # Sem conta, o scrypt roda do mesmo jeito: o tempo de resposta não revela se o e-mail existe.

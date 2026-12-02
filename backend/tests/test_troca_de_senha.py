@@ -1,33 +1,29 @@
 """Troca de senha (PATCH /usuarios/eu/senha), senha provisória e GET /sessoes/atual."""
 
-import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.migracoes import MIGRACOES
 from app.main import criar_app
-from tests.conftest import SENHA_PADRAO, entrar
+from tests.conftest import SENHA_PADRAO, Linha, conectar_banco, entrar
 
 SENHA = "/api/v1/usuarios/eu/senha"
 EU = "/api/v1/usuarios/eu"
 SESSAO = "/api/v1/sessoes/atual"
 
 
-def _linha(banco: Path, sql: str, parametros: tuple[object, ...] = ()) -> sqlite3.Row:
-    con = sqlite3.connect(banco)
-    con.row_factory = sqlite3.Row
+def _linha(banco: str, sql: str, parametros: tuple[object, ...] = ()) -> Linha:
+    con = conectar_banco(banco)
     try:
         return con.execute(sql, parametros).fetchone()
     finally:
         con.close()
 
 
-def _executar(banco: Path, sql: str, parametros: tuple[object, ...] = ()) -> None:
-    con = sqlite3.connect(banco)
+def _executar(banco: str, sql: str, parametros: tuple[object, ...] = ()) -> None:
+    con = conectar_banco(banco)
     try:
         with con:
             con.execute(sql, parametros)
@@ -48,15 +44,19 @@ def operador_novo(cliente: TestClient, novo_usuario: Callable[..., int]) -> Test
     return cliente
 
 
-def test_migracao_nova_cria_a_coluna(banco_temporario: Path, cliente: TestClient) -> None:
+def test_esquema_tem_a_coluna(banco_temporario: str, cliente: TestClient) -> None:
     coluna = _linha(
         banco_temporario,
-        "SELECT dflt_value, \"notnull\" FROM pragma_table_info('usuarios') "
-        "WHERE name = 'deve_trocar_senha'",
+        "SELECT data_type, column_default, is_nullable FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'usuarios' "
+        "AND column_name = 'deve_trocar_senha'",
     )
 
-    assert (coluna["dflt_value"], coluna["notnull"]) == ("0", 1)
-    assert MIGRACOES[5].nome == "troca de senha obrigatória"
+    assert (coluna["data_type"], coluna["column_default"], coluna["is_nullable"]) == (
+        "boolean",
+        "false",
+        "NO",
+    )
 
 
 def test_operador_criado_pelo_admin_nasce_com_troca_obrigatoria(
@@ -117,7 +117,7 @@ def test_logout_funciona_com_a_troca_pendente(operador_novo: TestClient) -> None
 
 
 def test_troca_com_sucesso(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
@@ -136,7 +136,7 @@ def test_troca_com_sucesso(
 
 
 def test_troca_encerra_as_outras_sessoes(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     usuario_id = novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
@@ -150,7 +150,7 @@ def test_troca_encerra_as_outras_sessoes(
         assert tablet.get(EU).status_code == 401
     assert cliente.get(EU).status_code == 200
     sessoes = _linha(
-        banco_temporario, "SELECT COUNT(*) AS n FROM sessoes WHERE usuario_id = ?", (usuario_id,)
+        banco_temporario, "SELECT COUNT(*) AS n FROM sessoes WHERE usuario_id = %s", (usuario_id,)
     )
     assert sessoes["n"] == 1
 
@@ -246,16 +246,16 @@ def test_sessoes_atual_com_sessao(cliente: TestClient, novo_usuario: Callable[..
 def test_sessoes_atual_com_sessao_invalida_e_200_e_apaga_o_cookie(
     cliente: TestClient,
     novo_usuario: Callable[..., int],
-    banco_temporario: Path,
+    banco_temporario: str,
     motivo: str,
 ) -> None:
     novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
     if motivo == "expirada":
         passado = (datetime.now(UTC) - timedelta(minutes=1)).isoformat(timespec="seconds")
-        _executar(banco_temporario, "UPDATE sessoes SET expira_em = ?", (passado,))
+        _executar(banco_temporario, "UPDATE sessoes SET expira_em = %s", (passado,))
     elif motivo == "desativado":
-        _executar(banco_temporario, "UPDATE usuarios SET ativo = 0")
+        _executar(banco_temporario, "UPDATE usuarios SET ativo = FALSE")
     else:
         cliente.cookies.clear()
         cliente.cookies.set("sessao", "token-que-nao-existe")

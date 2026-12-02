@@ -4,11 +4,8 @@ Relógio fixo (`relogio`): quarta, 10/03/2027, 09:00 em Recife. Serviço 1 = Lav
 Nenhum teste chama a Meta: a Cloud API usa a Meta falsa de `apoio_whatsapp`.
 """
 
-import json
 import logging
-import sqlite3
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
@@ -36,9 +33,9 @@ from tests.apoio_whatsapp import (
     resposta_erro,
     resposta_ok,
 )
-from tests.conftest import Relogio
+from tests.conftest import Linha, Relogio, conectar_banco
 
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 ATENDIMENTO = {
     "nome_cliente": "Ana Souza Lima",
@@ -54,14 +51,14 @@ def ana(
     cliente: TestClient,
     novo_usuario: Callable[..., int],
     relogio: Relogio,
-    banco_temporario: Path,
+    banco_temporario: str,
 ) -> TestClient:
     criar_pessoas(novo_usuario)
     mudar_celular(banco_temporario, "ana@exemplo.com", CELULAR_DA_ANA)
     return cliente
 
 
-def notificacoes(consultar: Consultar) -> list[sqlite3.Row]:
+def notificacoes(consultar: Consultar) -> list[Linha]:
     return consultar("SELECT * FROM notificacoes ORDER BY id")
 
 
@@ -183,11 +180,11 @@ def test_modo_console_registra_e_nao_chama_a_meta(ana: TestClient, consultar: Co
     )
     assert aviso["telefone"] == TELEFONE_DA_ANA
     assert aviso["tentativas"] == 1
-    params = json.loads(aviso["parametros"])
+    params = aviso["parametros"]
     assert params["corpo"][:3] == ["Ana", "Onix (ABC1D23)", "Lavagem simples"]
-    token = consultar("SELECT token_acompanhamento FROM atendimentos WHERE id = ?", atendimento_id)[
-        0
-    ][0]
+    token = consultar(
+        "SELECT token_acompanhamento FROM atendimentos WHERE id = %s", atendimento_id
+    )[0]["token_acompanhamento"]
     assert params["botao"] == token
 
 
@@ -196,7 +193,7 @@ def test_sem_chave_pix_o_aviso_manda_pagar_no_balcao(ana: TestClient, consultar:
     iniciar(ana)
 
     [aviso] = notificacoes(consultar)
-    assert json.loads(aviso["parametros"])["corpo"][3] == "é só pagar na retirada, no balcão"
+    assert aviso["parametros"]["corpo"][3] == "é só pagar na retirada, no balcão"
 
 
 def test_com_chave_pix_o_aviso_leva_a_chave(ana: TestClient, consultar: Consultar) -> None:
@@ -205,7 +202,7 @@ def test_com_chave_pix_o_aviso_leva_a_chave(ana: TestClient, consultar: Consulta
     iniciar(ana)
 
     [aviso] = notificacoes(consultar)
-    assert json.loads(aviso["parametros"])["corpo"][3] == "chave PIX (81) 98888-7777"
+    assert aviso["parametros"]["corpo"][3] == "chave PIX (81) 98888-7777"
 
 
 def test_cliente_sem_consentimento_fica_ignorada(ana: TestClient, consultar: Consultar) -> None:
@@ -236,14 +233,14 @@ def test_balcao_sem_celular_fica_ignorado(ana: TestClient, consultar: Consultar)
 
 
 def test_celular_que_nao_e_brasileiro_fica_ignorado(
-    ana: TestClient, consultar: Consultar, banco_temporario: Path
+    ana: TestClient, consultar: Consultar, banco_temporario: str
 ) -> None:
     meta = ligar_cloud_api(ana)
     atendimento_id = ana_na_fila(ana)
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     with con:  # um celular antigo, gravado antes da validação de hoje
         con.execute(
-            "UPDATE atendimentos SET celular = '+15551234567' WHERE id = ?", (atendimento_id,)
+            "UPDATE atendimentos SET celular = '+15551234567' WHERE id = %s", (atendimento_id,)
         )
     con.close()
 
@@ -274,7 +271,7 @@ def test_a_notificacao_nasce_na_mesma_transacao_da_mudanca_de_status(
         mudar_status(ana, atendimento_id, "concluido")
 
     assert [a["tipo"] for a in notificacoes(consultar)] == ["iniciou"]
-    status = consultar("SELECT status FROM atendimentos WHERE id = ?", atendimento_id)[0][0]
+    status = consultar("SELECT status FROM atendimentos WHERE id = %s", atendimento_id)[0]["status"]
     assert status == "em_lavagem"
 
 
@@ -416,7 +413,7 @@ def test_numero_sem_o_9_da_meta_vira_o_destino_dos_proximos_envios(
 
     assert [p["to"] for p in meta.pedidos] == [TELEFONE_DA_ANA, WA_ID_SEM_O_9]
     [contato] = consultar("SELECT telefone, wa_id FROM whatsapp_contatos")
-    assert tuple(contato) == (TELEFONE_DA_ANA, WA_ID_SEM_O_9)
+    assert tuple(contato.values()) == (TELEFONE_DA_ANA, WA_ID_SEM_O_9)
 
 
 # --- Desfazer ------------------------------------------------------------------------------

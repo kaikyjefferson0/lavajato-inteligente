@@ -6,6 +6,7 @@ Ordem de prioridade (do pydantic-settings): variável de ambiente > backend/.env
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import SecretStr, field_validator, model_validator
@@ -28,12 +29,16 @@ class Settings(BaseSettings):
     # Fuso usado para EXIBIR datas e para definir "o dia de hoje". Tudo é gravado em ISO UTC.
     TIMEZONE: str = "America/Recife"
 
-    # --- Banco -------------------------------------------------------------------------
-    # SQLite local. Caminho relativo é resolvido a partir de backend/.
-    SQLITE_PATH: Path = Path("data/lavajato.db")
-    # Turso (produção). Com as DUAS preenchidas, a API usa o Turso no lugar do SQLITE_PATH.
-    TURSO_DATABASE_URL: str | None = None
-    TURSO_AUTH_TOKEN: SecretStr | None = None
+    # --- Banco (PostgreSQL) -------------------------------------------------------------
+    # Padrão: o Postgres do docker compose (credencial só de desenvolvimento). Em produção, a
+    # URL do Neon pelo endpoint DIRETO (sem -pooler) e com sslmode=require ou verify-full.
+    DATABASE_URL: SecretStr = SecretStr("postgresql://lavajato:lavajato@127.0.0.1:5432/lavajato")
+    # Pool pequeno: 1 worker. Ociosa recicla antes dos 5 min em que o Neon suspende.
+    BANCO_POOL_MIN: int = 1
+    BANCO_POOL_MAX: int = 5
+    BANCO_POOL_MAX_OCIOSA: float = 240.0  # segundos
+    BANCO_POOL_TIMEOUT: float = 15.0  # espera por uma conexão livre (e o Neon "acordar")
+    BANCO_TIMEOUT_CONEXAO: int = 10  # segundos para abrir uma conexão
 
     # --- Autenticação -------------------------------------------------------------------
     # Admin (dono) criado uma única vez na subida, se ainda não existir nenhum admin.
@@ -115,10 +120,17 @@ class Settings(BaseSettings):
             )
         return self
 
-    @field_validator("SQLITE_PATH", mode="after")
-    @classmethod
-    def _resolver_sqlite(cls, valor: Path) -> Path:
-        return valor if valor.is_absolute() else PASTA_BACKEND / valor
+    @model_validator(mode="after")
+    def _banco_seguro_em_producao(self) -> Settings:
+        """Em produção, a conexão com o banco tem que exigir SSL."""
+        if self.AMBIENTE != "producao":
+            return self
+        sslmode = parse_qs(urlsplit(self.url_banco).query).get("sslmode", [""])[-1]
+        if sslmode not in ("require", "verify-full"):
+            raise ValueError(
+                "AMBIENTE=producao exige DATABASE_URL com sslmode=require ou sslmode=verify-full"
+            )
+        return self
 
     @field_validator("TIMEZONE", mode="after")
     @classmethod
@@ -134,10 +146,8 @@ class Settings(BaseSettings):
         return ZoneInfo(self.TIMEZONE)
 
     @property
-    def usa_turso(self) -> bool:
-        return bool(self.TURSO_DATABASE_URL) and bool(
-            self.TURSO_AUTH_TOKEN and self.TURSO_AUTH_TOKEN.get_secret_value()
-        )
+    def url_banco(self) -> str:
+        return self.DATABASE_URL.get_secret_value()
 
     @property
     def cookie_seguro(self) -> bool:

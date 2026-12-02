@@ -4,18 +4,16 @@ Todo teste usa o relógio fixo (`relogio`): quarta, 10/03/2027, 09:00 em Recife 
 Serviços de exemplo: 1 = Lavagem simples (30 min), 2 = Lavagem completa (60), 3 = com cera (90).
 """
 
-import sqlite3
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.conftest import Relogio, entrar
+from tests.conftest import Linha, Relogio, conectar_banco, entrar
 
 API = "/api/v1"
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 
 @pytest.fixture
@@ -30,11 +28,11 @@ def pessoas(
 
 
 @pytest.fixture
-def no_banco(banco_temporario: Path) -> Callable[..., None]:
+def no_banco(banco_temporario: str) -> Callable[..., None]:
     """Escreve direto no banco (simula o que o painel do admin ainda vai fazer)."""
 
     def _executar(sql: str, *parametros: object) -> None:
-        con = sqlite3.connect(banco_temporario)
+        con = conectar_banco(banco_temporario)
         try:
             with con:
                 con.execute(sql, parametros)
@@ -129,7 +127,7 @@ def test_previsao_incompleta_lista_o_que_falta_e_nao_grava_nada(
     consultar: Consultar,
 ) -> None:
     no_banco("UPDATE servicos SET duracao_min = NULL WHERE id IN (2, 3)")
-    no_banco("UPDATE servicos SET ativo = 0 WHERE id = 3")  # inativo sem tempo não conta
+    no_banco("UPDATE servicos SET ativo = FALSE WHERE id = 3")  # inativo sem tempo não conta
     admin = como(cliente, "admin")
 
     resposta = configurar(admin, vagas=4, previsao_ativa=True)
@@ -196,7 +194,7 @@ def test_desliga_sozinha_quando_a_configuracao_fica_incompleta(
     # O admin ativa um tipo novo sem tempo (no painel do admin, PR 10).
     no_banco(
         "INSERT INTO servicos (nome, preco_centavos, duracao_min, ativo, ordem, criado_em, "
-        "atualizado_em) VALUES ('Higienização', 12000, NULL, 1, 4, ?, ?)",
+        "atualizado_em) VALUES ('Higienização', 12000, NULL, TRUE, 4, %s, %s)",
         "2027-03-10T12:00:00+00:00",
         "2027-03-10T12:00:00+00:00",
     )
@@ -434,8 +432,8 @@ def test_sem_tempo_em_algum_carro_ninguem_recebe_previsao(
     op = como(cliente, "operador")
     id_a = no_balcao(op, "Alfa", "AAA1111")
     no_balcao(op, "Beto", "BBB2222")
-    no_banco("UPDATE servicos SET duracao_min = NULL, ativo = 0 WHERE id = 1")
-    no_banco("UPDATE atendimentos SET duracao_min = NULL WHERE id = ?", id_a)
+    no_banco("UPDATE servicos SET duracao_min = NULL, ativo = FALSE WHERE id = 1")
+    no_banco("UPDATE atendimentos SET duracao_min = NULL WHERE id = %s", id_a)
 
     corpo = op.get(f"{API}/fila").json()
 

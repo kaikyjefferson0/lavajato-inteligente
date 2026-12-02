@@ -6,9 +6,7 @@ Relógio fixo (`relogio`): quarta, 10/03/2027, 09:00 em Recife. Serviço 1 = Lav
 import hashlib
 import hmac
 import json
-import sqlite3
 from collections.abc import Callable
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,9 +26,9 @@ from tests.apoio_whatsapp import (
     mudar_status,
     resposta_ok,
 )
-from tests.conftest import Relogio
+from tests.conftest import Linha, Relogio
 
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 
 
 @pytest.fixture
@@ -38,14 +36,14 @@ def ana(
     cliente: TestClient,
     novo_usuario: Callable[..., int],
     relogio: Relogio,
-    banco_temporario: Path,
+    banco_temporario: str,
 ) -> TestClient:
     criar_pessoas(novo_usuario)
     mudar_celular(banco_temporario, "ana@exemplo.com", CELULAR_DA_ANA)
     return cliente
 
 
-def notificacoes(consultar: Consultar) -> list[sqlite3.Row]:
+def notificacoes(consultar: Consultar) -> list[Linha]:
     return consultar("SELECT * FROM notificacoes ORDER BY id")
 
 
@@ -90,7 +88,7 @@ def test_admin_liga_a_entrega_e_desliga_o_inicio(ana: TestClient, consultar: Con
     historico = consultar(
         "SELECT valor_novo FROM configuracoes_historico WHERE chave = 'whatsapp_avisos'"
     )
-    assert [h[0] for h in historico] == ["concluiu,entrega"]
+    assert [h["valor_novo"] for h in historico] == ["concluiu,entrega"]
 
 
 def test_desligar_todos_os_avisos(ana: TestClient, consultar: Consultar) -> None:
@@ -131,9 +129,9 @@ def test_operador_ve_o_status_do_aviso_e_o_texto_para_o_wa_me(
     [lavando] = fila["em_lavagem"]
     aviso = lavando["whatsapp"]
     assert (aviso["tipo"], aviso["status"]) == ("iniciou", "registrada")
-    token = consultar("SELECT token_acompanhamento FROM atendimentos WHERE id = ?", atendimento_id)[
-        0
-    ][0]
+    token = consultar(
+        "SELECT token_acompanhamento FROM atendimentos WHERE id = %s", atendimento_id
+    )[0]["token_acompanhamento"]
     assert aviso["texto"].startswith("Olá, Ana Souza! Começamos a lavagem do seu Onix (ABC1D23).")
     assert aviso["texto"].endswith(f"Acompanhe: http://localhost:5173/acompanhar/{token}")
     assert "chave PIX" not in aviso["texto"]  # sem chave cadastrada, a frase do PIX some

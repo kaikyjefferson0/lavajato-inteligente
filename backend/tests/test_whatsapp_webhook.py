@@ -3,9 +3,7 @@
 import hashlib
 import hmac
 import json
-import sqlite3
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,9 +23,9 @@ from tests.apoio_whatsapp import (
     mudar_celular,
     resposta_ok,
 )
-from tests.conftest import Relogio
+from tests.conftest import Linha, Relogio
 
-Consultar = Callable[..., list[sqlite3.Row]]
+Consultar = Callable[..., list[Linha]]
 URL = "/api/v1/webhooks/whatsapp"
 SEGREDO = "segredo-do-app"
 TOKEN_VERIFICACAO = "token-de-verificacao"
@@ -44,7 +42,7 @@ def enviada(
     cliente: TestClient,
     novo_usuario: Callable[..., int],
     relogio: Relogio,
-    banco_temporario: Path,
+    banco_temporario: str,
 ) -> TestClient:
     """A Ana na vaga, com o aviso de início enviado pela Meta falsa (wamid.1)."""
     criar_pessoas(novo_usuario)
@@ -91,7 +89,7 @@ def postar(http: TestClient, corpo: bytes, assinatura: str | None = None) -> Any
 
 
 def status_atual(consultar: Consultar) -> str:
-    return consultar("SELECT status FROM notificacoes WHERE wamid = 'wamid.1'")[0][0]
+    return consultar("SELECT status FROM notificacoes WHERE wamid = 'wamid.1'")[0]["status"]
 
 
 # --- GET: verificação da Meta --------------------------------------------------------------
@@ -216,7 +214,7 @@ def test_falha_entregue_pela_meta_guarda_o_motivo(
     assert postar(enviada, corpo, assinar(corpo)).status_code == 200
 
     [linha] = consultar("SELECT status, erro_codigo, erro FROM notificacoes")
-    assert tuple(linha) == ("falhou", "131026", "Número sem WhatsApp")
+    assert tuple(linha.values()) == ("falhou", "131026", "Número sem WhatsApp")
 
 
 def test_falha_131031_no_webhook_usa_a_mensagem_amigavel(
@@ -227,7 +225,7 @@ def test_falha_131031_no_webhook_usa_a_mensagem_amigavel(
     assert postar(enviada, corpo, assinar(corpo)).status_code == 200
 
     [linha] = consultar("SELECT status, erro_codigo, erro FROM notificacoes")
-    assert tuple(linha) == ("falhou", "131031", MENSAGEM_CONTA_BLOQUEADA)
+    assert tuple(linha.values()) == ("falhou", "131031", MENSAGEM_CONTA_BLOQUEADA)
 
 
 def test_falha_depois_de_lida_e_ignorada(enviada: TestClient, consultar: Consultar) -> None:
@@ -254,4 +252,4 @@ def test_webhook_casa_pelo_wamid_e_guarda_o_wa_id_sem_o_9(
 
     assert status_atual(consultar) == "entregue"
     [contato] = consultar("SELECT telefone, wa_id FROM whatsapp_contatos")
-    assert tuple(contato) == (TELEFONE_DA_ANA, WA_ID_SEM_O_9)
+    assert tuple(contato.values()) == (TELEFONE_DA_ANA, WA_ID_SEM_O_9)

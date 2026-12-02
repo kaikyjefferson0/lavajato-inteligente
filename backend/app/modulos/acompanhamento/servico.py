@@ -46,7 +46,7 @@ def buscar(conexao: Conexao, token: str, agora: datetime) -> Any:
     if not _FORMATO.fullmatch(token):
         return None
     linha = conexao.execute(
-        "SELECT * FROM atendimentos WHERE token_acompanhamento = ?", (token,)
+        "SELECT * FROM atendimentos WHERE token_acompanhamento = %s", (token,)
     ).fetchone()
     return linha if linha is not None and valido(linha, agora) else None
 

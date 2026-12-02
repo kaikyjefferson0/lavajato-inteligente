@@ -42,7 +42,8 @@ services:
         required: false
     environment:
       AMBIENTE: desenvolvimento
-      SQLITE_PATH: data/lavajato.db
+      # O banco do serviço `db` (o .env pode trazer outra DATABASE_URL; esta prevalece).
+      DATABASE_URL: postgresql://lavajato:lavajato@db:5432/lavajato
       # Bind mount no Windows/macOS não propaga eventos de arquivo: o reload usa polling.
       WATCHFILES_FORCE_POLLING: "true"
     volumes:

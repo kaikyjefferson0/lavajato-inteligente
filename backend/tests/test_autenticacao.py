@@ -1,9 +1,7 @@
 """Login, logout, sessão (cookie e validade), limite de tentativas e CSRF."""
 
-import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,23 +9,22 @@ from fastapi.testclient import TestClient
 from app.core.config import settings
 from app.core.seguranca import hash_token
 from app.main import criar_app
-from tests.conftest import SENHA_PADRAO, entrar
+from tests.conftest import SENHA_PADRAO, Linha, conectar_banco, entrar
 
 LOGIN = "/api/v1/sessoes"
 EU = "/api/v1/usuarios/eu"
 
 
-def _sessoes(banco: Path) -> list[sqlite3.Row]:
-    con = sqlite3.connect(banco)
-    con.row_factory = sqlite3.Row
+def _sessoes(banco: str) -> list[Linha]:
+    con = conectar_banco(banco)
     try:
         return con.execute("SELECT * FROM sessoes").fetchall()
     finally:
         con.close()
 
 
-def _executar(banco: Path, sql: str, parametros: tuple[object, ...] = ()) -> None:
-    con = sqlite3.connect(banco)
+def _executar(banco: str, sql: str, parametros: tuple[object, ...] = ()) -> None:
+    con = conectar_banco(banco)
     try:
         with con:
             con.execute(sql, parametros)
@@ -59,7 +56,7 @@ def test_login_devolve_o_usuario_e_o_destino_do_papel(
 
 
 def test_cookie_de_sessao_tem_as_flags_certas(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     novo_usuario()
 
@@ -153,7 +150,7 @@ def test_acerto_zera_a_contagem_de_falhas(
 
 
 def test_logout_apaga_a_sessao_e_o_cookie(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
@@ -195,12 +192,12 @@ def test_token_inventado_da_401(cliente: TestClient) -> None:
 
 
 def test_sessao_expirada_nao_vale_e_e_apagada(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
     passado = (datetime.now(UTC) - timedelta(minutes=1)).isoformat(timespec="seconds")
-    _executar(banco_temporario, "UPDATE sessoes SET expira_em = ?", (passado,))
+    _executar(banco_temporario, "UPDATE sessoes SET expira_em = %s", (passado,))
 
     resposta = cliente.get(EU)
 
@@ -210,12 +207,12 @@ def test_sessao_expirada_nao_vale_e_e_apagada(
 
 
 def test_login_limpa_as_sessoes_expiradas(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
     passado = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
-    _executar(banco_temporario, "UPDATE sessoes SET expira_em = ?", (passado,))
+    _executar(banco_temporario, "UPDATE sessoes SET expira_em = %s", (passado,))
 
     with TestClient(criar_app()) as outro:
         entrar(outro, "cliente@exemplo.com")
@@ -224,14 +221,14 @@ def test_login_limpa_as_sessoes_expiradas(
 
 
 def test_sessao_passada_da_metade_e_renovada(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
     novo_usuario()
     entrar(cliente, "cliente@exemplo.com")
     perto_do_fim = datetime.now(UTC) + timedelta(hours=1)
     _executar(
         banco_temporario,
-        "UPDATE sessoes SET expira_em = ?",
+        "UPDATE sessoes SET expira_em = %s",
         (perto_do_fim.isoformat(timespec="seconds"),),
     )
 

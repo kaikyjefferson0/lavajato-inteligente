@@ -13,7 +13,6 @@ banco vão para uma thread, com conexão própria e curta; a chamada à Meta é 
 """
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -40,14 +39,14 @@ def _agora() -> datetime:
 
 def destino(conexao: Conexao, telefone: str) -> str:
     linha = conexao.execute(
-        "SELECT wa_id FROM whatsapp_contatos WHERE telefone = ?", (telefone,)
+        "SELECT wa_id FROM whatsapp_contatos WHERE telefone = %s", (telefone,)
     ).fetchone()
     return linha["wa_id"] if linha is not None else telefone
 
 
 def guardar_wa_id(conexao: Conexao, telefone: str, wa_id: str, agora: datetime) -> None:
     conexao.execute(
-        "INSERT INTO whatsapp_contatos (telefone, wa_id, atualizado_em) VALUES (?, ?, ?) "
+        "INSERT INTO whatsapp_contatos (telefone, wa_id, atualizado_em) VALUES (%s, %s, %s) "
         "ON CONFLICT(telefone) DO UPDATE SET wa_id = excluded.wa_id, "
         "atualizado_em = excluded.atualizado_em WHERE whatsapp_contatos.wa_id <> excluded.wa_id",
         (telefone, wa_id, iso(agora)),
@@ -56,10 +55,9 @@ def guardar_wa_id(conexao: Conexao, telefone: str, wa_id: str, agora: datetime) 
 
 def _preparar(notificacao_id: int) -> dict[str, Any] | None:
     """O payload, se a notificação ainda está `pendente` (desfazer pode tê-la ignorado)."""
-    conexao = abrir_conexao()
-    try:
+    with abrir_conexao() as conexao:
         linha = conexao.execute(
-            "SELECT * FROM notificacoes WHERE id = ?", (notificacao_id,)
+            "SELECT * FROM notificacoes WHERE id = %s", (notificacao_id,)
         ).fetchone()
         if linha is None or linha["status"] != "pendente" or not linha["telefone"]:
             return None
@@ -67,10 +65,8 @@ def _preparar(notificacao_id: int) -> dict[str, Any] | None:
             destino(conexao, linha["telefone"]),
             linha["template"],
             settings.WHATSAPP_IDIOMA,
-            json.loads(linha["parametros"]),
+            linha["parametros"],
         )
-    finally:
-        conexao.close()
 
 
 def _gravar(notificacao_id: int, resultado: Resultado, ultima: bool) -> None:
@@ -83,42 +79,35 @@ def _gravar(notificacao_id: int, resultado: Resultado, ultima: bool) -> None:
         status = "pendente"
     else:
         status = "falhou"
-    conexao = abrir_conexao()
-    try:
-        with transacao(conexao):
-            conexao.execute(
-                "UPDATE notificacoes SET status = ?, wamid = COALESCE(?, wamid), "
-                "tentativas = tentativas + 1, erro_codigo = ?, erro = ?, atualizado_em = ? "
-                "WHERE id = ? AND status = 'pendente'",
-                (
-                    status,
-                    resultado.wamid,
-                    resultado.erro_codigo,
-                    resultado.erro,
-                    iso(agora),
-                    notificacao_id,
-                ),
-            )
-            if resultado.wa_id:
-                linha = conexao.execute(
-                    "SELECT telefone FROM notificacoes WHERE id = ?", (notificacao_id,)
-                ).fetchone()
-                if linha is not None and linha["telefone"]:
-                    guardar_wa_id(conexao, linha["telefone"], resultado.wa_id, agora)
-    finally:
-        conexao.close()
+    with abrir_conexao() as conexao, transacao(conexao):
+        conexao.execute(
+            "UPDATE notificacoes SET status = %s, wamid = COALESCE(%s, wamid), "
+            "tentativas = tentativas + 1, erro_codigo = %s, erro = %s, atualizado_em = %s "
+            "WHERE id = %s AND status = 'pendente'",
+            (
+                status,
+                resultado.wamid,
+                resultado.erro_codigo,
+                resultado.erro,
+                iso(agora),
+                notificacao_id,
+            ),
+        )
+        if resultado.wa_id:
+            linha = conexao.execute(
+                "SELECT telefone FROM notificacoes WHERE id = %s", (notificacao_id,)
+            ).fetchone()
+            if linha is not None and linha["telefone"]:
+                guardar_wa_id(conexao, linha["telefone"], resultado.wa_id, agora)
 
 
 def _pendentes_recentes(agora: datetime) -> list[int]:
-    conexao = abrir_conexao()
-    try:
+    with abrir_conexao() as conexao:
         linhas = conexao.execute(
-            "SELECT id FROM notificacoes WHERE status = 'pendente' AND criado_em >= ? ORDER BY id",
+            "SELECT id FROM notificacoes WHERE status = 'pendente' AND criado_em >= %s ORDER BY id",
             (iso(agora - JANELA_DE_REPROCESSO),),
         ).fetchall()
         return [linha["id"] for linha in linhas]
-    finally:
-        conexao.close()
 
 
 class Despachante:

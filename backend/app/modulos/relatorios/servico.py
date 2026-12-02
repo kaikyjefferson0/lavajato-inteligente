@@ -26,7 +26,7 @@ FORMAS_DE_PAGAMENTO = ("pix", "dinheiro", "debito", "credito")
 _ENTREGUES = (
     "SELECT id, servico_id, servico_nome, preco_centavos, forma_pagamento, "
     "chegada_em, iniciado_em, concluido_em, entregue_em "
-    "FROM atendimentos WHERE status = 'entregue' AND entregue_em >= ? AND entregue_em < ? "
+    "FROM atendimentos WHERE status = 'entregue' AND entregue_em >= %s AND entregue_em < %s "
     "ORDER BY entregue_em, id"
 )
 
@@ -39,7 +39,7 @@ _EVENTOS = (
     "(e.status_de = 'aguardando' AND e.status_para = 'em_lavagem') OR "
     "(e.status_de = 'em_lavagem' AND e.status_para = 'concluido')) "
     "AND e.atendimento_id IN (SELECT id FROM atendimentos "
-    "WHERE status = 'entregue' AND entregue_em >= ? AND entregue_em < ?) "
+    "WHERE status = 'entregue' AND entregue_em >= %s AND entregue_em < %s) "
     "ORDER BY e.em, e.id"
 )
 

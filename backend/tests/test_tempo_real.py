@@ -6,12 +6,10 @@ Os testes de /eventos usam httpx AsyncClient com um ASGITransport que entrega o 
 """
 
 import asyncio
-import sqlite3
 import threading
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
@@ -20,7 +18,7 @@ import pytest
 from app.core.relogio import agora
 from app.main import criar_app
 from app.modulos.tempo_real.hub import FIM, Hub
-from tests.conftest import SENHA_PADRAO
+from tests.conftest import SENHA_PADRAO, conectar_banco
 from tests.sse import LeitorSSE, TransporteComStreaming
 
 API = "/api/v1"
@@ -200,8 +198,8 @@ async def agendar_e_chegar(
     return atendimento_id
 
 
-def executar(banco: Path, sql: str, *parametros: object) -> None:
-    con = sqlite3.connect(banco)
+def executar(banco: str, sql: str, *parametros: object) -> None:
+    con = conectar_banco(banco)
     try:
         with con:
             con.execute(sql, parametros)
@@ -423,7 +421,7 @@ async def test_ping_a_cada_intervalo_sem_eventos(
 
 @pytest.mark.anyio
 async def test_sessao_expirada_encerra_a_conexao(
-    app: Any, pessoas: Callable[[], dict[str, int]], banco_temporario: Path
+    app: Any, pessoas: Callable[[], dict[str, int]], banco_temporario: str
 ) -> None:
     async with no_ar(app):
         pessoas()

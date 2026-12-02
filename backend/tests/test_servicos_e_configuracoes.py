@@ -1,20 +1,18 @@
 """GET /servicos e GET /configuracoes (a escrita está em test_tempo_previsto.py)."""
 
-import sqlite3
 from collections.abc import Callable
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import TEXTOS_DE_TESTE, entrar
+from tests.conftest import TEXTOS_DE_TESTE, conectar_banco, entrar
 
 
 def test_servicos_ativos_em_ordem(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     with con:
-        con.execute("UPDATE servicos SET ativo = 0 WHERE id = 2")
+        con.execute("UPDATE servicos SET ativo = FALSE WHERE id = 2")
     con.close()
     novo_usuario("cliente")
     entrar(cliente, "cliente@exemplo.com")
@@ -34,11 +32,11 @@ def test_servicos_ativos_em_ordem(
 
 
 def test_so_o_admin_ve_os_inativos(
-    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: Path
+    cliente: TestClient, novo_usuario: Callable[..., int], banco_temporario: str
 ) -> None:
-    con = sqlite3.connect(banco_temporario)
+    con = conectar_banco(banco_temporario)
     with con:
-        con.execute("UPDATE servicos SET ativo = 0 WHERE id = 2")
+        con.execute("UPDATE servicos SET ativo = FALSE WHERE id = 2")
     con.close()
     novo_usuario("admin")
     entrar(cliente, "admin@exemplo.com")

@@ -94,14 +94,11 @@ def ver(
 
 
 def _ler(token: str, agora: datetime) -> tuple[int, dict[str, Any]] | None:
-    conexao = abrir_conexao()
-    try:
+    with abrir_conexao() as conexao:
         linha = servico.buscar(conexao, token, agora)
         if linha is None:
             return None
         return linha["id"], servico.visao(linha, montar_estado(conexao, agora))
-    finally:
-        conexao.close()
 
 
 @router.get(

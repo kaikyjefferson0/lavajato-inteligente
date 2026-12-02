@@ -125,7 +125,7 @@ def gravar(
     linha = conexao.execute(
         "INSERT INTO mensagens_bot "
         "(atendimento_id, usuario_id, tipo, texto, criado_em, pix_chave, pix_tipo, pix_nome) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *",
         (
             atendimento["id"],
             atendimento["usuario_id"],
@@ -165,7 +165,7 @@ def gravar_entrega(
     texto = montar(textos["entrega"], valores_da_entrega(atendimento), VARIAVEIS_DA_ENTREGA)
     linha = conexao.execute(
         "INSERT INTO mensagens_bot (atendimento_id, usuario_id, tipo, texto, criado_em) "
-        "VALUES (?, ?, 'entrega', ?, ?) RETURNING *",
+        "VALUES (%s, %s, 'entrega', %s, %s) RETURNING *",
         (atendimento["id"], atendimento["usuario_id"], texto, iso(agora)),
     ).fetchone()
     return MensagemNova(atendimento["usuario_id"], para_dict(linha))
@@ -178,7 +178,7 @@ def atendimento_do_chat(conexao: Conexao, usuario_id: int) -> Any:
     if ativo is not None:
         return ativo
     ultimo = conexao.execute(
-        "SELECT * FROM atendimentos WHERE usuario_id = ? ORDER BY criado_em DESC, id DESC LIMIT 1",
+        "SELECT * FROM atendimentos WHERE usuario_id = %s ORDER BY criado_em DESC, id DESC LIMIT 1",
         (usuario_id,),
     ).fetchone()
     return ultimo if ultimo is not None and ultimo["status"] == "entregue" else None
@@ -196,17 +196,17 @@ def retirar(
     ação que a gerou). Não apaga: o histórico continua no banco."""
     linha = conexao.execute(
         "SELECT id, usuario_id FROM mensagens_bot "
-        "WHERE atendimento_id = ? AND tipo = ? AND retirada_em IS NULL "
+        "WHERE atendimento_id = %s AND tipo = %s AND retirada_em IS NULL "
         "ORDER BY criado_em DESC, id DESC LIMIT 1",
         (atendimento_id, tipo),
     ).fetchone()
     if linha is None:
         return None
     conexao.execute(
-        "UPDATE mensagens_bot SET retirada_em = ? WHERE id = ?", (iso(agora), linha["id"])
+        "UPDATE mensagens_bot SET retirada_em = %s WHERE id = %s", (iso(agora), linha["id"])
     )
     atualizada = conexao.execute(
-        "SELECT * FROM mensagens_bot WHERE id = ?", (linha["id"],)
+        "SELECT * FROM mensagens_bot WHERE id = %s", (linha["id"],)
     ).fetchone()
     return MensagemRetirada(linha["usuario_id"], para_dict(atualizada))
 
@@ -215,7 +215,7 @@ def do_atendimento(conexao: Conexao, atendimento_id: int) -> list[dict[str, Any]
     """Todas, da mais antiga para a mais nova. As retiradas vêm com `retirada: true`, sem o
     texto nem o PIX: a tela mostra "Esta mensagem foi cancelada pelo lava-jato." no lugar."""
     linhas = conexao.execute(
-        "SELECT * FROM mensagens_bot WHERE atendimento_id = ? ORDER BY criado_em, id",
+        "SELECT * FROM mensagens_bot WHERE atendimento_id = %s ORDER BY criado_em, id",
         (atendimento_id,),
     ).fetchall()
     return [para_dict(linha) for linha in linhas]

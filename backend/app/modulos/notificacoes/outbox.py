@@ -9,9 +9,10 @@ falhar, a notificação some junto (rollback). O envio acontece depois do commit
   foi enviado não tem como ser recolhido.
 """
 
-import json
 from datetime import datetime
 from typing import Any
+
+from psycopg.types.json import Jsonb
 
 from app.core.banco import Conexao
 from app.modulos.autenticacao.repositorio import iso
@@ -61,14 +62,14 @@ def registrar(conexao: Conexao, atendimento: Any, tipo: TipoDeAviso, agora: date
         motivo = "celular_invalido"
     linha = conexao.execute(
         "INSERT INTO notificacoes (atendimento_id, tipo, telefone, template, parametros, status, "
-        "erro_codigo, erro, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-        "RETURNING id",
+        "erro_codigo, erro, criado_em, atualizado_em) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
         (
             atendimento["id"],
             tipo,
             telefone,
             templates.TEMPLATES[tipo],
-            json.dumps(_parametros(tipo, conexao, atendimento), ensure_ascii=False),
+            Jsonb(_parametros(tipo, conexao, atendimento)),
             "ignorada" if motivo else "pendente",
             motivo,
             MOTIVOS_IGNORADA[motivo] if motivo else None,
@@ -84,8 +85,8 @@ def ignorar_pendentes(
 ) -> None:
     """O operador desfez a ação: o aviso que ainda não saiu não sai mais."""
     conexao.execute(
-        "UPDATE notificacoes SET status = 'ignorada', erro_codigo = 'acao_desfeita', erro = ?, "
-        "atualizado_em = ? WHERE atendimento_id = ? AND tipo = ? AND status = 'pendente'",
+        "UPDATE notificacoes SET status = 'ignorada', erro_codigo = 'acao_desfeita', erro = %s, "
+        "atualizado_em = %s WHERE atendimento_id = %s AND tipo = %s AND status = 'pendente'",
         (MOTIVOS_IGNORADA["acao_desfeita"], iso(agora), atendimento_id, tipo),
     )
 
@@ -95,7 +96,7 @@ def resumo_para_a_equipe(conexao: Conexao, atendimento_ids: list[int]) -> dict[i
     andamento (iniciou/concluiu) ainda visível, que o botão "Enviar pelo WhatsApp" usa no wa.me."""
     if not atendimento_ids:
         return {}
-    marcadores = ", ".join("?" * len(atendimento_ids))
+    marcadores = ", ".join(["%s"] * len(atendimento_ids))
     resumo: dict[int, dict[str, Any]] = {
         i: {"tipo": None, "status": None, "erro": None, "motivo": None, "texto": None}
         for i in atendimento_ids

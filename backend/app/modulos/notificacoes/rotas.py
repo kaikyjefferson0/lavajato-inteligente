@@ -96,42 +96,38 @@ def aplicar_status(statuses: list[dict[str, Any]]) -> int:
     """Aplica os status recebidos. Devolve quantas notificações mudaram."""
     agora = datetime.now(UTC).replace(microsecond=0)
     mudaram = 0
-    conexao = abrir_conexao()
-    try:
-        with transacao(conexao):
-            for status in statuses:
-                wamid = status.get("id")
-                novo = _STATUS_DA_META.get(status.get("status", ""))
-                if not wamid or novo is None:
+    with abrir_conexao() as conexao, transacao(conexao):
+        for status in statuses:
+            wamid = status.get("id")
+            novo = _STATUS_DA_META.get(status.get("status", ""))
+            if not wamid or novo is None:
+                continue
+            linha = conexao.execute(
+                "SELECT id, status, telefone FROM notificacoes WHERE wamid = %s", (wamid,)
+            ).fetchone()
+            if linha is None:
+                continue  # mensagem que não é deste sistema (ou já apagada): ignora
+            wa_id = status.get("recipient_id")
+            if wa_id and linha["telefone"]:
+                guardar_wa_id(conexao, linha["telefone"], str(wa_id), agora)
+            atual = linha["status"]
+            if novo == "falhou":
+                if atual not in ("pendente", "registrada", "enviada"):
                     continue
-                linha = conexao.execute(
-                    "SELECT id, status, telefone FROM notificacoes WHERE wamid = ?", (wamid,)
-                ).fetchone()
-                if linha is None:
-                    continue  # mensagem que não é deste sistema (ou já apagada): ignora
-                wa_id = status.get("recipient_id")
-                if wa_id and linha["telefone"]:
-                    guardar_wa_id(conexao, linha["telefone"], str(wa_id), agora)
-                atual = linha["status"]
-                if novo == "falhou":
-                    if atual not in ("pendente", "registrada", "enviada"):
-                        continue
-                    codigo, texto = _erro_do_status(status)
-                    conexao.execute(
-                        "UPDATE notificacoes SET status = 'falhou', erro_codigo = ?, erro = ?, "
-                        "atualizado_em = ? WHERE id = ?",
-                        (codigo, texto, iso(agora), linha["id"]),
-                    )
-                elif atual in _ORDEM and _ORDEM[novo] > _ORDEM[atual]:
-                    conexao.execute(
-                        "UPDATE notificacoes SET status = ?, atualizado_em = ? WHERE id = ?",
-                        (novo, iso(agora), linha["id"]),
-                    )
-                else:
-                    continue
-                mudaram += 1
-    finally:
-        conexao.close()
+                codigo, texto = _erro_do_status(status)
+                conexao.execute(
+                    "UPDATE notificacoes SET status = 'falhou', erro_codigo = %s, erro = %s, "
+                    "atualizado_em = %s WHERE id = %s",
+                    (codigo, texto, iso(agora), linha["id"]),
+                )
+            elif atual in _ORDEM and _ORDEM[novo] > _ORDEM[atual]:
+                conexao.execute(
+                    "UPDATE notificacoes SET status = %s, atualizado_em = %s WHERE id = %s",
+                    (novo, iso(agora), linha["id"]),
+                )
+            else:
+                continue
+            mudaram += 1
     return mudaram
 
 

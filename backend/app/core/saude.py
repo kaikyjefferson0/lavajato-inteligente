@@ -1,14 +1,13 @@
 """Rotas públicas de saúde, usadas pelo health check do Render e pela página inicial."""
 
 import logging
-import sqlite3
 
+import psycopg
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.core.banco import abrir_conexao
-from app.core.config import settings
 from app.core.erros import resposta_erro
 from app.core.migracoes import tabelas_faltando, versao_atual
 
@@ -41,13 +40,11 @@ def health() -> Saude:
 )
 def health_db() -> SaudeBanco | JSONResponse:
     try:
-        conexao = abrir_conexao()
-        try:
+        with abrir_conexao() as conexao:
             versao = versao_atual(conexao)
             faltando = tabelas_faltando(conexao)
-        finally:
-            conexao.close()
-    except sqlite3.Error:
+    except psycopg.Error:
+        # Inclui o PoolTimeout (nenhuma conexão livre ou o banco não respondeu a tempo).
         return resposta_erro(503, "banco_indisponivel", "O banco de dados não está disponível")
     if faltando:
         logger.error("Banco sem as tabelas: %s", ", ".join(faltando))
@@ -55,6 +52,6 @@ def health_db() -> SaudeBanco | JSONResponse:
     return SaudeBanco(
         status="ok",
         banco="ok",
-        modo="turso" if settings.usa_turso else "sqlite",
+        modo="postgresql",
         versao_schema=versao,
     )

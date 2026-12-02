@@ -69,7 +69,7 @@ def iniciar_proximo(
 ) -> Any:
     """`aguardando → em_lavagem` do primeiro da ordem calculada, com `iniciado_em = agora`.
 
-    Tudo numa transação `BEGIN IMMEDIATE`: a contagem das vagas, a ordem e o UPDATE. Dois
+    Tudo numa `transacao_imediata` (advisory lock): a contagem das vagas, a ordem e o UPDATE. Dois
     operadores tocando juntos ficam em fila na trava; o segundo já vê o carro que o primeiro
     iniciou, então nunca iniciam o mesmo carro nem passam do limite de vagas (D8).
 
