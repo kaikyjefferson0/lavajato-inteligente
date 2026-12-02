@@ -40,6 +40,30 @@ export type Configuracoes = {
   pix_nome?: string
   /** Só para o admin: o texto da mensagem de início (config/mensagens-bot.json), para a prévia. */
   modelo_iniciou?: string
+  /** Só para o admin: os avisos por WhatsApp ligados (seção 12). */
+  whatsapp_avisos?: TipoDeAviso[]
+  /** Só para o admin: envio real (Cloud API) ou modo teste (console, envio pelo wa.me). */
+  whatsapp_modo?: ModoDoWhatsApp
+}
+
+/** Os avisos por WhatsApp que o admin liga e desliga. */
+export type TipoDeAviso = 'iniciou' | 'concluiu' | 'entrega'
+export type ModoDoWhatsApp = 'cloud_api' | 'console'
+
+/** Status da última mensagem de WhatsApp do atendimento (`registrada` = modo teste, só no log). */
+export type StatusDoAviso = 'pendente' | 'registrada' | 'enviada' | 'entregue' | 'lida' | 'falhou' | 'ignorada'
+
+/** O último aviso por WhatsApp de um carro lavando ou pronto (seção 12). */
+export type AvisoWhatsApp = {
+  tipo: TipoDeAviso | null
+  /** null: o admin desligou esse aviso (não há linha). */
+  status: StatusDoAviso | null
+  /** O motivo em linguagem simples (falhou ou ignorada). */
+  erro: string | null
+  /** O código: sem_consentimento, sem_celular, 131031... */
+  motivo: string | null
+  /** A última mensagem de andamento, com o link de acompanhamento: o texto do wa.me. */
+  texto: string | null
 }
 
 /** Uma pendência do tempo previsto: `campo` é "vagas" ou "servicos.{id}.duracao_min". */
@@ -101,7 +125,10 @@ export const FORMAS_DE_PAGAMENTO: { valor: FormaPagamento; nome: string }[] = [
 ]
 
 /** Um pronto da lista do operador: traz o valor a cobrar (D16: só na entrega). */
-export type ProntoParaEntrega = Atendimento & { valor_a_cobrar_centavos: number }
+export type ProntoParaEntrega = Atendimento & { valor_a_cobrar_centavos: number; whatsapp?: AvisoWhatsApp | null }
+
+/** Um carro lavando: a previsão e o último aviso por WhatsApp. */
+export type CarroLavando = Atendimento & Previsto & { whatsapp?: AvisoWhatsApp | null }
 
 /** Resposta do PATCH /status: na entrega do balcão, o agradecimento pronto para copiar. */
 export type AtendimentoMudado = Atendimento & { mensagem_entrega?: string | null }
@@ -138,12 +165,14 @@ export type ItemDaOrdem = { posicao: number; motivo: MotivoDaFila; atendimento: 
 export type FilaDaEquipe = {
   visao: 'equipe'
   ordem: ItemDaOrdem[]
-  em_lavagem: (Atendimento & Previsto)[]
+  em_lavagem: CarroLavando[]
   /** Todo pronto ainda não entregue, de qualquer dia, o mais recente primeiro. */
   concluidos: ProntoParaEntrega[]
   vagas: number
   prioridade_n: number
   previsao_ativa: boolean
+  /** "console" (modo teste): o operador manda os avisos pelo wa.me. */
+  whatsapp_modo?: ModoDoWhatsApp
 }
 
 /** GET /fila para o cliente: só o próprio pedido ativo, sem dado de outra pessoa. */

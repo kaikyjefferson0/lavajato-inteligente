@@ -28,6 +28,7 @@ import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
 import { GrupoDeOpcoes } from '@/components/agenda/GrupoDeOpcoes'
 import { AoVivo } from '@/components/estado/AoVivo'
+import { AvisoDoWhatsApp } from '@/components/whatsapp/AvisoDoWhatsApp'
 import { useTempoReal } from '@/lib/tempo-real'
 import { ErroApi } from '@/lib/api'
 import { Carregando, ErroAoCarregar, Esqueleto, Vazio } from '@/components/estado/Estados'
@@ -80,7 +81,9 @@ import {
   useMudarStatus,
   useServicos,
   type Atendimento,
+  type CarroLavando,
   type FormaPagamento,
+  type ModoDoWhatsApp,
   type ItemDaOrdem,
   type Previsto,
   type ProntoParaEntrega,
@@ -647,10 +650,12 @@ function EmLavagem({
   itens,
   vagas,
   busca,
+  modo,
 }: {
-  itens: (Atendimento & Previsto)[]
+  itens: CarroLavando[]
   vagas: number
   busca: string
+  modo: ModoDoWhatsApp
 }) {
   const id = useId()
   const agora = useAgoraPorMinuto()
@@ -733,6 +738,7 @@ function EmLavagem({
                 {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
               </p>
             </div>
+            <AvisoDoWhatsApp atendimento={a} aviso={a.whatsapp} modo={modo} descritor={descritor} />
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <Button
                 size="lg"
@@ -1044,7 +1050,7 @@ function DialogDeEntrega({
   )
 }
 
-function Prontos({ itens, busca }: { itens: ProntoParaEntrega[]; busca: string }) {
+function Prontos({ itens, busca, modo }: { itens: ProntoParaEntrega[]; busca: string; modo: ModoDoWhatsApp }) {
   const id = useId()
   const agora = useAgoraPorMinuto()
   const mudar = useMudarStatus()
@@ -1149,6 +1155,7 @@ function Prontos({ itens, busca }: { itens: ProntoParaEntrega[]; busca: string }
                   {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
                 </p>
               </div>
+              <AvisoDoWhatsApp atendimento={a} aviso={a.whatsapp} modo={modo} descritor={descritor} />
               <div className="border-t pt-3">
                 <p className="text-sm text-muted-foreground">Valor a cobrar</p>
                 <p className="numeros text-2xl font-bold tracking-tight">{formatarPreco(a.valor_a_cobrar_centavos)}</p>
@@ -1654,11 +1661,18 @@ export function Operador() {
         </TabsContent>
         <TabsContent value="lavagem" className="mt-4">
           {conteudo(fila, 'os carros em lavagem', () => (
-            <EmLavagem itens={lavando} vagas={fila.data?.vagas ?? 0} busca={buscaVisivel} />
+            <EmLavagem
+              itens={lavando}
+              vagas={fila.data?.vagas ?? 0}
+              busca={buscaVisivel}
+              modo={fila.data?.whatsapp_modo ?? 'console'}
+            />
           ))}
         </TabsContent>
         <TabsContent value="prontos" className="mt-4">
-          {conteudo(fila, 'os prontos', () => <Prontos itens={prontos} busca={buscaVisivel} />)}
+          {conteudo(fila, 'os prontos', () => (
+            <Prontos itens={prontos} busca={buscaVisivel} modo={fila.data?.whatsapp_modo ?? 'console'} />
+          ))}
         </TabsContent>
       </Tabs>
     </section>

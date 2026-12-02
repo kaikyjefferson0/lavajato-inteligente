@@ -7,12 +7,13 @@ aceita `vagas`, `previsao_ativa`, `duracoes` (o tempo de cada tipo de lavagem, s
 painel do admin.
 """
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.banco import transacao_imediata
+from app.core.config import settings
 from app.core.erros import ErroApp
 from app.core.esquema import CONFIGURACOES_PIX
 from app.core.relogio import AgoraDep
@@ -48,6 +49,8 @@ class ConfiguracoesVisiveis(BaseModel):
     horizonte_dias: int
     prioridade_n: int | None = None  # operador e admin
     whatsapp_avisos: list[str] | None = None  # só admin
+    # Só admin: "cloud_api" (WHATSAPP_ATIVO=true) ou "console" (modo teste, envio pelo wa.me).
+    whatsapp_modo: Literal["cloud_api", "console"] | None = None
     pendencias_previsao: list[Pendencia] | None = None  # só admin: o que falta para ligar
     # Só admin. O cliente recebe a chave apenas dentro da mensagem do bot (seção 13).
     pix_chave: str | None = None  # normalizada; "" = sem PIX
@@ -69,6 +72,11 @@ class MudancaDeConfiguracoes(BaseModel):
     pix_chave: Annotated[str, Field(max_length=120)] | None = None
     pix_tipo: Annotated[str, Field(max_length=20)] | None = None
     pix_nome: Annotated[str, Field(max_length=120)] | None = None
+    # Avisos por WhatsApp ligados (seção 12). A lista substitui a anterior; [] desliga todos.
+    whatsapp_avisos: list[Literal["iniciou", "concluiu", "entrega"]] | None = None
+
+
+_AVISOS = ("iniciou", "concluiu", "entrega")
 
 
 def _pix_novo(conexao: Any, dados: MudancaDeConfiguracoes) -> dict[str, str]:
@@ -124,7 +132,8 @@ def _visiveis(
     if papel in ("operador", "admin"):
         corpo["prioridade_n"] = c.prioridade_n
     if papel == "admin":
-        corpo["whatsapp_avisos"] = list(c.whatsapp_avisos)
+        corpo["whatsapp_avisos"] = [a for a in _AVISOS if a in c.whatsapp_avisos]
+        corpo["whatsapp_modo"] = settings.whatsapp_modo
         corpo["pendencias_previsao"] = pendencias_da_previsao(conexao, c.vagas)
         linhas = conexao.execute(
             f"SELECT chave, valor FROM configuracoes WHERE chave IN ({', '.join('?' * 3)})",
@@ -152,7 +161,7 @@ def ler(usuario: UsuarioLogadoDep, conexao: ConexaoDep, agora: AgoraDep, textos:
     "",
     response_model=ConfiguracoesVisiveis,
     response_model_exclude_none=True,
-    summary="Muda vagas e o interruptor do tempo previsto (admin)",
+    summary="Muda vagas, tempo previsto, PIX e avisos por WhatsApp (admin)",
     responses={422: {"description": "dados_invalidos ou previsao_incompleta"}},
 )
 def mudar(
@@ -210,6 +219,9 @@ def mudar(
             gravar(
                 conexao, "previsao_ativa", "1" if ligar else "0", usuario_id=admin.id, agora=agora
             )
+        if dados.whatsapp_avisos is not None:
+            ligados = [a for a in _AVISOS if a in dados.whatsapp_avisos]
+            gravar(conexao, "whatsapp_avisos", ",".join(ligados), usuario_id=admin.id, agora=agora)
         if (dados.pix_chave, dados.pix_tipo, dados.pix_nome) != (None, None, None):
             for chave, valor in _pix_novo(conexao, dados).items():
                 gravar(conexao, chave, valor, usuario_id=admin.id, agora=agora)

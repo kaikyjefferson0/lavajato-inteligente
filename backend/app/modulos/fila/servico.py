@@ -15,6 +15,7 @@ from app.modulos.configuracoes.previsao import conferir_na_leitura
 from app.modulos.configuracoes.repositorio import Configuracoes
 from app.modulos.fila.ordem import Iniciado, ItemFila, Posicao, calcular_ordem_da_fila
 from app.modulos.fila.previsao import Lavando, NaFila, Previsao, calcular_previsao
+from app.modulos.notificacoes.outbox import resumo_para_a_equipe
 
 
 def inicio_de_hoje(agora: datetime) -> datetime:
@@ -94,6 +95,8 @@ class EstadoDaFila:
     concluidos: list[Any]  # prontos de qualquer dia, ainda não entregues, o mais recente primeiro
     previsto: dict[int, Previsao]  # vazio com a previsão desligada
     ativos_por_cliente: dict[int, Any]  # o pedido ativo de cada conta (P2: no máximo um)
+    # Lavando e prontos: o status do último aviso por WhatsApp e o texto para o wa.me.
+    whatsapp: dict[int, dict[str, Any]]
 
 
 def montar_estado(conexao: Conexao, agora: datetime) -> EstadoDaFila:
@@ -106,17 +109,21 @@ def montar_estado(conexao: Conexao, agora: datetime) -> EstadoDaFila:
     previsto = (
         previsoes(conexao, ordem, linhas, em_lavagem, agora, c.vagas) if c.previsao_ativa else {}
     )
+    concluidos = repositorio.prontos_para_entrega(conexao)
     return EstadoDaFila(
         agora=agora,
         configuracoes=c,
         ordem=ordem,
         linhas=linhas,
         em_lavagem=em_lavagem,
-        concluidos=repositorio.prontos_para_entrega(conexao),
+        concluidos=concluidos,
         previsto=previsto,
         ativos_por_cliente={
             linha["usuario_id"]: linha for linha in repositorio.ativos_de_clientes(conexao)
         },
+        whatsapp=resumo_para_a_equipe(
+            conexao, [linha["id"] for linha in (*em_lavagem, *concluidos)]
+        ),
     )
 
 
@@ -173,17 +180,26 @@ def visao_da_equipe(estado: EstadoDaFila, papel: str) -> dict[str, Any]:
             for p in estado.ordem
         ],
         "em_lavagem": [
-            {**para_dict(linha, papel), **_campos(estado.previsto.get(linha["id"]))}
+            {
+                **para_dict(linha, papel),
+                **_campos(estado.previsto.get(linha["id"])),
+                "whatsapp": estado.whatsapp.get(linha["id"]),
+            }
             for linha in estado.em_lavagem
         ],
         # D16: o operador vê o valor só na entrega, então só os prontos trazem o valor a cobrar.
         "concluidos": [
-            {**para_dict(linha, papel), "valor_a_cobrar_centavos": linha["preco_centavos"]}
+            {
+                **para_dict(linha, papel),
+                "valor_a_cobrar_centavos": linha["preco_centavos"],
+                "whatsapp": estado.whatsapp.get(linha["id"]),
+            }
             for linha in estado.concluidos
         ],
         "vagas": c.vagas,
         "prioridade_n": c.prioridade_n,
         "previsao_ativa": c.previsao_ativa,
+        "whatsapp_modo": settings.whatsapp_modo,
     }
 
 
