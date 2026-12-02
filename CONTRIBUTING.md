@@ -67,7 +67,7 @@ Exemplos: `feat: adiciona POST /fila/proximo`, `fix: corrige a virada do dia no 
 ## Antes de abrir o PR
 
 ```bash
-# backend
+# backend (com o PostgreSQL do compose no ar: docker compose up -d db)
 cd backend
 uv run ruff check .
 uv run ruff format --check .
@@ -86,8 +86,13 @@ E siga o checklist do modelo de PR (`.github/pull_request_template.md`).
 
 ## Convenções do código
 
-- **Banco:** só migração nova; uma migração aplicada nunca é editada. SQL sempre parametrizado (`?`).
-- **Datas:** gravadas em ISO UTC; exibidas em America/Recife. **Dinheiro:** centavos (`INTEGER`).
+- **Banco:** PostgreSQL. Só migração nova (`app/core/migracoes.py`); uma migração aplicada nunca é editada, e cada
+  uma roda numa transação. SQL sempre parametrizado com `%s` (psycopg); nunca f-string com valor do usuário.
+  Escrita que confere vaga ou unicidade antes de gravar usa `transacao_imediata` (advisory lock). Nome de pessoa
+  ordena com `ORDEM_POR_NOME` (`COLLATE "pt-BR-x-icu"`).
+- **Testes do backend:** rodam contra um PostgreSQL local (`DATABASE_URL_TESTE`, padrão o do compose). Nunca
+  aponte para o Neon: o conftest recusa host remoto.
+- **Datas:** `TIMESTAMPTZ` em UTC (a API devolve ISO com `+00:00`); exibidas em America/Recife. **Dinheiro:** centavos (`INTEGER`).
 - **Rotas:** toda rota nova de `/api/v1` usa `exigir_papel(...)` ou entra em `ROTAS_PUBLICAS` (há um teste).
 - **Erros:** `raise ErroApp(status, "codigo_estavel", "Mensagem para a tela")`.
 - **Regras puras** (fila, previsão, mensagens) não importam FastAPI nem leem o relógio: o "agora" vem por parâmetro.
