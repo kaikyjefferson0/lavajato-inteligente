@@ -117,11 +117,19 @@ function Indicadores({ totais }: { totais: Relatorio['totais'] }) {
     { rotulo: 'Ticket médio', valor: formatarReais(totais.ticket_medio_centavos), dica: 'Faturamento ÷ atendimentos' },
   ]
   return (
-    <dl className="grid gap-3 sm:grid-cols-3">
-      {itens.map((item) => (
-        <div key={item.rotulo} className={cn(CARTAO, 'flex flex-col gap-1')}>
+    // No celular o faturamento ocupa a linha toda e os outros dois dividem a de baixo.
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      {itens.map((item, i) => (
+        <div key={item.rotulo} className={cn(CARTAO, 'flex flex-col gap-0.5', i === 0 && 'col-span-2 sm:col-span-1')}>
           <dt className="text-sm font-medium text-muted-foreground">{item.rotulo}</dt>
-          <dd className="numeros text-[1.75rem] leading-tight font-bold tracking-tight">{item.valor}</dd>
+          <dd
+            className={cn(
+              'numeros leading-tight font-bold tracking-tight',
+              i === 0 ? 'text-[1.75rem]' : 'text-[1.375rem] sm:text-[1.75rem]',
+            )}
+          >
+            {item.valor}
+          </dd>
           <dd className="text-sm text-muted-foreground">{item.dica}</dd>
         </div>
       ))}
@@ -131,11 +139,11 @@ function Indicadores({ totais }: { totais: Relatorio['totais'] }) {
 
 // --- Gráfico por dia -----------------------------------------------------------------------
 
-/** O topo do eixo: o próximo valor "redondo" (1, 2 ou 5 × 10ⁿ reais) acima do maior dia. */
+/** O topo do eixo: o próximo valor "redondo" acima do maior dia (R$ 590 → R$ 600; metade, R$ 300). */
 function topoDoEixo(maiorCentavos: number): number {
   const reais = Math.max(maiorCentavos / 100, 1)
   const ordem = 10 ** Math.floor(Math.log10(reais))
-  const passo = [1, 2, 5, 10].find((m) => m * ordem >= reais) ?? 10
+  const passo = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((m) => m * ordem >= reais) ?? 10
   return passo * ordem * 100
 }
 
@@ -155,7 +163,10 @@ function GraficoPorDia({ relatorio }: { relatorio: Relatorio }) {
   // Coordenadas do SVG: cada dia ocupa 10 unidades; a barra, 7. A altura útil é 100.
   const largura = dias.length * 10
   const linhas = [1, 0.5]
-  const rotulosX = dias.length <= 7 ? dias : dias.filter((_, i) => i % 7 === 0 || i === dias.length - 1)
+  // Até 7 dias, todos; mais que isso, um por semana e o último (sem encostar no penúltimo).
+  const ultimo = dias.length - 1
+  const rotulosX =
+    dias.length <= 7 ? dias : dias.filter((_, i) => i === ultimo || (i % 7 === 0 && ultimo - i >= 4))
 
   return (
     <section aria-labelledby={`${id}-titulo`} className={cn(CARTAO, 'space-y-3')}>
@@ -194,7 +205,7 @@ function GraficoPorDia({ relatorio }: { relatorio: Relatorio }) {
               vectorEffect="non-scaling-stroke"
             />
           ))}
-          <line x1={0} x2={largura} y1={100} y2={100} className="stroke-navy-400" vectorEffect="non-scaling-stroke" />
+          <line x1={0} x2={largura} y1={100} y2={100} className="stroke-input" vectorEffect="non-scaling-stroke" />
           {dias.map((d, i) => {
             const altura = (d.faturamento_centavos / topo) * 100
             return (
@@ -379,7 +390,7 @@ function PorOperador({ relatorio }: { relatorio: Relatorio }) {
 const TEMPOS: { chave: keyof Relatorio['tempos_min']; nome: string; dica: string }[] = [
   { chave: 'espera', nome: 'Espera na fila', dica: 'da chegada ao início da lavagem' },
   { chave: 'lavagem', nome: 'Lavagem', dica: 'do início à conclusão' },
-  { chave: 'permanencia', nome: 'Tempo no lava-jato', dica: 'da chegada à entrega' },
+  { chave: 'permanencia', nome: 'Permanência', dica: 'da chegada à entrega' },
 ]
 
 function Tempos({ relatorio }: { relatorio: Relatorio }) {
@@ -390,16 +401,22 @@ function Tempos({ relatorio }: { relatorio: Relatorio }) {
         {TEMPOS.map(({ chave, nome, dica }) => {
           const tempo: Tempo = relatorio.tempos_min[chave]
           return (
-            <div key={chave} className="rounded-lg bg-muted/60 p-3">
-              <dt>
+            // No celular, uma linha (nome à esquerda, números à direita); a partir de sm, colunas.
+            <div
+              key={chave}
+              className="grid grid-cols-[1fr_auto] items-start gap-x-3 rounded-lg bg-muted/60 p-3 sm:grid-cols-1"
+            >
+              <dt className="row-span-2">
                 <span className="font-semibold">{nome}</span>
                 <span className="block text-sm text-muted-foreground">{dica}</span>
               </dt>
-              <dd className="mt-2">
+              <dd className="text-right sm:mt-2 sm:text-left">
                 <span className="numeros block text-2xl leading-tight font-bold">{formatarMinutos(tempo.mediana)}</span>
                 <span className="text-sm font-medium">tempo típico</span>
               </dd>
-              <dd className="numeros text-sm text-muted-foreground">média: {formatarMinutos(tempo.media)}</dd>
+              <dd className="numeros col-start-2 text-right text-sm text-muted-foreground sm:col-start-1 sm:text-left">
+                média: {formatarMinutos(tempo.media)}
+              </dd>
             </div>
           )
         })}
@@ -425,7 +442,9 @@ export function AbaFinancas() {
   const periodo = atalho === 'personalizado' ? (erroDoPeriodo ? null : personalizado) : periodoDoAtalho(atalho, hoje)
   const relatorio = useRelatorio(periodo)
   const dados = relatorio.data
-  const atualizando = relatorio.isPlaceholderData && relatorio.isFetching
+  // Números de outro período na tela: chegando os novos, ou o personalizado está inválido.
+  const antigos = relatorio.isPlaceholderData
+  const atualizando = antigos && relatorio.isFetching
 
   let conteudo: ReactNode
   if (relatorio.isPending) {
@@ -456,7 +475,7 @@ export function AbaFinancas() {
     )
   } else if (dados) {
     conteudo = (
-      <div className={cn('space-y-4 transition-opacity', atualizando && 'opacity-60')}>
+      <div className={cn('space-y-4 transition-opacity', antigos && 'opacity-60')}>
         <Indicadores totais={dados.totais} />
         {dados.por_dia.length > 1 && <GraficoPorDia relatorio={dados} />}
         <Tempos relatorio={dados} />

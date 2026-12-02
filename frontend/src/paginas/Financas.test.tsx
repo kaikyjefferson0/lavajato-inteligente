@@ -79,7 +79,7 @@ describe('/admin: Finanças', () => {
     expect(within(aba).queryByRole('img', { name: 'Faturamento por dia' })).not.toBeInTheDocument()
 
     // Tempos: "tempo típico" (mediana) grande e a média em texto menor.
-    const permanencia = within(aba).getByText('Tempo no lava-jato').closest('div')!
+    const permanencia = within(aba).getByText('Permanência').closest('div')!
     expect(permanencia).toHaveTextContent('1 h 05 min')
     expect(permanencia).toHaveTextContent('tempo típico')
     expect(permanencia).toHaveTextContent('média: 5 h 40 min')

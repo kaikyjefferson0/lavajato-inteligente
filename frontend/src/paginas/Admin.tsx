@@ -1117,8 +1117,8 @@ function AbaConfiguracoes() {
         responder={saida.responder}
         devolverFoco={saida.devolverFoco}
       />
-      <FormPrioridade config={config.data} aoMudarAlterado={setPrioridadeAlterada} />
       <FormTempoPrevisto config={config.data} servicos={servicos.data} aoMudarAlterado={setTempoAlterado} />
+      <FormPrioridade config={config.data} aoMudarAlterado={setPrioridadeAlterada} />
       <FormPix config={config.data} exemplo={servicos.data.find((s) => s.ativo)} aoMudarAlterado={setPixAlterado} />
       <CartaoWhatsApp config={config.data} />
     </div>
