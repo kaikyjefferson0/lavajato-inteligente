@@ -10,6 +10,9 @@
   conexão recebe a sua visão: o cliente só o próprio atendimento; operador e admin a fila
   inteira. Avisos que chegam enquanto um cálculo roda são juntados num só.
 - Mensagens do bot vão só para as conexões do dono.
+- A página pública de acompanhamento (/acompanhar/{token}) assina um atendimento só: a cada aviso
+  recebe `event: acompanhamento` com a visão pública dele, e nada de outro cliente. Com o link
+  expirado no meio do caminho, a conexão é encerrada.
 """
 
 import asyncio
@@ -26,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 type Evento = tuple[str, Any]  # (nome do evento SSE, dados em JSON)
 type CalcularVisoes = Callable[[datetime], Callable[[int, str], dict[str, Any]]]
+# (agora, ids dos atendimentos acompanhados) → visão pública de cada um; sem o id = expirou.
+type CalcularAcompanhamentos = Callable[[datetime, frozenset[int]], dict[int, dict[str, Any]]]
 
 FIM = ("__fim__", None)  # encerra a conexão (sessão encerrada, usuário desativado, desligando)
 
@@ -38,12 +43,18 @@ class Inscricao:
     papel: str
     sessao_id: int
     fila: asyncio.Queue[Evento] = field(default_factory=asyncio.Queue)
+    atendimento_id: int | None = None  # só na página pública de acompanhamento
 
 
 class Hub:
-    def __init__(self, calcular_visoes: CalcularVisoes | None = None) -> None:
+    def __init__(
+        self,
+        calcular_visoes: CalcularVisoes | None = None,
+        calcular_acompanhamentos: CalcularAcompanhamentos | None = None,
+    ) -> None:
         """`calcular_visoes(agora)` lê o banco uma vez e devolve `visao(usuario_id, papel)`."""
         self._calcular_visoes = calcular_visoes
+        self._calcular_acompanhamentos = calcular_acompanhamentos
         self._loop: asyncio.AbstractEventLoop | None = None
         self._inscricoes: set[Inscricao] = set()
         self._avisos: asyncio.Queue[datetime] | None = None
@@ -73,6 +84,12 @@ class Hub:
 
     def inscrever(self, usuario_id: int, papel: str, sessao_id: int) -> Inscricao:
         inscricao = Inscricao(usuario_id, papel, sessao_id)
+        self._inscricoes.add(inscricao)
+        return inscricao
+
+    def inscrever_acompanhamento(self, atendimento_id: int) -> Inscricao:
+        """Conexão da página pública: sem usuário nem sessão, presa a um atendimento."""
+        inscricao = Inscricao(0, "acompanhamento", 0, atendimento_id=atendimento_id)
         self._inscricoes.add(inscricao)
         return inscricao
 
@@ -133,7 +150,7 @@ class Hub:
 
     def _encerrar(self, criterio: Callable[[Inscricao], bool]) -> None:
         for inscricao in list(self._inscricoes):
-            if criterio(inscricao):
+            if inscricao.atendimento_id is None and criterio(inscricao):
                 inscricao.fila.put_nowait(FIM)
 
     async def _distribuir_avisos(self) -> None:
@@ -142,14 +159,25 @@ class Hub:
             agora = await self._avisos.get()
             while not self._avisos.empty():  # junta os avisos acumulados: um cálculo só
                 agora = max(agora, self._avisos.get_nowait())
-            if not self._inscricoes:
-                continue
+            logadas = [i for i in self._inscricoes if i.atendimento_id is None]
+            publicas = [i for i in self._inscricoes if i.atendimento_id is not None]
             try:
-                visao = await anyio.to_thread.run_sync(self._calcular_visoes, agora)
-                for inscricao in list(self._inscricoes):
-                    inscricao.fila.put_nowait(
-                        ("fila", visao(inscricao.usuario_id, inscricao.papel))
+                if logadas:
+                    visao = await anyio.to_thread.run_sync(self._calcular_visoes, agora)
+                    for inscricao in logadas:
+                        inscricao.fila.put_nowait(
+                            ("fila", visao(inscricao.usuario_id, inscricao.papel))
+                        )
+                if publicas and self._calcular_acompanhamentos is not None:
+                    ids = frozenset(i.atendimento_id for i in publicas if i.atendimento_id)
+                    visoes = await anyio.to_thread.run_sync(
+                        self._calcular_acompanhamentos, agora, ids
                     )
+                    for inscricao in publicas:
+                        dados = visoes.get(inscricao.atendimento_id or 0)
+                        inscricao.fila.put_nowait(
+                            ("acompanhamento", dados) if dados is not None else FIM
+                        )
             except Exception:
                 # Um erro de banco não derruba o hub: a próxima mudança tenta de novo.
                 logger.exception("Falha ao recalcular a fila para o tempo real")

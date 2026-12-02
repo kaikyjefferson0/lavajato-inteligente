@@ -38,6 +38,9 @@ ROTAS_PUBLICAS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/sessoes"),
         ("GET", "/api/v1/sessoes/atual"),
         ("POST", "/api/v1/usuarios"),
+        # Acompanhamento do pedido: a posse do link (token de 128 bits) é a autorização.
+        ("GET", "/api/v1/acompanhar/{token}"),
+        ("GET", "/api/v1/acompanhar/{token}/eventos"),
         # Webhook da Meta: protegido pela assinatura X-Hub-Signature-256 (POST) e pelo token
         # de verificação (GET).
         ("GET", "/api/v1/webhooks/whatsapp"),
