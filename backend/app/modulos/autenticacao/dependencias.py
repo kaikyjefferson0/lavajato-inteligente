@@ -22,7 +22,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Request, Response
 
-from app.core.banco import Conexao, get_conexao
+from app.core.banco import Conexao, get_conexao, transacao
 from app.core.config import settings
 from app.core.erros import ErroApp
 from app.modulos.autenticacao import repositorio
@@ -124,14 +124,14 @@ def resolver_sessao(request: Request, response: Response, conexao: Conexao) -> U
     agora = agora_utc()
     expira_em = datetime.fromisoformat(linha["expira_em"])
     if expira_em <= agora or not linha["ativo"]:
-        with conexao:
+        with transacao(conexao):
             repositorio.apagar_sessao(conexao, linha["sessao_id"])
         apagar_cookie(response)
         return None
 
     duracao = duracao_sessao()
     if expira_em - agora < duracao / 2:
-        with conexao:
+        with transacao(conexao):
             repositorio.renovar_sessao(conexao, linha["sessao_id"], agora, duracao)
         gravar_cookie(response, token)
 

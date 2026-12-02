@@ -21,7 +21,7 @@ from typing import Any
 
 import anyio
 
-from app.core.banco import Conexao, abrir_conexao
+from app.core.banco import Conexao, abrir_conexao, transacao
 from app.core.config import settings
 from app.modulos.autenticacao.repositorio import iso
 from app.modulos.notificacoes import templates
@@ -85,7 +85,7 @@ def _gravar(notificacao_id: int, resultado: Resultado, ultima: bool) -> None:
         status = "falhou"
     conexao = abrir_conexao()
     try:
-        with conexao:
+        with transacao(conexao):
             conexao.execute(
                 "UPDATE notificacoes SET status = ?, wamid = COALESCE(?, wamid), "
                 "tentativas = tentativas + 1, erro_codigo = ?, erro = ?, atualizado_em = ? "

@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request, Response, status
 
-from app.core.banco import Conexao
+from app.core.banco import Conexao, transacao
 from app.core.erros import ErroApp
 from app.core.seguranca import HASH_FALSO, verificar_senha
 from app.modulos.autenticacao import repositorio
@@ -30,7 +30,7 @@ router = APIRouter(prefix="/sessoes", tags=["sessões"])
 def abrir_sessao(conexao: Conexao, response: Response, usuario: Any) -> SessaoAberta:
     """Cria a sessão, grava o cookie e monta a resposta. Faz o commit."""
     agora = agora_utc()
-    with conexao:
+    with transacao(conexao):
         repositorio.limpar_sessoes_expiradas(conexao, agora)
         token = repositorio.criar_sessao(conexao, usuario["id"], agora, duracao_sessao())
     gravar_cookie(response, token)
@@ -116,7 +116,7 @@ def entrar(dados: Login, request: Request, response: Response, conexao: ConexaoD
     response_class=Response,
 )
 def sair(usuario: SessaoValidaDep, conexao: ConexaoDep, request: Request) -> Response:
-    with conexao:
+    with transacao(conexao):
         repositorio.apagar_sessao(conexao, usuario.sessao_id)
     request.app.state.hub.encerrar_sessao(usuario.sessao_id)  # fecha o SSE desta sessão
     resposta = Response(status_code=status.HTTP_204_NO_CONTENT)

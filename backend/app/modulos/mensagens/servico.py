@@ -122,10 +122,10 @@ def gravar(
             "hora": texto_da_hora(atendimento["concluido_em"]),
         },
     )
-    cursor = conexao.execute(
+    linha = conexao.execute(
         "INSERT INTO mensagens_bot "
         "(atendimento_id, usuario_id, tipo, texto, criado_em, pix_chave, pix_tipo, pix_nome) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         (
             atendimento["id"],
             atendimento["usuario_id"],
@@ -136,9 +136,6 @@ def gravar(
             pix.tipo if pix else None,
             pix.nome if pix else None,
         ),
-    )
-    linha = conexao.execute(
-        "SELECT * FROM mensagens_bot WHERE id = ?", (cursor.lastrowid,)
     ).fetchone()
     return MensagemNova(atendimento["usuario_id"], para_dict(linha))
 
@@ -166,13 +163,10 @@ def gravar_entrega(
 ) -> MensagemNova:
     """A mensagem de agradecimento, na transação do `concluido → entregue` (sem PIX)."""
     texto = montar(textos["entrega"], valores_da_entrega(atendimento), VARIAVEIS_DA_ENTREGA)
-    cursor = conexao.execute(
-        "INSERT INTO mensagens_bot (atendimento_id, usuario_id, tipo, texto, criado_em) "
-        "VALUES (?, ?, 'entrega', ?, ?)",
-        (atendimento["id"], atendimento["usuario_id"], texto, iso(agora)),
-    )
     linha = conexao.execute(
-        "SELECT * FROM mensagens_bot WHERE id = ?", (cursor.lastrowid,)
+        "INSERT INTO mensagens_bot (atendimento_id, usuario_id, tipo, texto, criado_em) "
+        "VALUES (?, ?, 'entrega', ?, ?) RETURNING *",
+        (atendimento["id"], atendimento["usuario_id"], texto, iso(agora)),
     ).fetchone()
     return MensagemNova(atendimento["usuario_id"], para_dict(linha))
 

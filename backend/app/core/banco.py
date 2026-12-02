@@ -210,6 +210,13 @@ def abrir_conexao(*, criar: bool = False) -> Conexao:
 
 
 @contextmanager
+def transacao(conexao: Conexao) -> Iterator[None]:
+    """Transação comum: commit se o bloco terminar bem, rollback se falhar."""
+    with conexao:
+        yield
+
+
+@contextmanager
 def transacao_imediata(conexao: Conexao) -> Iterator[None]:
     """Transação com `BEGIN IMMEDIATE`: pega a trava de escrita já no início.
 

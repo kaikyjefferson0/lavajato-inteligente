@@ -25,7 +25,7 @@ def para_dict(linha: Any) -> dict[str, Any]:
 def listar(conexao: Conexao, *, incluir_inativos: bool = False) -> list[Any]:
     onde = "" if incluir_inativos else " WHERE ativo = 1"
     return conexao.execute(
-        f"SELECT {_COLUNAS} FROM servicos{onde} ORDER BY ordem, nome COLLATE NOCASE, id"
+        f"SELECT {_COLUNAS} FROM servicos{onde} ORDER BY ordem, lower(nome), nome, id"
     ).fetchall()
 
 

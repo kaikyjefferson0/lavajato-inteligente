@@ -54,11 +54,11 @@ def criar_usuario(
     if email_em_uso(conexao, email):
         raise ErroApp(409, "email_em_uso", "Já existe uma conta com esse e-mail")
     try:
-        cursor = conexao.execute(
+        linha = conexao.execute(
             "INSERT INTO usuarios (nome, email, celular, whatsapp_consentimento, "
             "whatsapp_consentimento_em, senha_hash, papel, criado_por_id, "
             "deve_trocar_senha, criado_em, atualizado_em) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             (
                 nome,
                 email,
@@ -72,14 +72,13 @@ def criar_usuario(
                 iso(agora),
                 iso(agora),
             ),
-        )
+        ).fetchone()
     except sqlite3.IntegrityError as erro:
         # Dois cadastros ao mesmo tempo com o mesmo e-mail: o índice único decide.
         if "usuarios.email" in str(erro):
             raise ErroApp(409, "email_em_uso", "Já existe uma conta com esse e-mail") from erro
         raise
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+    return int(linha["id"])
 
 
 def atualizar_proprio(
@@ -122,7 +121,7 @@ def listar(conexao: Conexao, papel: str | None, ativo: bool | None) -> list[Any]
         valores.append(int(ativo))
     onde = f" WHERE {' AND '.join(condicoes)}" if condicoes else ""
     return conexao.execute(
-        f"SELECT {_COLUNAS} FROM usuarios{onde} ORDER BY nome COLLATE NOCASE, id", tuple(valores)
+        f"SELECT {_COLUNAS} FROM usuarios{onde} ORDER BY lower(nome), nome, id", tuple(valores)
     ).fetchall()
 
 

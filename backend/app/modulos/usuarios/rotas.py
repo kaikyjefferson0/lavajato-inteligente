@@ -5,6 +5,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 
+from app.core.banco import transacao
 from app.core.erros import ErroApp
 from app.core.seguranca import verificar_senha
 from app.modulos.autenticacao import repositorio as sessoes
@@ -49,7 +50,7 @@ _NAO_ENCONTRADO = ErroApp(404, "nao_encontrado", "Usuário não encontrado")
 )
 def cadastrar_cliente(dados: CadastroCliente, response: Response, conexao: ConexaoDep) -> Any:
     """O papel é sempre `cliente`: um campo `papel` no corpo é ignorado. Já devolve logado."""
-    with conexao:
+    with transacao(conexao):
         usuario_id = repositorio.criar_usuario(
             conexao,
             nome=dados.nome,
@@ -118,7 +119,7 @@ def trocar_minha_senha(
     if verificar_senha(dados.senha_nova, hash_atual):
         raise ErroApp(422, "senha_nova_igual", "A senha nova precisa ser diferente da atual")
 
-    with conexao:
+    with transacao(conexao):
         repositorio.gravar_nova_senha(conexao, usuario.id, dados.senha_nova, agora)
         sessoes.apagar_outras_sessoes(conexao, usuario.id, usuario.sessao_id)
     hub.encerrar_usuario(usuario.id, exceto_sessao_id=usuario.sessao_id)  # SSE das outras sessões
@@ -131,7 +132,7 @@ def atualizar_meus_dados(
 ) -> Any:
     """Nome, celular e consentimento do WhatsApp. Só os campos enviados mudam."""
     campos = dados.model_dump(exclude_unset=True, exclude_none=True)
-    with conexao:
+    with transacao(conexao):
         repositorio.atualizar_proprio(conexao, usuario.id, campos, agora_utc())
     return repositorio.para_dict(repositorio.buscar_por_id(conexao, usuario.id))
 
@@ -159,7 +160,7 @@ def criar_operador(dados: NovoOperador, admin: AdminDep, conexao: ConexaoDep) ->
 
     Ele nasce com `deve_trocar_senha = 1`: só usa a API depois de criar a própria senha.
     """
-    with conexao:
+    with transacao(conexao):
         usuario_id = repositorio.criar_usuario(
             conexao,
             nome=dados.nome,
@@ -203,7 +204,7 @@ def redefinir_senha(
         )
     if repositorio.buscar_por_id(conexao, usuario_id) is None:
         raise _NAO_ENCONTRADO
-    with conexao:
+    with transacao(conexao):
         repositorio.definir_senha_provisoria(
             conexao, usuario_id, dados.senha_provisoria, agora_utc()
         )
@@ -238,7 +239,7 @@ def ativar_ou_desativar(
             and repositorio.contar_admins_ativos(conexao) <= 1
         ):
             raise ErroApp(409, "ultimo_admin", "Não é possível desativar o último administrador")
-    with conexao:
+    with transacao(conexao):
         repositorio.definir_ativo(conexao, usuario_id, dados.ativo, agora_utc())
         if not dados.ativo:
             sessoes.apagar_sessoes_do_usuario(conexao, usuario_id)

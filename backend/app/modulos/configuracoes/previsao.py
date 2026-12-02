@@ -22,7 +22,7 @@ def pendencias_da_previsao(conexao: Conexao, vagas: int) -> list[dict[str, str]]
         )
     sem_tempo = conexao.execute(
         "SELECT id, nome FROM servicos WHERE ativo = 1 AND duracao_min IS NULL "
-        "ORDER BY ordem, nome COLLATE NOCASE, id"
+        "ORDER BY ordem, lower(nome), nome, id"
     ).fetchall()
     pendencias.extend(
         {

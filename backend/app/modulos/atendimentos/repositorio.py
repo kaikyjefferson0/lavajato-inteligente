@@ -80,10 +80,11 @@ def inserir(conexao: Conexao, campos: dict[str, Any]) -> int:
     """Insere o atendimento. Violação dos índices da P2 (corrida) vira o 409 certo."""
     colunas = ", ".join(campos)
     try:
-        cursor = conexao.execute(
-            f"INSERT INTO atendimentos ({colunas}) VALUES ({_marcadores(tuple(campos))})",
+        linha = conexao.execute(
+            f"INSERT INTO atendimentos ({colunas}) VALUES ({_marcadores(tuple(campos))}) "
+            "RETURNING id",
             tuple(campos.values()),
-        )
+        ).fetchone()
     except sqlite3.IntegrityError as erro:
         texto = str(erro)
         if "atendimentos.usuario_id" in texto:
@@ -91,8 +92,7 @@ def inserir(conexao: Conexao, campos: dict[str, Any]) -> int:
         if "atendimentos.placa" in texto:
             raise _PLACA_ATIVA from erro
         raise
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+    return int(linha["id"])
 
 
 def registrar_evento(
@@ -162,7 +162,7 @@ def listar(
     ordem = (
         "criado_em DESC, id DESC"
         if usuario_id is not None
-        else "data_agendada, horario_agendado IS NULL, horario_agendado, chegada_em, id"
+        else "data_agendada, horario_agendado NULLS LAST, chegada_em NULLS FIRST, id"
     )
     return conexao.execute(
         f"SELECT * FROM atendimentos{onde} ORDER BY {ordem}", tuple(valores)

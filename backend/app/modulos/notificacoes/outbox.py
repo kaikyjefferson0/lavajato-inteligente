@@ -59,9 +59,10 @@ def registrar(conexao: Conexao, atendimento: Any, tipo: TipoDeAviso, agora: date
         motivo = "sem_celular"
     elif telefone is None:
         motivo = "celular_invalido"
-    cursor = conexao.execute(
+    linha = conexao.execute(
         "INSERT INTO notificacoes (atendimento_id, tipo, telefone, template, parametros, status, "
-        "erro_codigo, erro, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "erro_codigo, erro, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "RETURNING id",
         (
             atendimento["id"],
             tipo,
@@ -74,8 +75,8 @@ def registrar(conexao: Conexao, atendimento: Any, tipo: TipoDeAviso, agora: date
             iso(agora),
             iso(agora),
         ),
-    )
-    return None if motivo else cursor.lastrowid
+    ).fetchone()
+    return None if motivo else int(linha["id"])
 
 
 def ignorar_pendentes(

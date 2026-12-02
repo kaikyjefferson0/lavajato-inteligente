@@ -20,7 +20,7 @@ import anyio
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import PlainTextResponse
 
-from app.core.banco import abrir_conexao
+from app.core.banco import abrir_conexao, transacao
 from app.core.config import settings
 from app.core.erros import ErroApp
 from app.modulos.autenticacao.repositorio import iso
@@ -98,7 +98,7 @@ def aplicar_status(statuses: list[dict[str, Any]]) -> int:
     mudaram = 0
     conexao = abrir_conexao()
     try:
-        with conexao:
+        with transacao(conexao):
             for status in statuses:
                 wamid = status.get("id")
                 novo = _STATUS_DA_META.get(status.get("status", ""))
