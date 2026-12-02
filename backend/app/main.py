@@ -1,6 +1,7 @@
 """Aplicação FastAPI: API REST em /api/v1, documentação em /docs e o front compilado."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,6 +23,8 @@ from app.modulos.configuracoes import rotas as rotas_configuracoes
 from app.modulos.fila import rotas as rotas_fila
 from app.modulos.mensagens import rotas as rotas_mensagens
 from app.modulos.mensagens.textos import carregar_textos
+from app.modulos.notificacoes.envio import Despachante
+from app.modulos.notificacoes.provedores import criar_provedor
 from app.modulos.servicos import rotas as rotas_servicos
 from app.modulos.tempo_real import rotas as rotas_tempo_real
 from app.modulos.tempo_real.estado import calcular_visoes
@@ -52,9 +55,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.mensagens_bot = carregar_textos(settings.arquivo_mensagens_bot)
     # O loop do servidor fica guardado no hub: as rotas síncronas (threads) publicam nele.
     app.state.hub.iniciar(asyncio.get_running_loop())
+    # WhatsApp: as `pendente` de menos de 1 h (o processo caiu no meio do envio) voltam à fila.
+    reprocesso = asyncio.create_task(app.state.whatsapp.reprocessar_pendentes())
     try:
         yield
     finally:
+        reprocesso.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reprocesso
         await app.state.hub.parar()
 
 
@@ -93,6 +101,12 @@ def criar_app() -> FastAPI:
     app.state.limite_login = LimiteTentativas()
     # Hub do SSE (seção 11), em memória: exige 1 processo (o Dockerfile usa --workers 1).
     app.state.hub = Hub(calcular_visoes)
+    # WhatsApp (seção 12): console por padrão; Cloud API com WHATSAPP_ATIVO=true.
+    app.state.whatsapp = Despachante(criar_provedor(), app.state.hub)
+    logging.getLogger(__name__).info(
+        "WhatsApp em modo %s",
+        "Cloud API" if settings.WHATSAPP_ATIVO else "console (WHATSAPP_ATIVO=false)",
+    )
     registrar_tratadores_de_erro(app)
     app.include_router(criar_api_v1())
     # Por último: a rota coringa do front não pode encobrir nenhuma rota da API.

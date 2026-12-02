@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 
 from app.core.banco import Conexao, transacao_imediata
 from app.core.erros import ErroApp
@@ -23,6 +23,8 @@ from app.modulos.configuracoes.repositorio import Configuracoes, ler_configuraco
 from app.modulos.fila.esquemas import FilaDaEquipe, FilaDoCliente, InicioDoProximo
 from app.modulos.fila.servico import montar_estado, ordem_atual, previsoes, visao
 from app.modulos.mensagens import servico as mensagens
+from app.modulos.notificacoes import outbox
+from app.modulos.notificacoes.dependencias import DespachanteDep
 from app.modulos.tempo_real.dependencias import HubDep, TextosDep
 
 router = APIRouter(prefix="/fila", tags=["fila"])
@@ -61,6 +63,8 @@ def iniciar_proximo(
     agora: AgoraDep,
     hub: HubDep,
     textos: TextosDep,
+    despachante: DespachanteDep,
+    tarefas: BackgroundTasks,
     dados: InicioDoProximo | None = None,
 ) -> Any:
     """`aguardando → em_lavagem` do primeiro da ordem calculada, com `iniciado_em = agora`.
@@ -73,8 +77,9 @@ def iniciar_proximo(
     transação, o primeiro da ordem for outro (a fila mudou no instante do toque), 409
     `status_mudou` e nada é iniciado: o operador confere o novo próximo antes de tocar de novo.
 
-    A mensagem "iniciou" do bot (com a previsão e o PIX) é gravada na mesma transação; depois do
-    commit, o hub avisa a fila e entrega a mensagem ao dono (o balcão grava e não mostra, D10).
+    A mensagem "iniciou" do bot (com a previsão e o PIX) e o aviso `lavagem_iniciada` do WhatsApp
+    (outbox) são gravados na mesma transação; depois do commit, o hub avisa a fila, entrega a
+    mensagem ao dono (o balcão grava e não mostra, D10) e o WhatsApp sai em segundo plano.
     """
     with transacao_imediata(conexao):
         c = ler_configuracoes(conexao)
@@ -121,7 +126,10 @@ def iniciar_proximo(
             agora,
             previsto=_previsto_ao_iniciar(conexao, iniciado["id"], agora, c),
         )
+        aviso = outbox.registrar(conexao, iniciado, "iniciou", agora)
     hub.publicar_fila(agora)
+    if aviso is not None:
+        tarefas.add_task(despachante.processar, [aviso])
     hub.publicar_mensagem(mensagem.usuario_id, mensagem.dados)
     return para_dict(iniciado, usuario.papel)
 

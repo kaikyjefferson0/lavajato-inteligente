@@ -176,7 +176,8 @@ def test_configuracoes_padrao(conexao: sqlite3.Connection) -> None:
         "dias_semana": "1,2,3,4,5,6",
         "antecedencia_min": "30",
         "horizonte_dias": "30",
-        "whatsapp_avisos": "concluiu,entrega",
+        # v10: início e conclusão ligados; a entrega (agradecimento) desligada
+        "whatsapp_avisos": "iniciou,concluiu",
         # v9: o PIX começa vazio, até o admin cadastrar
         "pix_chave": "",
         "pix_tipo": "",

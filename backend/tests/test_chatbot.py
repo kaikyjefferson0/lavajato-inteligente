@@ -392,8 +392,8 @@ def test_iniciar_com_o_pix_cadastrado(cliente: TestClient, pessoas: dict[str, in
 
     [mensagem] = mensagens_da(cliente, "ana")
     assert mensagem["texto"] == (
-        f"{INICIOU}\nFaça seu PIX de R$ 30,00 para a chave (81) 98888-7777, "
-        "em nome de Lava Jato Sol."
+        f"{INICIOU}\nSe quiser adiantar o pagamento: chave PIX (81) 98888-7777, "
+        "em nome de Lava Jato Sol (R$ 30,00)."
     )
     assert mensagem["pix"] == {
         "chave": "+5581988887777",

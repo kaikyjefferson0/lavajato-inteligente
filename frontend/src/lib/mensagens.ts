@@ -7,7 +7,7 @@
  * - Uma linha que só tinha variáveis vazias some (não fica uma linha em branco).
  */
 
-export const VARIAVEIS = ['nome', 'placa', 'modelo', 'tipo_lavagem', 'valor', 'previsao', 'pix'] as const
+export const VARIAVEIS = ['nome', 'placa', 'modelo', 'tipo_lavagem', 'valor', 'previsao', 'pix', 'link', 'hora'] as const
 
 export type Variavel = (typeof VARIAVEIS)[number]
 

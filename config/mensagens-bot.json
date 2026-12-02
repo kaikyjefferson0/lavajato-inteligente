@@ -1,5 +1,5 @@
 {
-  "iniciou": "Olá, {nome}! A lavagem do seu {modelo} ({placa}) foi iniciada e está em andamento. {previsao}\n{pix}",
-  "concluiu": "Lavagem concluída! Seu {modelo} ({placa}) está pronto. Pode vir buscar o veículo.",
+  "iniciou": "Olá, {nome}! Começamos a lavagem do seu {modelo} ({placa}). Serviço: {tipo_lavagem}. {previsao}\n{pix}\nAvisaremos assim que estiver pronto!\nAcompanhe: {link}",
+  "concluiu": "Olá, {nome}! Seu {modelo} ({placa}) está pronto: {tipo_lavagem} concluída às {hora}. Pode vir buscar!\nAcompanhe: {link}",
   "entrega": "Olá, {nome}! 🚗✨\nSeu {modelo} ({placa}) está pronto e já foi entregue.\n\nLavagem realizada: {tipo_lavagem}\nChegada: {data_entrada}\nEntrega: {data_saida}\n\nObrigado pela preferência e volte sempre!"
 }

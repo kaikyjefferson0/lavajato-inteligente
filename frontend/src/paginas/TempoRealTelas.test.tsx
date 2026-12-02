@@ -283,7 +283,7 @@ describe('/admin: Configurações > Pagamento por PIX', () => {
     const previa = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent?.startsWith('Olá, Maria!') === true)
     expect(previa.textContent).toBe(
       'Olá, Maria! A lavagem do seu Gol (ABC1D23) foi iniciada e está em andamento.\n' +
-        'Faça seu PIX de R$ 30,00 para a chave (81) 98888-7777, em nome de Lava Jato do Davi.',
+        'Se quiser adiantar o pagamento: chave PIX (81) 98888-7777, em nome de Lava Jato do Davi (R$ 30,00).',
     )
     expect(previa).toHaveClass('whitespace-pre-line')
 
@@ -321,7 +321,7 @@ describe('/admin: Configurações > Pagamento por PIX', () => {
     // Corrige o último dígito: o erro some enquanto digita, e a prévia mostra o CPF pontuado.
     await usuario.type(chave, '{Backspace}5')
     expect(chave).not.toHaveAttribute('aria-invalid')
-    expect(screen.getByText(/para a chave 529\.982\.247-25, em nome de Davi\./)).toBeInTheDocument()
+    expect(screen.getByText(/chave PIX 529\.982\.247-25, em nome de Davi \(/)).toBeInTheDocument()
   })
 
   it('o nome curto demais dá erro no campo do nome', async () => {

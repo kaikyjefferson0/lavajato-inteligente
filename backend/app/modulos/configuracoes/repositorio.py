@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, time
 
 from app.core.banco import Conexao
-from app.core.esquema import CONFIGURACOES_PADRAO, CONFIGURACOES_PIX
+from app.core.esquema import CONFIGURACOES_PADRAO, CONFIGURACOES_PIX, WHATSAPP_AVISOS_PADRAO
 from app.modulos.autenticacao.repositorio import iso
 from app.modulos.configuracoes.pix import Pix, normalizar_chave
 
@@ -44,6 +44,9 @@ _FAIXAS: dict[str, tuple[int, int]] = {
 }
 
 _TIPOS_DE_AVISO = frozenset({"agendado", "check_in", "iniciou", "concluiu", "entrega"})
+
+# Os padrões da leitura: os da v4, com os avisos por WhatsApp da v10.
+_PADROES: dict[str, str] = {**CONFIGURACOES_PADRAO, "whatsapp_avisos": WHATSAPP_AVISOS_PADRAO}
 
 
 def _inteiro(chave: str, texto: str) -> int:
@@ -92,7 +95,7 @@ def ler_configuracoes(conexao: Conexao) -> Configuracoes:
     linhas = conexao.execute("SELECT chave, valor FROM configuracoes").fetchall()
     guardados = {linha["chave"]: linha["valor"] for linha in linhas}
     valores: dict[str, object] = {}
-    for chave, padrao in CONFIGURACOES_PADRAO.items():
+    for chave, padrao in _PADROES.items():
         texto = guardados.get(chave, padrao)
         try:
             valores[chave] = _converter(chave, texto)

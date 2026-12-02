@@ -313,6 +313,10 @@ V8_HISTORICO_DOS_SERVICOS = Migracao(
     ),
 )
 
+# Padrão dos avisos por WhatsApp a partir da v10 (a v4 gravou "concluiu,entrega" e não muda):
+# início e conclusão ligados; a entrega (agradecimento) fica desligada até o admin ligar.
+WHATSAPP_AVISOS_PADRAO = "iniciou,concluiu"
+
 # Chaves do PIX (PR "tempo real e chatbot"), vazias até o admin cadastrar. Ficam fora de
 # CONFIGURACOES_PADRAO: aquele dicionário monta a v4, que já foi aplicada e não muda.
 CONFIGURACOES_PIX: tuple[str, ...] = ("pix_chave", "pix_tipo", "pix_nome")
@@ -336,6 +340,62 @@ V9_CHATBOT_E_PIX = Migracao(
     ),
 )
 
+V10_WHATSAPP_E_ACOMPANHAMENTO = Migracao(
+    10,
+    "WhatsApp: outbox de notificações, contatos e token de acompanhamento",
+    (
+        # A `notificacoes` da v5 nunca recebeu linha e o CHECK do status não muda no SQLite:
+        # a tabela é recriada no formato da outbox (seção 12).
+        "DROP INDEX IF EXISTS idx_notif_status",
+        "DROP INDEX IF EXISTS idx_notif_atend",
+        "DROP TABLE notificacoes",
+        """
+        CREATE TABLE notificacoes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          atendimento_id INTEGER NOT NULL REFERENCES atendimentos(id),
+          tipo TEXT NOT NULL CHECK (tipo IN ('iniciou','concluiu','entrega')),
+          telefone TEXT,
+          template TEXT NOT NULL,
+          parametros TEXT NOT NULL DEFAULT '{}',
+          status TEXT NOT NULL CHECK (status IN ('pendente','registrada','enviada','entregue',
+            'lida','falhou','ignorada')),
+          wamid TEXT,
+          tentativas INTEGER NOT NULL DEFAULT 0 CHECK (tentativas >= 0),
+          erro_codigo TEXT,
+          erro TEXT,
+          criado_em TEXT NOT NULL,
+          atualizado_em TEXT NOT NULL,
+          CHECK (telefone IS NULL OR telefone GLOB '[1-9]*')
+        )
+        """,
+        "CREATE INDEX idx_notif_status ON notificacoes(status, criado_em)",
+        "CREATE INDEX idx_notif_atend ON notificacoes(atendimento_id, id)",
+        "CREATE UNIQUE INDEX idx_notif_wamid ON notificacoes(wamid) WHERE wamid IS NOT NULL",
+        # Celulares brasileiros: a Meta pode identificar o número sem o 9 depois do DDD.
+        # O wa_id devolvido no envio (ou no webhook) é o destino dos envios seguintes.
+        """
+        CREATE TABLE whatsapp_contatos (
+          telefone TEXT PRIMARY KEY,
+          wa_id TEXT NOT NULL,
+          atualizado_em TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX idx_contatos_wa_id ON whatsapp_contatos(wa_id)",
+        # Link público de acompanhamento (secrets.token_urlsafe), gerado no check-in.
+        "ALTER TABLE atendimentos ADD COLUMN token_acompanhamento TEXT",
+        """
+        CREATE UNIQUE INDEX idx_atend_token ON atendimentos(token_acompanhamento)
+          WHERE token_acompanhamento IS NOT NULL
+        """,
+        # Avisos por WhatsApp: início e conclusão ligados, entrega desligada. Só troca o valor
+        # que ainda é o padrão da v4 (ninguém conseguia mudar essa chave antes desta versão).
+        """
+        UPDATE configuracoes SET valor = 'iniciou,concluiu'
+          WHERE chave = 'whatsapp_avisos' AND valor = 'concluiu,entrega'
+        """,
+    ),
+)
+
 # Lista oficial, em ordem. Só acrescente no final.
 MIGRACOES: tuple[Migracao, ...] = (
     V1_USUARIOS_E_SESSOES,
@@ -347,6 +407,7 @@ MIGRACOES: tuple[Migracao, ...] = (
     V7_MOTIVO_NO_HISTORICO,
     V8_HISTORICO_DOS_SERVICOS,
     V9_CHATBOT_E_PIX,
+    V10_WHATSAPP_E_ACOMPANHAMENTO,
 )
 
 # Tabelas que o /health/db exige depois das migrações.
@@ -362,5 +423,6 @@ TABELAS_DE_NEGOCIO: frozenset[str] = frozenset(
         "servicos_historico",
         "mensagens_bot",
         "notificacoes",
+        "whatsapp_contatos",
     }
 )

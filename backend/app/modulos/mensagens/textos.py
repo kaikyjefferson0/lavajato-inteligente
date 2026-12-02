@@ -21,8 +21,9 @@ from typing import Literal
 type TipoDoBot = Literal["iniciou", "concluiu", "entrega"]
 TIPOS_DO_BOT: tuple[TipoDoBot, ...] = ("iniciou", "concluiu", "entrega")
 
+# {link}: a página pública de acompanhamento; {hora}: a hora da conclusão (HH:MM, Recife).
 VARIAVEIS_DO_ANDAMENTO: frozenset[str] = frozenset(
-    {"nome", "placa", "modelo", "tipo_lavagem", "valor", "previsao", "pix"}
+    {"nome", "placa", "modelo", "tipo_lavagem", "valor", "previsao", "pix", "link", "hora"}
 )
 VARIAVEIS_DA_ENTREGA: frozenset[str] = frozenset(
     {"nome", "modelo", "placa", "tipo_lavagem", "data_entrada", "data_saida"}

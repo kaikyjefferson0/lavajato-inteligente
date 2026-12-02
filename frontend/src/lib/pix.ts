@@ -139,5 +139,5 @@ export function formatarChave(tipo: TipoPix | '', chave: string): string {
 
 /** A frase que o bot põe no lugar de {pix} (a mesma `texto_do_pix` do backend). */
 export function fraseDoPix(valor: string, tipo: TipoPix, chave: string, nome: string): string {
-  return `Faça seu PIX de ${valor} para a chave ${formatarChave(tipo, chave)}, em nome de ${nome.trim().replace(/\s+/g, ' ')}.`
+  return `Se quiser adiantar o pagamento: chave PIX ${formatarChave(tipo, chave)}, em nome de ${nome.trim().replace(/\s+/g, ' ')} (${valor}).`
 }
