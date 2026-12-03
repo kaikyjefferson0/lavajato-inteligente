@@ -11,7 +11,7 @@ function aviso(status: StatusDoAviso | null, extra: Partial<AvisoWhatsApp> = {})
   return { tipo: 'iniciou', status, erro: null, motivo: null, texto: TEXTO, ...extra }
 }
 
-const COM_CONSENTIMENTO = { celular: '+5581997934388', whatsapp_consentimento: true }
+const COM_CONSENTIMENTO = { celular: '+5581900000042', whatsapp_consentimento: true }
 
 function desenhar(
   a: AvisoWhatsApp | null,
@@ -54,7 +54,7 @@ describe('status do aviso por WhatsApp no card do operador', () => {
     const link = botao()
     expect(link).toHaveAttribute(
       'href',
-      `https://wa.me/5581997934388?text=${encodeURIComponent(TEXTO)}`,
+      `https://wa.me/5581900000042?text=${encodeURIComponent(TEXTO)}`,
     )
     expect(decodeURIComponent(link!.getAttribute('href')!)).toContain('/acompanhar/abc')
     expect(link).toHaveAttribute('target', '_blank')
@@ -93,7 +93,7 @@ describe('status do aviso por WhatsApp no card do operador', () => {
 })
 
 describe('consentimento: o wa.me nunca aparece sem autorização do cliente', () => {
-  const SEM_CONSENTIMENTO = { celular: '+5581997934388', whatsapp_consentimento: false }
+  const SEM_CONSENTIMENTO = { celular: '+5581900000042', whatsapp_consentimento: false }
   const IGNORADA = aviso('ignorada', {
     erro: 'O cliente não autorizou avisos pelo WhatsApp',
     motivo: 'sem_consentimento',

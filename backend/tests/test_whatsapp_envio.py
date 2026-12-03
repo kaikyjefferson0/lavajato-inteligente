@@ -149,8 +149,8 @@ def test_payload_do_veiculo_entregue_nao_tem_botao() -> None:
 @pytest.mark.parametrize(
     ("celular", "esperado"),
     [
-        ("+5581997934388", "5581997934388"),
-        ("+55 (81) 99793-4388", "5581997934388"),
+        ("+5581900000042", "5581900000042"),
+        ("+55 (81) 90000-0042", "5581900000042"),
         ("5511987654321", "5511987654321"),
         ("+558133334444", None),  # fixo: sem o 9
         ("+15551234567", None),  # outro país
@@ -404,7 +404,7 @@ def test_numero_sem_o_9_da_meta_vira_o_destino_dos_proximos_envios(
     ana: TestClient, consultar: Consultar
 ) -> None:
     meta = ligar_cloud_api(ana)
-    # A Meta identifica 5581997934388 como 558197934388 (sem o 9 depois do DDD).
+    # A Meta identifica 5581900000042 como 558100000042 (sem o 9 depois do DDD).
     meta.respostas = [resposta_ok("wamid.1", WA_ID_SEM_O_9), resposta_ok("wamid.2", WA_ID_SEM_O_9)]
     atendimento_id = ana_na_fila(ana)
 

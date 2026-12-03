@@ -1210,7 +1210,7 @@ payload), `provedores.py` (interface `ProvedorWhatsApp` e os dois provedores), `
 - **131031** (conta bloqueada, comum sem a verificação da empresa): falha definitiva com "Conta do WhatsApp Business
   bloqueada: verifique a empresa na Meta" e um aviso no log uma vez por processo.
 - Destino: o `wa_id` de `whatsapp_contatos`, senão o telefone. A Meta pode identificar o celular **sem o 9**
-  depois do DDD (`5581997934388` → `558197934388`): o `wa_id` da resposta (`contacts`) ou do webhook
+  depois do DDD (`5581900000042` → `558100000042`): o `wa_id` da resposta (`contacts`) ou do webhook
   (`recipient_id`) é guardado e usado nos envios seguintes.
 - Na subida, as `pendente` criadas há menos de 1 h voltam para o envio.
 - O token de acesso nunca vai para o log; o console mostra só os 4 últimos dígitos do número.
