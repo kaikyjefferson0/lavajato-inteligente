@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     URL_SITE: str = ""
     RENDER_EXTERNAL_URL: str = ""
 
+    # --- Demonstração (app/modulos/demo) ------------------------------------------------
+    # true = a instância publicada é a demonstração: o login mostra as contas públicas e a
+    # senha, e ficam bloqueadas as ações que travariam a demo até o reinício diário.
+    DEMO: bool = False
+    # Senha das três contas públicas (admin, operador e cliente @demo.invalid). Obrigatória com
+    # DEMO=true; é mostrada na tela de login. Gerada pelo dono, nunca escrita no código.
+    SENHA_DEMO_PUBLICA: SecretStr | None = None
+
     # --- Mensagens do bot (seção 13) ---------------------------------------------------
     # Vazio = ../config/mensagens-bot.json (no Docker: /app/config/mensagens-bot.json).
     MENSAGENS_BOT: Path | None = None
@@ -93,6 +101,7 @@ class Settings(BaseSettings):
         "WHATSAPP_PHONE_NUMBER_ID",
         "WHATSAPP_SEGREDO_APP",
         "WHATSAPP_TOKEN_VERIFICACAO",
+        "SENHA_DEMO_PUBLICA",
         mode="before",
     )
     @classmethod
@@ -147,6 +156,22 @@ class Settings(BaseSettings):
                 + ", ".join(faltando)
                 + " (veja docs/WHATSAPP.md ou deixe WHATSAPP_ATIVO=false para o modo console)"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _demo_com_senha(self) -> Settings:
+        """DEMO=true sem senha (ou com senha fraca) derruba a subida: o login mostraria contas
+        que ninguém consegue usar."""
+        if not self.DEMO:
+            return self
+        if self.SENHA_DEMO_PUBLICA is None:
+            raise ValueError("DEMO=true exige SENHA_DEMO_PUBLICA")
+        from app.modulos.usuarios.regras import validar_senha  # regras puras, sem o app
+
+        try:
+            validar_senha(self.SENHA_DEMO_PUBLICA.get_secret_value())
+        except ValueError as erro:
+            raise ValueError(f"SENHA_DEMO_PUBLICA inválida: {erro}") from None
         return self
 
     @model_validator(mode="after")
