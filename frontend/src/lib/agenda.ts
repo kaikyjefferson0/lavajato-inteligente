@@ -7,6 +7,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
 import { usePlanoB } from './tempo-real'
 import { api, ErroApi } from './api'
 
@@ -590,4 +591,14 @@ export function cercaDe(total: number): string {
   const horas = Math.floor(minutos / 60)
   const resto = minutos % 60
   return `cerca de ${horas} h${resto ? ` ${resto} min` : ''}`
+}
+
+/** O "agora" que muda a cada minuto (para "lavando há 12 min"). */
+export function useAgoraPorMinuto() {
+  const [agora, setAgora] = useState(() => new Date())
+  useEffect(() => {
+    const relogio = setInterval(() => setAgora(new Date()), 60_000)
+    return () => clearInterval(relogio)
+  }, [])
+  return agora
 }

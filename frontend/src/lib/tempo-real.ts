@@ -113,8 +113,10 @@ function aplicarFila(queryClient: QueryClient, nova: FilaDaEquipe | FilaDoClient
       antes?.status !== nova.meu?.status
     if (mudou) void queryClient.invalidateQueries({ queryKey: CHAVES.meus })
   } else {
-    // A agenda do dia muda com agendamentos, check-ins e faltas, que a fila não mostra.
+    // A agenda do dia muda com agendamentos, check-ins e faltas, que a fila não mostra. Os números
+    // de hoje (aba Ao vivo do admin) mudam com as entregas. Só as consultas na tela buscam de novo.
     void queryClient.invalidateQueries({ queryKey: ['atendimentos', 'dia'] })
+    void queryClient.invalidateQueries({ queryKey: ['relatorios'] })
   }
 }
 
