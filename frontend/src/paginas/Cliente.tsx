@@ -21,6 +21,7 @@ import { Carregando, ErroAoCarregar, Esqueleto } from '@/components/estado/Estad
 import { CaixaDeMarcar } from '@/components/formulario/CaixaDeMarcar'
 import { Campo } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
+import { ItensComPonto } from '@/components/texto/ItensComPonto'
 import { Button } from '@/components/ui/button'
 import {
   AlertDialog,
@@ -325,14 +326,20 @@ function Agendar({ ultimo }: { ultimo: Atendimento | undefined }) {
         {/* Resumo logo acima do botão: o tipo escolhido lá em cima não precisa ser lembrado. */}
         <p aria-live="polite" className="rounded-lg bg-muted px-3 py-2.5 empty:hidden">
           {escolhido && data && horario && (
-            <>
-              {/* Cada parte inteira numa linha: o "·" nunca sobra no fim quando quebra. */}
-              <span className="font-semibold">{escolhido.nome}</span>{' '}
-              <span className="whitespace-nowrap">
-                · {maiuscula(diaPorExtenso(data, hoje))} às <span className="numeros">{horario}</span>
-              </span>{' '}
-              <span className="numeros whitespace-nowrap">· {formatarPreco(escolhido.preco_centavos)}</span>
-            </>
+            // Cada parte inteira; quando a linha quebra no celular, o "·" não abre a linha nova.
+            <ItensComPonto
+              itens={[
+                <span key="servico" className="font-semibold">
+                  {escolhido.nome}
+                </span>,
+                <span key="quando" className="whitespace-nowrap">
+                  {maiuscula(diaPorExtenso(data, hoje))} às <span className="numeros">{horario}</span>
+                </span>,
+                <span key="preco" className="numeros whitespace-nowrap">
+                  {formatarPreco(escolhido.preco_centavos)}
+                </span>,
+              ]}
+            />
           )}
         </p>
         <ErroDoEnvio mensagem={erroGeral} />

@@ -86,8 +86,8 @@ describe('Agendar lavagem', () => {
     await usuario.click(radio('Amanhã'))
     await usuario.click(await screen.findByRole('radio', { name: /^11:00/ }))
     // O resumo junta as escolhas logo acima do botão.
-    expect(screen.getByText('Lavagem simples', { selector: 'p > span' }).parentElement).toHaveTextContent(
-      'Lavagem simples · Amanhã, 11/03 às 11:00 · R$ 30,00',
+    expect(screen.getByText('Lavagem simples', { selector: 'p[aria-live] .font-semibold' }).closest('p')).toHaveTextContent(
+      /^Lavagem simples · Amanhã, 11\/03 às 11:00 · R\$ 30,00$/,
     )
     await usuario.type(screen.getByLabelText('Placa'), 'abc-1d23')
     await usuario.type(screen.getByLabelText('Modelo'), 'Onix prata')
