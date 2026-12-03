@@ -11,6 +11,8 @@ from app.core.config import settings
 from app.core.migracoes import MIGRACOES, executar_migracoes
 from tests.conftest import conectar_banco
 
+SITE = "https://lavajato.onrender.com"
+
 
 def _usar_banco(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     """O /health/db passa a abrir conexões avulsas nesta URL (sem o pool do app)."""
@@ -140,7 +142,7 @@ def test_producao_sem_ssl_obrigatorio_nao_sobe(url: str) -> None:
     from app.core.config import Settings
 
     with pytest.raises(ValidationError, match="sslmode=require"):
-        Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url)  # type: ignore[call-arg]
+        Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url, URL_SITE=SITE)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("modo", ["require", "verify-full"])
@@ -148,7 +150,7 @@ def test_producao_com_ssl_obrigatorio_sobe(modo: str) -> None:
     from app.core.config import Settings
 
     url = f"postgresql://u:s@ep-exemplo.us-east-1.aws.neon.tech/neondb?sslmode={modo}"
-    config = Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url)  # type: ignore[call-arg]
+    config = Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url, URL_SITE=SITE)  # type: ignore[call-arg]
 
     assert config.url_banco == url
     assert "s@ep" not in repr(config)  # a senha da URL não vai para o log

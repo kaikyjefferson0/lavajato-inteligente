@@ -17,6 +17,10 @@ PASTA_BACKEND = Path(__file__).resolve().parents[2]
 RAIZ_REPOSITORIO = PASTA_BACKEND.parent
 
 
+URL_SITE_LOCAL = "http://localhost:5173"
+HOSTS_LOCAIS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(RAIZ_REPOSITORIO / ".env", PASTA_BACKEND / ".env"),
@@ -63,7 +67,10 @@ class Settings(BaseSettings):
     WHATSAPP_IDIOMA: str = "pt_BR"
 
     # Endereço público do site: a página de acompanhamento é {URL_SITE}/acompanhar/{token}.
-    URL_SITE: str = "http://localhost:5173"
+    # Vazio = RENDER_EXTERNAL_URL (o Render define sozinho) ou, fora de produção, o Vite local.
+    # Em produção precisa ser https e não pode ser localhost (a API não sobe).
+    URL_SITE: str = ""
+    RENDER_EXTERNAL_URL: str = ""
 
     # --- Mensagens do bot (seção 13) ---------------------------------------------------
     # Vazio = ../config/mensagens-bot.json (no Docker: /app/config/mensagens-bot.json).
@@ -94,10 +101,29 @@ class Settings(BaseSettings):
             return None
         return valor
 
-    @field_validator("URL_SITE", mode="after")
+    @field_validator("URL_SITE", "RENDER_EXTERNAL_URL", mode="after")
     @classmethod
     def _sem_barra_no_fim(cls, valor: str) -> str:
         return valor.strip().rstrip("/")
+
+    @model_validator(mode="after")
+    def _url_do_site(self) -> Settings:
+        """Preenche a URL_SITE vazia e, em produção, recusa http e endereço local: os links de
+        acompanhamento iriam para o celular do cliente apontando para lugar nenhum."""
+        if not self.URL_SITE:
+            self.URL_SITE = self.RENDER_EXTERNAL_URL or (
+                "" if self.AMBIENTE == "producao" else URL_SITE_LOCAL
+            )
+        if self.AMBIENTE != "producao":
+            return self
+        partes = urlsplit(self.URL_SITE)
+        if partes.scheme != "https" or not partes.hostname:
+            raise ValueError(
+                "AMBIENTE=producao exige URL_SITE com https:// (ex.: https://<servico>.onrender.com)"
+            )
+        if partes.hostname in HOSTS_LOCAIS or partes.hostname.endswith(".localhost"):
+            raise ValueError("AMBIENTE=producao não aceita URL_SITE local: " + partes.hostname)
+        return self
 
     @model_validator(mode="after")
     def _whatsapp_completo(self) -> Settings:
