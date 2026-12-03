@@ -1,0 +1,47 @@
+name: Reiniciar demonstração
+
+# Todo dia às 03:00 de Recife (06:00 UTC) e sob demanda (Actions > Reiniciar demonstração >
+# Run workflow): apaga os dados do banco da demonstração (Neon) e semeia de novo, com o código
+# da main (backend/scripts/reiniciar_demo.py).
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: reiniciar-demo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  reiniciar:
+    name: Recriar os dados de demonstração
+    # Forks não têm os secrets nem o banco: o agendamento só roda no repositório original.
+    if: github.repository == 'kaikyjefferson0/lavajato-inteligente'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # O agendamento roda na branch padrão (develop); o código e as migrações vêm da main,
+      # a mesma versão que está publicada no Render.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.7"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Instalar Python e dependências
+        run: uv sync --locked --no-dev
+      - name: Reiniciar a demonstração
+        env:
+          DEMO: "true"
+          WHATSAPP_ATIVO: "false"
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SENHA_DEMO_PUBLICA: ${{ secrets.SENHA_DEMO_PUBLICA }}
+        run: uv run --no-dev python scripts/reiniciar_demo.py --permitir-remoto
