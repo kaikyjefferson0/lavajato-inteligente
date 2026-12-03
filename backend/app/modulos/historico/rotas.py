@@ -18,9 +18,20 @@ from app.modulos.atendimentos import repositorio
 from app.modulos.atendimentos.rotas import para_dict
 from app.modulos.atendimentos.transicoes import Status
 from app.modulos.autenticacao.dependencias import AdminDep, ConexaoDep
+from app.modulos.fila.esquemas import StatusDoAviso
 from app.modulos.historico import servico
-from app.modulos.historico.esquemas import AtendimentoComHistorico, PaginaDeAtendimentos
-from app.modulos.relatorios.periodo import completar_periodo, problema_do_periodo
+from app.modulos.historico.esquemas import (
+    AtendimentoComHistorico,
+    PaginaDeAtendimentos,
+    PaginaDeAvisos,
+    PaginaDeMudancas,
+)
+from app.modulos.notificacoes.templates import TipoDeAviso
+from app.modulos.relatorios.periodo import (
+    completar_periodo,
+    intervalo_em_utc,
+    problema_do_periodo,
+)
 
 router = APIRouter(prefix="/historico", tags=["histórico"])
 
@@ -95,3 +106,51 @@ def detalhar_atendimento(_admin: AdminDep, conexao: ConexaoDep, atendimento_id: 
         "eventos": servico.eventos_do_atendimento(conexao, atendimento_id),
         "avisos": servico.avisos_do_atendimento(conexao, atendimento_id),
     }
+
+
+@router.get(
+    "/configuracoes",
+    response_model=PaginaDeMudancas,
+    summary="Mudanças de configuração e dos tempos dos tipos de lavagem (admin)",
+    responses={422: {"description": "dados_invalidos: período ou parâmetro fora da faixa"}},
+)
+def listar_mudancas(
+    _admin: AdminDep,
+    conexao: ConexaoDep,
+    agora: AgoraDep,
+    de: date | None = None,
+    ate: date | None = None,
+    pagina: PaginaQuery = 1,
+    por_pagina: PorPaginaQuery = 20,
+) -> Any:
+    """Quem mudou o quê e quando, a mais recente primeiro. `usuario: null` é o sistema (com o
+    `motivo`, como a previsão desligada automaticamente)."""
+    inicio, fim = intervalo_em_utc(*periodo_pedido(de, ate, agora), settings.fuso)
+    total, itens = servico.listar_mudancas(conexao, inicio, fim, pagina, por_pagina)
+    return {"itens": itens, "total": total, "pagina": pagina, "por_pagina": por_pagina}
+
+
+@router.get(
+    "/notificacoes",
+    response_model=PaginaDeAvisos,
+    summary="Avisos do WhatsApp com o status de cada um (admin)",
+    responses={422: {"description": "dados_invalidos: período ou parâmetro fora da faixa"}},
+)
+def listar_avisos(
+    _admin: AdminDep,
+    conexao: ConexaoDep,
+    agora: AgoraDep,
+    de: date | None = None,
+    ate: date | None = None,
+    status_: Annotated[list[StatusDoAviso] | None, Query(alias="status")] = None,
+    tipo: TipoDeAviso | None = None,
+    pagina: PaginaQuery = 1,
+    por_pagina: PorPaginaQuery = 20,
+) -> Any:
+    """Pelo instante em que o aviso foi criado (a mudança de status que o gerou), o mais recente
+    primeiro. Sem o telefone: o cliente e a placa bastam para achar o atendimento."""
+    inicio, fim = intervalo_em_utc(*periodo_pedido(de, ate, agora), settings.fuso)
+    total, linhas = servico.listar_avisos(
+        conexao, inicio, fim, tuple(status_ or ()), tipo, pagina, por_pagina
+    )
+    return {"itens": linhas, "total": total, "pagina": pagina, "por_pagina": por_pagina}

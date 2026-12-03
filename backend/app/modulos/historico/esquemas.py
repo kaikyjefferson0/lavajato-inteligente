@@ -56,3 +56,27 @@ class Aviso(BaseModel):
 class AtendimentoComHistorico(Atendimento):
     eventos: list[Evento]  # na ordem em que aconteceram
     avisos: list[Aviso]  # na ordem em que foram criados
+
+
+class PaginaDeAvisos(Pagina):
+    itens: list[Aviso]  # o mais recente primeiro
+
+
+class Mudanca(BaseModel):
+    """Uma mudança de configuração (`configuracoes_historico`) ou do tempo de um tipo de lavagem
+    (`servicos_historico`). Os valores vêm como foram gravados (texto); a tela os traduz."""
+
+    id: str  # "c12" ou "s3": único entre as duas tabelas
+    origem: Literal["configuracao", "servico"]
+    chave: str  # a chave da configuração ou o campo do tipo (`duracao_min`)
+    servico_id: int | None
+    servico_nome: str | None
+    valor_anterior: str | None
+    valor_novo: str | None
+    em: str
+    usuario: Pessoa | None  # None: o sistema (ex.: previsão desligada automaticamente)
+    motivo: str | None
+
+
+class PaginaDeMudancas(Pagina):
+    itens: list[Mudanca]  # a mais recente primeiro

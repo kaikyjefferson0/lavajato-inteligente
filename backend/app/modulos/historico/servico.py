@@ -7,11 +7,13 @@ consultas ficam leves sem índice novo (ver seção 19).
   de maiúsculas e acentos. O acento sai no Python (`sem_acento`) e no SQL com `translate`, sem
   depender de extensão no banco.
 - Operador: quem iniciou, concluiu ou entregou (algum evento dele levando a um desses status).
+- Mudanças de configuração e avisos: pelo instante (`alterado_em`, `criado_em`), com o
+  período de Recife convertido para UTC (`intervalo_em_utc`).
 """
 
 import unicodedata
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from app.core.banco import Conexao
@@ -122,3 +124,80 @@ def avisos_do_atendimento(conexao: Conexao, atendimento_id: int) -> list[Any]:
     return conexao.execute(
         f"{_AVISO} WHERE n.atendimento_id = %s ORDER BY n.criado_em, n.id", (atendimento_id,)
     ).fetchall()
+
+
+def listar_avisos(
+    conexao: Conexao,
+    inicio: datetime,
+    fim: datetime,
+    status: tuple[str, ...],
+    tipo: str | None,
+    pagina: int,
+    por_pagina: int,
+) -> tuple[int, list[Any]]:
+    """Avisos criados em [inicio, fim), o mais recente primeiro."""
+    condicoes = ["n.criado_em >= %s AND n.criado_em < %s"]
+    valores: list[Any] = [inicio, fim]
+    if status:
+        condicoes.append(f"n.status IN ({', '.join(['%s'] * len(status))})")
+        valores.extend(status)
+    if tipo is not None:
+        condicoes.append("n.tipo = %s")
+        valores.append(tipo)
+    onde = " AND ".join(condicoes)
+    total = conexao.execute(
+        f"SELECT COUNT(*) AS n FROM notificacoes n WHERE {onde}", tuple(valores)
+    ).fetchone()["n"]
+    linhas = conexao.execute(
+        f"{_AVISO} WHERE {onde} ORDER BY n.criado_em DESC, n.id DESC LIMIT %s OFFSET %s",
+        (*valores, por_pagina, (pagina - 1) * por_pagina),
+    ).fetchall()
+    return int(total), linhas
+
+
+# As duas tabelas de histórico numa lista só: configurações e o tempo de cada tipo de lavagem.
+_MUDANCAS = (
+    "SELECT 'c' || h.id AS id, 'configuracao' AS origem, h.chave, NULL::bigint AS servico_id, "
+    "NULL AS servico_nome, h.valor_anterior, h.valor_novo, h.alterado_em AS em, h.usuario_id, "
+    "u.nome, h.motivo, h.id AS ordem "
+    "FROM configuracoes_historico h LEFT JOIN usuarios u ON u.id = h.usuario_id "
+    "WHERE h.alterado_em >= %s AND h.alterado_em < %s "
+    "UNION ALL "
+    "SELECT 's' || h.id, 'servico', h.campo, h.servico_id, s.nome, h.valor_anterior, "
+    "h.valor_novo, h.alterado_em, h.usuario_id, u.nome, NULL, h.id "
+    "FROM servicos_historico h JOIN servicos s ON s.id = h.servico_id "
+    "LEFT JOIN usuarios u ON u.id = h.usuario_id "
+    "WHERE h.alterado_em >= %s AND h.alterado_em < %s"
+)
+
+
+def listar_mudancas(
+    conexao: Conexao, inicio: datetime, fim: datetime, pagina: int, por_pagina: int
+) -> tuple[int, list[dict[str, Any]]]:
+    """Mudanças feitas em [inicio, fim), a mais recente primeiro."""
+    intervalo = (inicio, fim, inicio, fim)
+    total = conexao.execute(f"SELECT COUNT(*) AS n FROM ({_MUDANCAS}) m", intervalo).fetchone()["n"]
+    linhas = conexao.execute(
+        f"SELECT * FROM ({_MUDANCAS}) m ORDER BY m.em DESC, m.origem, m.ordem DESC "
+        "LIMIT %s OFFSET %s",
+        (*intervalo, por_pagina, (pagina - 1) * por_pagina),
+    ).fetchall()
+    return int(total), [
+        {
+            "id": linha["id"],
+            "origem": linha["origem"],
+            "chave": linha["chave"],
+            "servico_id": linha["servico_id"],
+            "servico_nome": linha["servico_nome"],
+            "valor_anterior": linha["valor_anterior"],
+            "valor_novo": linha["valor_novo"],
+            "em": linha["em"],
+            "usuario": (
+                {"id": linha["usuario_id"], "nome": linha["nome"]}
+                if linha["usuario_id"] is not None
+                else None
+            ),
+            "motivo": linha["motivo"],
+        }
+        for linha in linhas
+    ]
