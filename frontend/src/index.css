@@ -185,6 +185,10 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /* O título recebe foco a cada troca de tela (para o leitor de tela anunciar); não é um controle. */
+  h1[tabindex="-1"]:focus {
+    outline: none;
+  }
 
   @media (prefers-reduced-motion: reduce) {
     *,
@@ -195,5 +199,28 @@
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
     }
+  }
+}
+
+/* O "Próximo da fila" mudou por evento: um realce que some sozinho (some na hora com
+   movimento reduzido, pela regra acima; o anúncio ao leitor de tela continua). */
+@keyframes realce-que-some {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Botão de ação dos avisos (sonner), ex.: "Desfazer": o padrão do sonner tem ~24 px de altura;
+   o projeto exige toque de 44×44 em todo controle (seção 15). */
+@layer components {
+  [data-sonner-toast] [data-button] {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+    padding-inline: 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 600;
   }
 }

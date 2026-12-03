@@ -516,7 +516,7 @@ Saem: `auth.html`, `gestao.html`, `agenda.html`, `pedidos.html`, `servicos.html`
 |---|---|---|
 | `/login` | **Entrar** | Abas Entrar / Criar conta. Cadastro: nome, e-mail, celular, senha. Mostrar senha. Erro em uma linha, perto do botão |
 | `/cliente` sem atendimento | **Entrar na fila** | Tipos de lavagem em cartões grandes (nome, preço, tempo), placa e modelo preenchidos com o último usado |
-| `/cliente` com atendimento | (acompanhar) | Cartão de status com etapas (Aguardando → Em lavagem → Pronto → Entregue), "Você é o 3º da fila", "Pronto por volta de 14:35", chat do bot embaixo, "Cancelar" secundário (só aguardando, com confirmação) e indicador "ao vivo" |
+| `/cliente` com atendimento | (acompanhar) | Cartão de status com etapas (Aguardando → Em lavagem → Pronto → Entregue), "Posição na fila: 3º", "Pronto por volta de 14:35", chat do bot embaixo, "Cancelar" secundário (só aguardando, com confirmação) e indicador "ao vivo" |
 | `/operador` | **Iniciar próximo** | Abas Fila / Em lavagem / Prontos com contadores. O próximo da fila em destaque, com selo "Novo" ou "Retorno". "Concluir" em cada item em lavagem. "Entregar" abre uma folha com 4 botões grandes (PIX, Dinheiro, Débito, Crédito), mais o valor a cobrar (D16) e Confirmar. "+ Cliente no balcão" abre um diálogo curto |
 | `/admin` | depende da aba | Abas **Painel** (filtro Hoje/Ontem/Período, 3 cartões grandes, listas por tipo e por forma com barras em CSS), **Configurações** (N, vagas, tempo de cada tipo, interruptor com o motivo quando bloqueado) e **Usuários** (lista, criar e desativar). Link "Abrir operação" para `/operador` (D17) |
 

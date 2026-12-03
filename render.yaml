@@ -1,0 +1,43 @@
+# Blueprint do Render: a demonstração publicada (um serviço só, Docker, plano free).
+# Render > New > Blueprint > este repositório. Os valores com `sync: false` o Render pede na
+# criação e guarda só no painel: nenhum segredo fica neste arquivo.
+# Referência: https://render.com/docs/blueprint-spec
+
+services:
+  - type: web
+    name: lavajato-inteligente
+    runtime: docker
+    plan: free
+    # Mesma região do Neon (AWS us-east-1, N. Virginia). Não muda depois de criado.
+    region: virginia
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Não toca no banco: o Neon dormindo não derruba a instância.
+    healthCheckPath: /api/v1/health
+    # Só publica o commit da main com os checks do GitHub verdes.
+    autoDeployTrigger: checksPass
+    envVars:
+      # Já vem do Dockerfile; repetido para ficar explícito no painel.
+      - key: AMBIENTE
+        value: producao
+      - key: TIMEZONE
+        value: America/Recife
+      # Cliente → Cloudflare → proxy do Render: o IP real é a 2ª entrada do X-Forwarded-For
+      # a contar da direita (app/core/rede.py).
+      - key: PROXIES_CONFIAVEIS
+        value: "2"
+      # Os avisos vão para o log e o operador envia pelo wa.me (docs/WHATSAPP.md).
+      - key: WHATSAPP_ATIVO
+        value: "false"
+      # A instância publicada é a demonstração (app/modulos/demo).
+      - key: DEMO
+        value: "true"
+      # URL_SITE fica de fora: vazia, a API usa a RENDER_EXTERNAL_URL (https://<nome>.onrender.com).
+      # --- Segredos: o Render pede na criação -------------------------------------------
+      # Neon, endpoint DIRETO (sem -pooler), com ?sslmode=require&channel_binding=require.
+      - key: DATABASE_URL
+        sync: false
+      # Senha das contas públicas da demonstração; a mesma do secret do GitHub Actions.
+      - key: SENHA_DEMO_PUBLICA
+        sync: false

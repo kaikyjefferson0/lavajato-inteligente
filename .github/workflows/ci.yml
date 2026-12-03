@@ -19,6 +19,25 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # Mesma imagem do docker-compose.yml e a mesma versão do Neon (produção).
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: lavajato
+          POSTGRES_PASSWORD: lavajato
+          POSTGRES_DB: lavajato
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lavajato -d lavajato"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      # O conftest cria um banco por execução neste servidor e o apaga no fim.
+      DATABASE_URL_TESTE: postgresql://lavajato:lavajato@127.0.0.1:5432/lavajato
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7

@@ -54,16 +54,16 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-ins
     && rm /bin/uv
 
 COPY backend/app ./app
+# Textos do bot (seção 13), validados na subida: arquivo errado impede a API de subir.
+COPY config ./config
 COPY --from=front /front/dist ./static
 
-# Usuário sem privilégios. /app/data só serve ao SQLite local; em produção o banco é o Turso.
-RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin app \
-    && mkdir -p /app/data \
-    && chown app:app /app/data
+# Usuário sem privilégios. O banco é o PostgreSQL (Neon em produção): nada é gravado em disco.
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin app
 USER app
 
 ENV AMBIENTE=producao \
-    FRONTEND_DIST=/app/static \
+    FRONTEND_DIST=/app/static     MENSAGENS_BOT=/app/config/mensagens-bot.json \
     PORT=8000
 EXPOSE 8000
 

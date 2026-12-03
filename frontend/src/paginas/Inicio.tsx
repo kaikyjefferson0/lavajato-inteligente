@@ -1,14 +1,16 @@
 import { CircleAlert, CircleCheck, LoaderCircle } from 'lucide-react'
-import { Link } from 'react-router'
+import { Link, Navigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { mensagemDeErro } from '@/lib/api'
+import { destinoDoUsuario, useUsuarioAtual } from '@/lib/auth'
 import { useSaudeApi } from '@/lib/saude'
+import { useTituloDaPagina } from '@/lib/titulo'
 
 const TELAS = [
   { para: '/cliente', nome: 'Cliente', descricao: 'Agendar e acompanhar a lavagem' },
   { para: '/operador', nome: 'Operador', descricao: 'Agenda do dia, fila e entregas' },
-  { para: '/admin', nome: 'Admin', descricao: 'Ao vivo, histórico, finanças e equipe' },
+  { para: '/admin', nome: 'Administrador', descricao: 'Ao vivo, histórico, finanças e equipe' },
 ] as const
 
 function StatusApi() {
@@ -54,7 +56,13 @@ function StatusApi() {
   )
 }
 
+/** Página inicial pública. Quem já está logado vai direto para a sua tela. */
 export function Inicio() {
+  const usuario = useUsuarioAtual()
+  useTituloDaPagina('Início')
+
+  if (usuario.data) return <Navigate to={destinoDoUsuario(usuario.data)} replace />
+
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-conteudo space-y-6">
       <div className="space-y-2">
@@ -62,7 +70,7 @@ export function Inicio() {
           Agende a lavagem e acompanhe a fila
         </h1>
         <p className="text-muted-foreground">
-          Agendamento, check-in e fila do dia para cliente, operador e dono.
+          Agendamento, check-in e fila do dia para cliente, operador e administrador.
         </p>
       </div>
 
