@@ -3,8 +3,9 @@
  * Valores em centavos e tempos em minutos; a formatação em R$ e as datas ficam aqui.
  */
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { api } from '@/lib/api'
-import { formatarPreco, somarDias, type FormaPagamento } from '@/lib/agenda'
+import { formatarPreco, hojeEmRecife, somarDias, type FormaPagamento } from '@/lib/agenda'
 
 export type Tempo = { media: number | null; mediana: number | null }
 
@@ -94,4 +95,33 @@ export function formatarMinutos(min: number | null): string {
 /** Parte de um total em porcentagem inteira ("0%" sem total). */
 export function porcentagem(parte: number, total: number): string {
   return `${total ? Math.round((parte / total) * 100) : 0}%`
+}
+
+/** O período escolhido no seletor (Finanças e Histórico): atalho ou datas, validado como na API. */
+export type EscolhaDePeriodo = {
+  hoje: string
+  atalho: Atalho
+  personalizado: Periodo
+  aoMudarAtalho: (atalho: Atalho) => void
+  aoMudarPersonalizado: (periodo: Periodo) => void
+  erro: string | null
+  /** null enquanto o personalizado está inválido: não há o que pedir à API. */
+  periodo: Periodo | null
+}
+
+export function usePeriodo(inicial: Exclude<Atalho, 'personalizado'> = 'hoje'): EscolhaDePeriodo {
+  const hoje = hojeEmRecife()
+  const [atalho, setAtalho] = useState<Atalho>(inicial)
+  const [personalizado, setPersonalizado] = useState<Periodo>(() => periodoDoAtalho('7', hoje))
+  const erro = atalho === 'personalizado' ? validarPeriodo(personalizado) : null
+  const periodo = atalho === 'personalizado' ? (erro ? null : personalizado) : periodoDoAtalho(atalho, hoje)
+  return {
+    hoje,
+    atalho,
+    personalizado,
+    aoMudarAtalho: setAtalho,
+    aoMudarPersonalizado: setPersonalizado,
+    erro,
+    periodo,
+  }
 }

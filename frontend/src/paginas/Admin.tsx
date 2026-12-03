@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CircleAlert,
   CircleCheck,
-  Construction,
   FlaskConical,
   Info,
   MessageSquareText,
@@ -10,7 +9,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Link, useBlocker } from 'react-router'
+import { Link, useBlocker, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { Carregando, ErroAoCarregar, Esqueleto } from '@/components/estado/Estados'
 import { Campo } from '@/components/formulario/Campo'
@@ -58,6 +57,8 @@ import { registrarPerguntaDeSaida } from '@/lib/saida'
 import { useTituloDaPagina } from '@/lib/titulo'
 import { cn } from '@/lib/utils'
 import { AbaFinancas } from '@/paginas/Financas'
+import { AbaHistorico } from '@/paginas/Historico'
+import { AbaAoVivo } from '@/paginas/PainelAoVivo'
 
 const TODOS_OS_SERVICOS = ['servicos', 'todos'] as const
 
@@ -1125,21 +1126,27 @@ function AbaConfiguracoes() {
   )
 }
 
-function EmConstrucao() {
-  return (
-    <p className="flex items-center gap-2 rounded-lg border bg-card p-4 text-muted-foreground">
-      <Construction aria-hidden="true" className="size-5 shrink-0" />
-      Em construção
-    </p>
-  )
+const ABAS = ['ao-vivo', 'historico', 'financas', 'configuracoes'] as const
+type AbaDoAdmin = (typeof ABAS)[number]
+
+function ehAba(valor: string | null): valor is AbaDoAdmin {
+  return (ABAS as readonly (string | null)[]).includes(valor)
 }
 
 /**
- * /admin: painel do administrador. Finanças (relatórios) e Configurações; Ao vivo e Histórico
- * ainda estão em construção (seção 18).
+ * /admin: painel do administrador, com a aba aberta na URL (`/admin?aba=ao-vivo`): recarregar ou
+ * mandar o link abre a mesma aba. Sem `aba` (ou com uma que não existe), Configurações.
  */
 export function Admin() {
   useTituloDaPagina('Painel do administrador')
+  const [parametros, setParametros] = useSearchParams()
+  const pedida = parametros.get('aba')
+  const aba: AbaDoAdmin = ehAba(pedida) ? pedida : 'configuracoes'
+
+  function trocarAba(nova: string) {
+    if (ehAba(nova)) setParametros(nova === 'configuracoes' ? {} : { aba: nova }, { replace: true })
+  }
+
   return (
     <section aria-labelledby="titulo-pagina" className="mx-auto max-w-painel">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1153,7 +1160,7 @@ export function Admin() {
           </Link>
         </Button>
       </div>
-      <Tabs defaultValue="configuracoes" className="mt-6">
+      <Tabs value={aba} onValueChange={trocarAba} className="mt-6">
         <TabsList className="h-auto w-full flex-wrap justify-start sm:w-fit">
           <TabsTrigger value="ao-vivo">Ao vivo</TabsTrigger>
           <TabsTrigger value="historico">Histórico</TabsTrigger>
@@ -1161,10 +1168,10 @@ export function Admin() {
           <TabsTrigger value="configuracoes">Configurações</TabsTrigger>
         </TabsList>
         <TabsContent value="ao-vivo" className="mt-4">
-          <EmConstrucao />
+          <AbaAoVivo />
         </TabsContent>
         <TabsContent value="historico" className="mt-4">
-          <EmConstrucao />
+          <AbaHistorico />
         </TabsContent>
         <TabsContent value="financas" className="mt-4">
           <AbaFinancas />
