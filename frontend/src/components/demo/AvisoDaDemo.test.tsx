@@ -44,6 +44,19 @@ describe('Aviso da demonstração no login', () => {
       'Entrar como Clientecliente@demo.invalid',
     ])
     expect(aviso).toHaveTextContent('Senha das três contas: Vitrine2027demo')
+    expect(aviso).toHaveTextContent('Para testar do zero, crie sua conta na aba Criar conta.')
+  })
+
+  it('o link "Criar conta" do aviso abre a aba do cadastro', async () => {
+    logadoComo(null, { 'GET /demo': () => respostaJson(200, DEMO) })
+    const usuario = userEvent.setup()
+    const { router } = renderizarEm('/login')
+
+    const titulo = await screen.findByRole('heading', { name: 'Ambiente de demonstração' })
+    await usuario.click(within(titulo.closest('section')!).getByRole('link', { name: 'Criar conta' }))
+
+    expect(router.state.location.search).toBe('?aba=criar')
+    expect(screen.getByRole('tab', { name: 'Criar conta' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('um toque entra na conta escolhida e vai para a tela do papel', async () => {

@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.core.config import Settings, settings
+from app.core.relogio import agora
 from app.main import criar_app
 from scripts.reiniciar_demo import main, motivo_para_recusar, reiniciar
 from tests.conftest import apagar_banco, conectar_banco, criar_banco
@@ -70,13 +71,14 @@ def test_recria_a_cena_do_dia_com_as_contas_publicas(banco_demo: str) -> None:
         "operador@demo.invalid": "operador",
         "cliente@demo.invalid": "cliente",
     }
-    # A cliente pública está na fila hoje.
-    [(status_cliente,)] = _linhas(
+    # A cliente pública é antiga (tem entregas) e não tem pedido em aberto: pode agendar.
+    pedidos = _linhas(
         banco_demo,
         "SELECT a.status FROM atendimentos a JOIN usuarios u ON u.id = a.usuario_id "
-        "WHERE u.email = 'cliente@demo.invalid' AND a.status <> 'entregue'",
+        "WHERE u.email = 'cliente@demo.invalid'",
     )
-    assert status_cliente == "aguardando"
+    assert pedidos
+    assert {s for (s,) in pedidos} == {"entregue"}
     # Nenhum aviso real do WhatsApp.
     avisos = {s for (s,) in _linhas(banco_demo, "SELECT DISTINCT status FROM notificacoes")}
     assert avisos <= {"registrada", "ignorada"}
@@ -94,6 +96,37 @@ def test_so_as_contas_publicas_entram_com_a_senha_da_demo(
             assert resposta.status_code == 201, email
         outra = {"email": "aline@demo.invalid", "senha": SENHA}
         assert http.post("/api/v1/sessoes", json=outra).status_code == 401
+
+
+def test_a_cliente_publica_consegue_agendar(
+    banco_demo: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reiniciar(_config(banco_demo), permitir_remoto=False, agora=AGORA)
+    monkeypatch.setattr(settings, "DATABASE_URL", SecretStr(banco_demo))
+    app = criar_app()
+    app.dependency_overrides[agora] = lambda: AGORA
+
+    with TestClient(app) as http:
+        login = {"email": "cliente@demo.invalid", "senha": SENHA}
+        assert http.post("/api/v1/sessoes", json=login).status_code == 201
+        pedidos = http.get("/api/v1/atendimentos").json()["itens"]
+        assert pedidos
+        assert {p["status"] for p in pedidos} == {"entregue"}
+        # Quinta-feira, dia útil seguinte ao reinício: a grade tem horário livre.
+        grade = http.get("/api/v1/horarios-disponiveis", params={"data": "2027-03-11"}).json()
+        assert grade["motivo"] is None
+        livres = [h for h in grade["horarios"] if h["vagas_livres"] > 0]
+        assert livres
+        servico = http.get("/api/v1/servicos").json()["itens"][0]
+        corpo = {
+            "servico_id": servico["id"],
+            "data": "2027-03-11",
+            "horario": livres[0]["horario"],
+            "placa": "PGA2F19",
+            "modelo": "Argo",
+            "avisar_whatsapp": False,
+        }
+        assert http.post("/api/v1/atendimentos", json=corpo).status_code == 201
 
 
 def test_reiniciar_de_novo_apaga_o_que_mudou(banco_demo: str) -> None:
