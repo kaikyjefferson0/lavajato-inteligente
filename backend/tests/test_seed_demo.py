@@ -61,8 +61,44 @@ def test_cria_o_dia_de_hoje_e_o_historico(novo_nome: Callable[[], str]) -> None:
     # O dia de hoje passou pelas rotas: mensagens do bot e avisos do WhatsApp só no console.
     assert _linhas(banco, "SELECT count(*) FROM mensagens_bot WHERE tipo = 'iniciou'")[0][0] >= 7
     avisos = {s for (s,) in _linhas(banco, "SELECT DISTINCT status FROM notificacoes")}
-    assert avisos <= {"registrada", "ignorada"}
+    assert avisos == {"registrada", "ignorada"}
     assert resultado["token_marina"]
+
+
+def test_historico_de_configuracoes_e_de_avisos(novo_nome: Callable[[], str]) -> None:
+    """A aba Histórico abre com conteúdo: ajustes do dono em dias diferentes e os avisos das
+    entregas passadas. No fim, a configuração é a de hoje (a cena do dia não muda)."""
+    banco = novo_nome()
+    semear(banco, agora=AGORA)
+
+    dias = _linhas(
+        banco,
+        "SELECT count(DISTINCT alterado_em::date) FROM configuracoes_historico",
+    )[0][0]
+    assert dias >= 6
+    chaves = {c for (c,) in _linhas(banco, "SELECT DISTINCT chave FROM configuracoes_historico")}
+    assert {"vagas", "prioridade_n", "whatsapp_avisos", "pix_chave"} <= chaves
+    assert _linhas(banco, "SELECT count(*) FROM servicos_historico")[0][0] == 2
+    atuais = dict(
+        _linhas(
+            banco,
+            "SELECT chave, valor FROM configuracoes "
+            "WHERE chave IN ('vagas', 'prioridade_n', 'whatsapp_avisos')",
+        )
+    )
+    assert atuais == {"vagas": "2", "prioridade_n": "2", "whatsapp_avisos": "iniciou,concluiu"}
+
+    # Cada entrega passada tem os avisos de início e de pronto, registrados ou ignorados.
+    passados = _linhas(
+        banco,
+        "SELECT n.status, n.erro_codigo, count(*) FROM notificacoes n "
+        "JOIN atendimentos a ON a.id = n.atendimento_id "
+        "WHERE a.data_agendada < (SELECT max(data_agendada) FROM atendimentos "
+        "WHERE status = 'em_lavagem') GROUP BY 1, 2",
+    )
+    por_status = {(status, motivo): n for status, motivo, n in passados}
+    assert por_status[("registrada", None)] > 50
+    assert por_status[("ignorada", "sem_consentimento")] > 10
 
 
 def test_banco_criado_com_o_locale_do_neon(novo_nome: Callable[[], str]) -> None:

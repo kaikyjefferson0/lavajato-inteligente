@@ -15,7 +15,10 @@ placas inventadas; todas as contas com a senha `demo1234`):
 
 - admin `dono@exemplo.com`, operadores `carlos@exemplo.com` e `aline@exemplo.com` e clientes;
 - cerca de 4 semanas de entregas, gravadas direto no banco (a API só aceita o "agora"), com tipos
-  de lavagem e formas de pagamento variados, para a aba Finanças;
+  de lavagem e formas de pagamento variados, para a aba Finanças, e os avisos do WhatsApp de cada
+  uma (modo console: registrados ou ignorados), para a aba Histórico;
+- ajustes do dono nas configurações ao longo dessas semanas (vagas, prioridade, tempo de um tipo e
+  avisos), pelo PATCH real, que voltam aos valores de hoje;
 - o dia de hoje pelas rotas reais da API (relógio controlado): entregas da manhã, 2 carros em
   lavagem, 1 pronto, 4 na fila (novos e antigos) e 1 agendamento mais tarde. Assim as mensagens
   do bot, os avisos do WhatsApp (modo console) e os links de acompanhamento saem como no uso real.
@@ -55,6 +58,7 @@ from app.main import criar_app
 from app.modulos.acompanhamento.servico import gerar_token
 from app.modulos.atendimentos import repositorio
 from app.modulos.configuracoes.repositorio import gravar
+from app.modulos.notificacoes import outbox
 from app.modulos.usuarios.repositorio import criar_usuario
 
 SENHA_DEMO = "demo1234"
@@ -365,6 +369,42 @@ def configurar(demo: Demo, quando: datetime) -> None:
     )
 
 
+def mudar_configuracoes_ao_longo_do_tempo(demo: Demo) -> None:
+    """Ajustes que o dono fez nas últimas semanas, para a aba Histórico > Configurações. Cada um
+    passa pelo PATCH real (com o histórico); no fim tudo volta ao valor de hoje (2 vagas, N = 2 e
+    os tempos padrão), então a cena de hoje não muda."""
+    completa = next(s for s in demo.servicos if s["nome"] == "Lavagem completa")
+
+    def mudar(dias_atras: int, hora: time, corpo: dict[str, Any]) -> None:
+        quando = no_fuso(demo.hoje - timedelta(days=dias_atras), hora)
+        demo.chamar(demo.perfil.admin, "PATCH", "/configuracoes", quando, json=corpo)
+
+    minutos = completa["duracao_min"]
+    mudar(24, time(7, 40), {"prioridade_n": 3})
+    mudar(20, time(7, 50), {"duracoes": {str(completa["id"]): minutos + 10}})
+    mudar(15, time(7, 30), {"vagas": 3})
+    mudar(14, time(18, 10), {"vagas": 2})
+    mudar(10, time(7, 45), {"prioridade_n": 2})
+    mudar(8, time(12, 20), {"whatsapp_avisos": ["iniciou", "concluiu", "entrega"]})
+    mudar(7, time(9, 5), {"whatsapp_avisos": ["iniciou", "concluiu"]})
+    mudar(5, time(7, 35), {"duracoes": {str(completa["id"]): minutos}})
+
+
+def registrar_avisos(con: Conexao, atendimento_id: int, etapas: dict[str, datetime]) -> None:
+    """Os avisos de início e de pronto da entrega passada, como o modo console teria gravado:
+    `registrada` (o operador manda pelo wa.me) ou `ignorada` com o motivo (sem consentimento ou
+    sem celular). Passa pelo outbox de verdade, com a configuração atual dos avisos."""
+    atendimento = repositorio.buscar(con, atendimento_id)
+    for tipo in ("iniciou", "concluiu"):
+        aviso = outbox.registrar(con, atendimento, tipo, etapas[tipo])
+        if aviso is not None:
+            con.execute(
+                "UPDATE notificacoes SET status = 'registrada', atualizado_em = criado_em "
+                "WHERE id = %s",
+                (aviso,),
+            )
+
+
 def gerar_historico(demo: Demo) -> None:
     """Entregas dos últimos dias (seg a sáb), direto no banco, com os eventos de cada etapa."""
     rng = demo.rng
@@ -491,6 +531,7 @@ def gerar_historico(demo: Demo) -> None:
                         status_para=para,
                         detalhe=detalhe,
                     )
+                registrar_avisos(con, atendimento_id, {"iniciou": iniciado, "concluiu": concluido})
 
 
 def _servico(demo: Demo, nome: str) -> int:
@@ -688,6 +729,7 @@ def _preencher(
                 with demo.banco() as con:
                     gravar(con, "dias_semana", "1,2,3,4,5,6,7", usuario_id=None, agora=inicio)
             configurar(demo, inicio)
+            mudar_configuracoes_ao_longo_do_tempo(demo)
             gerar_historico(demo)
             resultado = (gerar or gerar_hoje)(demo, agora)
         http.cookies.clear()
