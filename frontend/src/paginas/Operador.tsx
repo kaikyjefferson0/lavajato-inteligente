@@ -28,6 +28,7 @@ import { toast } from 'sonner'
 import { CartoesDeServico, SeloDeStatus } from '@/components/agenda/Escolhas'
 import { GrupoDeOpcoes } from '@/components/agenda/GrupoDeOpcoes'
 import { AoVivo } from '@/components/estado/AoVivo'
+import { ItensComPonto } from '@/components/texto/ItensComPonto'
 import { AvisoDoWhatsApp } from '@/components/whatsapp/AvisoDoWhatsApp'
 import { useTempoReal } from '@/lib/tempo-real'
 import { ErroApi } from '@/lib/api'
@@ -106,18 +107,19 @@ type Aba = 'agenda' | 'fila' | 'lavagem' | 'prontos'
 
 function DadosDoCarro({ atendimento }: { atendimento: Atendimento }) {
   return (
-    <p className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
-      <CarFront aria-hidden="true" className="size-4 shrink-0" />
-      <span>{atendimento.modelo}</span>
-      {/* Cada "·" fica preso ao item seguinte: quando a linha quebra, ele não sobra no fim. */}
-      <span className="whitespace-nowrap">
-        <span aria-hidden="true">· </span>
-        <span className="numeros font-semibold text-foreground">{atendimento.placa}</span>
-      </span>
-      <span className="whitespace-nowrap">
-        <span aria-hidden="true">· </span>
-        {atendimento.servico_nome}
-      </span>
+    <p className="flex items-start gap-x-2 text-muted-foreground">
+      <CarFront aria-hidden="true" className="mt-1 size-4 shrink-0" />
+      {/* Quando a linha quebra, o "·" não abre a linha nova (ItensComPonto). */}
+      <ItensComPonto
+        className="min-w-0"
+        itens={[
+          atendimento.modelo,
+          <span key="placa" className="numeros font-semibold whitespace-nowrap text-foreground">
+            {atendimento.placa}
+          </span>,
+          atendimento.servico_nome,
+        ]}
+      />
     </p>
   )
 }
@@ -573,13 +575,18 @@ function Fila({ ordem, busca }: { ordem: ItemDaOrdem[]; busca: string }) {
           </div>
           <DadosDoCarro atendimento={a} />
           <p className="text-sm text-muted-foreground">
-            <span className="font-medium text-foreground">{MOTIVO_DA_FILA[motivo]}</span>
-            {a.chegada_em && (
-              <>
-                {' '}
-                · chegou às <span className="numeros">{horaEmRecife(a.chegada_em)}</span>
-              </>
-            )}
+            <ItensComPonto
+              itens={[
+                <span key="motivo" className="font-medium text-foreground">
+                  {MOTIVO_DA_FILA[motivo]}
+                </span>,
+                a.chegada_em && (
+                  <span key="chegada" className="whitespace-nowrap">
+                    chegou às <span className="numeros">{horaEmRecife(a.chegada_em)}</span>
+                  </span>
+                ),
+              ]}
+            />
           </p>
           <Termino previsto={previsto} atrasado={false} className="text-sm" />
         </Item>
@@ -750,7 +757,15 @@ function EmLavagem({
               </div>
               <Termino previsto={a.previsto} atrasado={a.atrasado} />
               <p className="text-muted-foreground">
-                {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
+                <ItensComPonto
+                  itens={[
+                    a.modelo,
+                    a.servico_nome,
+                    <span key="cliente" className="text-foreground">
+                      {a.nome_cliente}
+                    </span>,
+                  ]}
+                />
               </p>
             </div>
             <AvisoDoWhatsApp atendimento={a} aviso={a.whatsapp} modo={modo} descritor={descritor} />
@@ -1007,7 +1022,7 @@ function DialogDeEntrega({
               <DialogDescription asChild>
                 <div className="space-y-4 text-base">
                   <p>
-                    {pronto.nome_cliente} · {pronto.modelo} · {pronto.servico_nome}
+                    <ItensComPonto itens={[pronto.nome_cliente, pronto.modelo, pronto.servico_nome]} />
                   </p>
                   <p className="rounded-xl bg-accent px-4 py-3 text-foreground">
                     <span className="block text-sm font-medium text-accent-foreground">Valor a cobrar</span>{' '}
@@ -1167,7 +1182,15 @@ function Prontos({ itens, busca, modo }: { itens: ProntoParaEntrega[]; busca: st
                   )}
                 </div>
                 <p className="text-muted-foreground">
-                  {a.modelo} · {a.servico_nome} · <span className="text-foreground">{a.nome_cliente}</span>
+                  <ItensComPonto
+                    itens={[
+                      a.modelo,
+                      a.servico_nome,
+                      <span key="cliente" className="text-foreground">
+                        {a.nome_cliente}
+                      </span>,
+                    ]}
+                  />
                 </p>
               </div>
               <AvisoDoWhatsApp atendimento={a} aviso={a.whatsapp} modo={modo} descritor={descritor} />

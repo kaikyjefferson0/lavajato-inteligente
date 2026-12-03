@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request, Response, status
 
 from app.core.banco import Conexao, transacao
 from app.core.erros import ErroApp
+from app.core.rede import ip_do_cliente
 from app.core.seguranca import HASH_FALSO, verificar_senha
 from app.modulos.autenticacao import repositorio
 from app.modulos.autenticacao.dependencias import (
@@ -51,8 +52,7 @@ def limite_login(request: Request) -> LimiteTentativas:
 
 def chave_limite(email: str, request: Request) -> str:
     """Chave do limite da P4: e-mail + IP."""
-    ip = request.client.host if request.client else "desconhecido"
-    return f"{email}|{ip}"
+    return f"{email}|{ip_do_cliente(request)}"
 
 
 def recusar_se_bloqueado(limite: LimiteTentativas, chave: str, agora: datetime) -> None:

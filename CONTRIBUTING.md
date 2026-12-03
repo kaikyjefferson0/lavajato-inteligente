@@ -18,8 +18,12 @@ Regras:
 - Os PRs são abertos e mesclados pelo dono do repositório no GitHub. Ninguém mais (nem ferramentas
   automáticas, como o Claude Code) abre PR com `gh pr create` ou faz merge: o trabalho termina no push da branch.
 - Nunca abra PR de `feature/*` para `main`.
-- A release sai de `develop` para `main`: `git checkout -b release/1.0.0 develop`, ajustes, PR para `main`,
-  tag `v1.0.0` depois do merge e merge de volta em `develop`.
+- A release sai de `develop` para `main`: `git checkout -b release/1.0.0 develop`, ajustes, versão no
+  `backend/pyproject.toml`, no `frontend/package.json` e em `VERSAO` (`backend/app/main.py`; há um teste que
+  confere as três), entrada nova no `CHANGELOG.md`, PR para `main` (merge com **"Create a merge commit"**, não
+  squash), tag `v1.0.0` depois do merge, PR `main` → `develop` para trazer o merge de volta e, por fim, a
+  Release no GitHub com o texto do `CHANGELOG.md`.
+- O merge na `main` publica no Render sozinho (`autoDeployTrigger: checksPass` no `render.yaml`).
 - A branch padrão do repositório é `develop`; releases para `main` são abertas escolhendo `main` como base.
 - O CI precisa estar verde para fazer merge. Os checks obrigatórios têm estes nomes exatos (são os nomes
   dos jobs em `.github/workflows/ci.yml`, e é assim que o GitHub os identifica):
@@ -29,12 +33,15 @@ Regras:
 - Antes de abrir um PR com mudança no frontend, rode `npm run ci:linux` para testar no mesmo Linux do
   GitHub Actions. O script (`frontend/scripts/ci-linux.mjs`) usa o Docker e lê a versão do Node do
   `ci.yml`; funciona no cmd, no PowerShell e no bash, e não mexe no `node_modules` nem no `dist` locais.
-- Só faça o merge com os 3 checks verdes, mesmo que o GitHub permita mesclar antes (o repositório privado
-  não tem proteção de branch).
+- Só faça o merge com os 3 checks verdes. O workflow **Reiniciar demonstração** não é check de PR: ele roda
+  agendado e recria os dados do site publicado.
 - Testes que simulam a API devem refletir o servidor real depois de ações que mudam o estado (ex.:
   logout), para não depender da velocidade da máquina.
-- O repositório é privado e o plano Free não permite rulesets; por isso a regra é combinada: nunca faça
-  push direto na `main`.
+- A partir da 1.0.0 o repositório é público: a `main` e a `develop` ficam protegidas por ruleset (PR obrigatório
+  e os 3 checks acima). Nunca faça push direto na `main`.
+- Repositório público: nada de dado pessoal real em teste, documentação ou print (e-mails `@exemplo.com` ou
+  `@demo.invalid`, celulares `(81) 90000-00xx`), e nenhum segredo no código (os do deploy ficam no painel do
+  Render e nos secrets do GitHub).
 - A ordem das funcionalidades está na seção 18 do `docs/ARQUITETURA.md`.
 
 ## Quando precisa de PR

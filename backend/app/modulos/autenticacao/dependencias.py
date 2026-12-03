@@ -38,6 +38,8 @@ ROTAS_PUBLICAS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/sessoes"),
         ("GET", "/api/v1/sessoes/atual"),
         ("POST", "/api/v1/usuarios"),
+        # Diz ao login se é a demonstração (e os acessos públicos dela).
+        ("GET", "/api/v1/demo"),
         # Acompanhamento do pedido: a posse do link (token de 128 bits) é a autorização.
         ("GET", "/api/v1/acompanhar/{token}"),
         ("GET", "/api/v1/acompanhar/{token}/eventos"),

@@ -23,6 +23,8 @@ from app.modulos.autenticacao.rotas import (
     limite_login,
     recusar_se_bloqueado,
 )
+from app.modulos.demo.contas import EMAILS_PUBLICOS
+from app.modulos.demo.rotas import recusar_na_demo
 from app.modulos.tempo_real.dependencias import HubDep
 from app.modulos.usuarios import repositorio
 from app.modulos.usuarios.esquemas import (
@@ -94,6 +96,9 @@ def trocar_minha_senha(
       já foi aberta com a provisória segundos antes; pedir de novo só atrapalha.
     Nos dois casos, a nova não pode ser igual à senha guardada (a atual ou a provisória).
     """
+    if usuario.email in EMAILS_PUBLICOS:
+        # As contas públicas da demonstração são de todos: a senha não muda até o reinício.
+        recusar_na_demo("Trocar a senha das contas de demonstração")
     agora = agora_utc()
     hash_atual = repositorio.senha_hash(conexao, usuario.id)
 
@@ -196,6 +201,7 @@ def redefinir_senha(
     Grava o hash, marca `deve_trocar_senha = 1` e apaga TODAS as sessões do usuário: ele cai na
     hora e, no próximo login, só usa o app depois de criar a própria senha.
     """
+    recusar_na_demo("Redefinir a senha de outra pessoa")
     if usuario_id == admin.id:
         raise ErroApp(
             422,
@@ -227,6 +233,8 @@ def ativar_ou_desativar(
     hub: HubDep,
 ) -> Any:
     """Desativar apaga na hora todas as sessões do usuário (e fecha o SSE dele)."""
+    if not dados.ativo:
+        recusar_na_demo("Desativar contas")
     alvo = repositorio.buscar_por_id(conexao, usuario_id)
     if alvo is None:
         raise _NAO_ENCONTRADO

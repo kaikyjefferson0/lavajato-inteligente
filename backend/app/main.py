@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI
 
 from app.core import saude
 from app.core.banco import abrir_conexao, abrir_pool, fechar_pool
+from app.core.cabecalhos import CabecalhosDeSeguranca
 from app.core.config import settings
 from app.core.erros import registrar_tratadores_de_erro
 from app.core.estaticos import registrar_front
@@ -22,6 +23,7 @@ from app.modulos.autenticacao import rotas as rotas_sessoes
 from app.modulos.autenticacao.dependencias import agora_utc, exigir_json
 from app.modulos.autenticacao.limite import LimiteTentativas
 from app.modulos.configuracoes import rotas as rotas_configuracoes
+from app.modulos.demo import rotas as rotas_demo
 from app.modulos.fila import rotas as rotas_fila
 from app.modulos.mensagens import rotas as rotas_mensagens
 from app.modulos.mensagens.textos import carregar_textos
@@ -39,6 +41,8 @@ from app.modulos.usuarios.admin_inicial import garantir_admin_inicial
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
 PREFIXO_API = "/api/v1"
+# A mesma do backend/pyproject.toml e do frontend/package.json (há um teste).
+VERSAO = "1.0.0"
 
 
 def preparar_banco() -> None:
@@ -96,13 +100,14 @@ def criar_api_v1() -> APIRouter:
     api.include_router(rotas_acompanhamento.router)
     api.include_router(rotas_webhook_whatsapp.router)
     api.include_router(rotas_relatorios.router)
+    api.include_router(rotas_demo.router)
     return api
 
 
 def criar_app() -> FastAPI:
     app = FastAPI(
         title="lavajato-inteligente",
-        version="0.1.0",
+        version=VERSAO,
         summary="Agendamento e fila de lava-jato",
         docs_url="/docs",
         redoc_url=None,
@@ -122,6 +127,8 @@ def criar_app() -> FastAPI:
         "Cloud API" if settings.WHATSAPP_ATIVO else "console (WHATSAPP_ATIVO=false)",
     )
     registrar_tratadores_de_erro(app)
+    # Cabeçalhos de segurança em toda resposta; HSTS só em produção (HTTPS).
+    app.add_middleware(CabecalhosDeSeguranca, hsts=settings.AMBIENTE == "producao")
     app.include_router(criar_api_v1())
     # Por último: a rota coringa do front não pode encobrir nenhuma rota da API.
     registrar_front(app, settings.pasta_frontend)

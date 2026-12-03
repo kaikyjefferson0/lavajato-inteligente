@@ -11,6 +11,8 @@ from app.core.config import settings
 from app.core.migracoes import MIGRACOES, executar_migracoes
 from tests.conftest import conectar_banco
 
+SITE = "https://lavajato.onrender.com"
+
 
 def _usar_banco(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     """O /health/db passa a abrir conexões avulsas nesta URL (sem o pool do app)."""
@@ -140,7 +142,7 @@ def test_producao_sem_ssl_obrigatorio_nao_sobe(url: str) -> None:
     from app.core.config import Settings
 
     with pytest.raises(ValidationError, match="sslmode=require"):
-        Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url)  # type: ignore[call-arg]
+        Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url, URL_SITE=SITE)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("modo", ["require", "verify-full"])
@@ -148,7 +150,21 @@ def test_producao_com_ssl_obrigatorio_sobe(modo: str) -> None:
     from app.core.config import Settings
 
     url = f"postgresql://u:s@ep-exemplo.us-east-1.aws.neon.tech/neondb?sslmode={modo}"
-    config = Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url)  # type: ignore[call-arg]
+    config = Settings(_env_file=None, AMBIENTE="producao", DATABASE_URL=url, URL_SITE=SITE)  # type: ignore[call-arg]
 
     assert config.url_banco == url
     assert "s@ep" not in repr(config)  # a senha da URL não vai para o log
+
+
+def test_versao_e_a_mesma_no_back_no_front_e_no_docs(cliente: TestClient) -> None:
+    import json
+    import tomllib
+
+    from app.core.config import RAIZ_REPOSITORIO
+    from app.main import VERSAO
+
+    pyproject = tomllib.loads((RAIZ_REPOSITORIO / "backend" / "pyproject.toml").read_text("utf-8"))
+    package = json.loads((RAIZ_REPOSITORIO / "frontend" / "package.json").read_text("utf-8"))
+
+    assert pyproject["project"]["version"] == package["version"] == VERSAO
+    assert cliente.get("/api/v1/openapi.json").json()["info"]["version"] == VERSAO

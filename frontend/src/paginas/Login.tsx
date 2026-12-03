@@ -1,6 +1,7 @@
 import { BellRing, CalendarCheck, ListOrdered, LogIn } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router'
+import { AvisoDaDemo } from '@/components/demo/AvisoDaDemo'
 import { Campo, CampoSenha } from '@/components/formulario/Campo'
 import { BotaoEnviar, ErroDoEnvio } from '@/components/formulario/Envio'
 import { RegrasDaSenha } from '@/components/formulario/RegrasDaSenha'
@@ -371,6 +372,7 @@ export function Login() {
       apoio={<p>{TEXTOS[aba].subtitulo}</p>}
       destaques={<Destaques />}
     >
+      <AvisoDaDemo />
       <Tabs value={aba} onValueChange={trocarAba}>
         <TabsList className="w-full">
           <TabsTrigger value="entrar">Entrar</TabsTrigger>

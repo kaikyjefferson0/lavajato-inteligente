@@ -213,8 +213,8 @@ Para voltar ao modo console, basta `WHATSAPP_ATIVO=false` e reiniciar.
 
 ## Números sem o 9
 
-A Meta pode identificar um celular brasileiro **sem o 9 depois do DDD** (o cadastro é `5581997934388` e o
-`wa_id` volta `558197934388`). A API guarda o `wa_id` que vem na resposta do envio (ou no webhook) na tabela
+A Meta pode identificar um celular brasileiro **sem o 9 depois do DDD** (o cadastro é `5581900000042` e o
+`wa_id` volta `558100000042`). A API guarda o `wa_id` que vem na resposta do envio (ou no webhook) na tabela
 `whatsapp_contatos` e usa esse número nos envios seguintes. Os webhooks são casados pelo `wamid` da mensagem.
 
 ## Página pública de acompanhamento

@@ -34,7 +34,7 @@ import logging
 import random
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -146,9 +146,40 @@ class Conta:
     modelo: str
     whatsapp: bool = True
 
-    @property
-    def email(self) -> str:
-        return f"{self.chave}@exemplo.com"
+
+@dataclass(frozen=True)
+class Perfil:
+    """As contas e as senhas de uma demonstração. Os dados (pessoas, carros e o histórico) são
+    os mesmos; o perfil decide os e-mails de login e a senha de cada conta.
+
+    `publicas` None = todas as contas com `senha_publica` (o banco local, para tirar prints).
+    Senão, só as de `publicas` têm a senha conhecida e as outras ficam com `senha_interna`.
+    """
+
+    admin: str
+    operadores: tuple[str, str]
+    dominio: str
+    senha_publica: str
+    senha_interna: str
+    publicas: frozenset[str] | None = None
+    trocas: tuple[tuple[str, str], ...] = ()  # (chave da Conta, e-mail) fora do padrão
+
+    def email(self, conta: Conta) -> str:
+        return dict(self.trocas).get(conta.chave, f"{conta.chave}@{self.dominio}")
+
+    def senha(self, email: str) -> str:
+        if self.publicas is None or email in self.publicas:
+            return self.senha_publica
+        return self.senha_interna
+
+
+PERFIL_LOCAL = Perfil(
+    admin="dono@exemplo.com",
+    operadores=("carlos@exemplo.com", "aline@exemplo.com"),
+    dominio="exemplo.com",
+    senha_publica=SENHA_DEMO,
+    senha_interna=SENHA_DEMO,
+)
 
 
 @dataclass(frozen=True)
@@ -258,6 +289,7 @@ class Demo:
     ids: dict[str, int] = field(default_factory=dict)
     sessoes: dict[str, dict[str, str]] = field(default_factory=dict)
     servicos: list[dict[str, Any]] = field(default_factory=list)
+    perfil: Perfil = PERFIL_LOCAL
 
     @contextmanager
     def banco(self) -> Iterator[Conexao]:
@@ -271,7 +303,8 @@ class Demo:
         if email in self.sessoes:
             self.http.cookies.update(self.sessoes[email])
         else:
-            resposta = self.http.post(f"{API}/sessoes", json={"email": email, "senha": SENHA_DEMO})
+            corpo = {"email": email, "senha": self.perfil.senha(email)}
+            resposta = self.http.post(f"{API}/sessoes", json=corpo)
             resposta.raise_for_status()
             self.sessoes[email] = dict(self.http.cookies)
         return self.http
@@ -286,24 +319,23 @@ class Demo:
 
 def criar_pessoas(demo: Demo, inicio: datetime) -> None:
     with demo.banco() as con:
+        perfil = demo.perfil
 
-        def criar(chave: str, **kw: Any) -> None:
-            demo.ids[chave] = criar_usuario(con, senha=SENHA_DEMO, agora=inicio, **kw)
+        def criar(chave: str, email: str, **kw: Any) -> None:
+            senha = perfil.senha(email)
+            demo.ids[chave] = criar_usuario(con, email=email, senha=senha, agora=inicio, **kw)
 
-        criar("dono", nome="Wellington Araújo", email="dono@exemplo.com", papel="admin")
-        for chave, nome in (("carlos", "Carlos Mendes"), ("aline", "Aline Souza")):
-            criar(
-                chave,
-                nome=nome,
-                email=f"{chave}@exemplo.com",
-                papel="operador",
-                criado_por_id=demo.ids["dono"],
-            )
+        criar("dono", perfil.admin, nome="Wellington Araújo", papel="admin")
+        for chave, nome, email in (
+            ("carlos", "Carlos Mendes", perfil.operadores[0]),
+            ("aline", "Aline Souza", perfil.operadores[1]),
+        ):
+            criar(chave, email, nome=nome, papel="operador", criado_por_id=demo.ids["dono"])
         for i, conta in enumerate(CONTAS_ANTIGAS + CONTAS_NOVAS, start=1):
             criar(
                 conta.chave,
+                perfil.email(conta),
                 nome=conta.nome,
-                email=conta.email,
                 papel="cliente",
                 celular=celular(i),
                 whatsapp_consentimento=conta.whatsapp,
@@ -319,7 +351,7 @@ def criar_pessoas(demo: Demo, inicio: datetime) -> None:
 def configurar(demo: Demo, quando: datetime) -> None:
     """O que o dono já teria configurado: PIX, previsão ligada e avisos do WhatsApp."""
     demo.chamar(
-        "dono@exemplo.com",
+        demo.perfil.admin,
         "PATCH",
         "/configuracoes",
         quando,
@@ -484,7 +516,8 @@ def _slot_de_hoje(demo: Demo, chegada: datetime, ocupados: dict[str, int]) -> st
 def gerar_hoje(demo: Demo, agora: datetime) -> dict[str, Any]:
     """O dia de hoje pelas rotas reais, em ordem de tempo. T = agora; tudo em minutos antes."""
     simples, completa, cera = "Lavagem simples", "Lavagem completa", "Lavagem completa com cera"
-    carlos, aline, dono = "carlos@exemplo.com", "aline@exemplo.com", "dono@exemplo.com"
+    carlos, aline = demo.perfil.operadores
+    dono = demo.perfil.admin
     vespera = no_fuso(demo.hoje - timedelta(days=1), time(20))
     ocupados: dict[str, int] = {}
 
@@ -500,7 +533,7 @@ def gerar_hoje(demo: Demo, agora: datetime) -> dict[str, Any]:
             "modelo": conta.modelo,
             "avisar_whatsapp": conta.whatsapp,
         }
-        feito = demo.chamar(conta.email, "POST", "/atendimentos", vespera, json=corpo)
+        feito = demo.chamar(demo.perfil.email(conta), "POST", "/atendimentos", vespera, json=corpo)
         demo.ids[f"atend:{conta.chave}"] = feito["id"]
         return int(feito["id"])
 
@@ -597,7 +630,8 @@ def gerar_hoje(demo: Demo, agora: datetime) -> dict[str, Any]:
 
 @contextmanager
 def configuracao_do_seed(url: str) -> Iterator[None]:
-    """Aponta a API para o banco novo, sem admin do .env e com cookie sem Secure (HTTP local)."""
+    """Aponta a API em processo para o banco, sem admin do .env e com cookie sem Secure (o
+    TestClient fala HTTP)."""
     trocas = {
         "DATABASE_URL": SecretStr(url),
         "ADMIN_EMAIL": None,
@@ -632,13 +666,21 @@ def semear(nome: str, agora: datetime | None = None) -> dict[str, Any]:
         raise
 
 
-def _preencher(url: str, hoje: date, agora: datetime) -> dict[str, Any]:
+def _preencher(
+    url: str,
+    hoje: date,
+    agora: datetime,
+    perfil: Perfil = PERFIL_LOCAL,
+    gerar: Callable[[Demo, datetime], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Preenche o banco já migrado (ou vazio) de `url`: pessoas, configurações, o histórico e o
+    dia de hoje (`gerar`, padrão: `gerar_hoje`, relativo ao `agora`)."""
     relogio = [agora]
     with configuracao_do_seed(url):
         app = criar_app()
         app.dependency_overrides[relogio_do_app] = lambda: relogio[0]
         with TestClient(app) as http:
-            demo = Demo(http=http, url=url, hoje=hoje, relogio=relogio)
+            demo = Demo(http=http, url=url, hoje=hoje, relogio=relogio, perfil=perfil)
             inicio = no_fuso(hoje - timedelta(days=DIAS_DE_HISTORICO + 1), time(7, 30))
             criar_pessoas(demo, inicio)
             if hoje.isoweekday() == 7:
@@ -647,7 +689,7 @@ def _preencher(url: str, hoje: date, agora: datetime) -> dict[str, Any]:
                     gravar(con, "dias_semana", "1,2,3,4,5,6,7", usuario_id=None, agora=inicio)
             configurar(demo, inicio)
             gerar_historico(demo)
-            resultado = gerar_hoje(demo, agora)
+            resultado = (gerar or gerar_hoje)(demo, agora)
         http.cookies.clear()
     return resultado
 

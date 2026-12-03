@@ -5,6 +5,18 @@ operador sabe quem é o próximo e o dono vê o faturamento, sem planilha nem ca
 
 ![Tela do operador: próximo da fila e a ordem, com clientes novos e de retorno e a previsão de término](docs/prints/operador-fila.png)
 
+## Demonstração
+
+O projeto está publicado no Render como **ambiente de demonstração**: a tela de login mostra três acessos
+(administrador, operador e cliente) com um botão para entrar em cada um. Os dados são fictícios e voltam ao
+estado inicial todo dia às 03:00 (horário de Recife): uma fila com seis carros e as duas vagas livres para testar
+o "Iniciar lavagem", e quatro semanas de histórico na aba Finanças.
+
+> O plano gratuito do Render dorme depois de 15 minutos sem acesso: o **primeiro acesso pode levar cerca de 1
+> minuto**. Depois disso, a navegação é normal.
+
+Dica: abra o operador numa janela e o cliente em outra (ou no celular) para ver a fila mudar ao vivo.
+
 ## Funcionalidades
 
 ### Cliente
@@ -161,8 +173,11 @@ mesma porta):
 
 ```bash
 docker build -t lavajato-inteligente .
-docker run --rm -p 8000:8000 -e DATABASE_URL=postgresql://... lavajato-inteligente
+docker run --rm -p 8000:8000 -e URL_SITE=https://seu-site.exemplo -e DATABASE_URL="postgresql://...?sslmode=require" lavajato-inteligente
 ```
+
+A imagem roda com `AMBIENTE=producao`: a API só sobe com `sslmode=require` na `DATABASE_URL` e uma `URL_SITE`
+`https://` que não seja `localhost` (para testar a imagem na sua máquina, passe também `-e AMBIENTE=desenvolvimento`).
 
 ### Sem Docker
 
@@ -199,7 +214,9 @@ Todas estão comentadas no [`.env.example`](.env.example). As principais:
 | `BANCO_POOL_MIN`, `BANCO_POOL_MAX` | Tamanho do pool de conexões; padrão 1 e 5 |
 | `TIMEZONE` | Fuso do "hoje" e das datas na tela; padrão `America/Recife` |
 | `WHATSAPP_ATIVO` | `false` (padrão) = modo console; `true` exige as credenciais da Meta (veja [`docs/WHATSAPP.md`](docs/WHATSAPP.md)) |
-| `URL_SITE` | Endereço usado nos links de acompanhamento |
+| `URL_SITE` | Endereço usado nos links de acompanhamento; vazio no Render, vale o endereço do serviço. Em produção, só `https://` |
+| `PROXIES_CONFIAVEIS` | Quantos proxies acrescentam ao `X-Forwarded-For` (Render: 2). Define o IP usado nos limites de login e de acompanhamento |
+| `DEMO`, `SENHA_DEMO_PUBLICA` | Modo demonstração: o login mostra as contas públicas e a senha; os dados reiniciam todo dia |
 
 ### Dados de demonstração
 
@@ -233,8 +250,8 @@ com a senha `demo1234`:
 
 | Parte | O que roda | Comando |
 |---|---|---|
-| Backend | 685 testes (pytest) contra um PostgreSQL real, lint e formatação (ruff) | `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` |
-| Frontend | 267 testes (Vitest + Testing Library), ESLint, TypeScript e build | `npm test`, `npm run lint`, `npm run typecheck`, `npm run build` |
+| Backend | 735 testes (pytest) contra um PostgreSQL real, lint e formatação (ruff) | `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .` |
+| Frontend | 275 testes (Vitest + Testing Library), ESLint, TypeScript e build | `npm test`, `npm run lint`, `npm run typecheck`, `npm run build` |
 
 Os testes do backend precisam de um PostgreSQL local (o do compose: `docker compose up -d db`). Cada execução
 cria um banco próprio (`lavajato_teste_...`), limpa as tabelas entre os testes e apaga o banco no fim; o conftest
@@ -242,7 +259,8 @@ recusa servidores que não sejam locais.
 
 O GitHub Actions roda três jobs em cada PR e em cada push para `main` e `develop`: backend (ruff + pytest com um
 PostgreSQL 18 de serviço),
-frontend (lint, typecheck, testes e build) e o build da imagem Docker. Antes de abrir um PR com mudança no front,
+frontend (lint, typecheck, testes e build) e o build da imagem Docker. Um quarto workflow, **Reiniciar
+demonstração**, recria os dados do site publicado todo dia (e sob demanda, em Actions > Run workflow). Antes de abrir um PR com mudança no front,
 `npm run ci:linux` (na pasta `frontend`) repete a verificação do front no mesmo Linux do CI, via Docker.
 
 ## Fluxo de trabalho
@@ -255,16 +273,16 @@ Detalhes em [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Próximos passos
 
-- Deploy no Render (`release/1.0.0`) com o banco no Neon, backup com `pg_dump` e o teste do fluxo completo em produção.
+- Dividir o bundle do front por rota (code splitting), na 1.1.
 - Envio real pelo WhatsApp, depois da verificação empresarial na Meta e da aprovação dos templates.
 - Abas **Ao vivo** e **Histórico** do admin e a gestão da equipe e dos tipos de lavagem pela tela.
-- Dividir o bundle do front por rota (code splitting).
 
 ## Documentação
 
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
 - [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist do PR
+- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão
 - [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
 
 ## Autor

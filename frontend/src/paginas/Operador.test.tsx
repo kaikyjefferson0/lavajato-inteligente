@@ -47,7 +47,7 @@ describe('Agenda do dia', () => {
     expect(outro).toBeUndefined()
     expect(ana).toHaveTextContent('10:00')
     expect(ana).toHaveTextContent('Ana Souza')
-    expect(ana).toHaveTextContent('Gol· ABC1D23· Lavagem simples')
+    expect(ana).toHaveTextContent('Gol · ABC1D23 · Lavagem simples')
     expect(within(ana!).getByText('Agendado')).toBeInTheDocument()
     expect(within(ana!).getByRole('button', { name: 'Chegou' })).toBeInTheDocument()
     // Cancelado vai para "Já passaram", recolhido no fim, só com o selo e sem ações.

@@ -16,9 +16,9 @@ from app.modulos.notificacoes.provedores import ProvedorCloudApi
 from tests.conftest import conectar_banco, entrar
 
 API = "/api/v1"
-CELULAR_DA_ANA = "+5581997934388"
-TELEFONE_DA_ANA = "5581997934388"
-WA_ID_SEM_O_9 = "558197934388"
+CELULAR_DA_ANA = "+5581900000042"
+TELEFONE_DA_ANA = "5581900000042"
+WA_ID_SEM_O_9 = "558100000042"
 
 
 def como(http: TestClient, quem: str) -> TestClient:
