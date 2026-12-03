@@ -154,6 +154,8 @@ lavajato-inteligente/
 │   │   │   ├── estaticos.py     React compilado com fallback para index.html (nunca em /api)
 │   │   │   ├── seguranca.py     scrypt, token de sessão e hash SHA-256
 │   │   │   ├── relogio.py       o "agora" das rotas (dependência; os testes trocam por um relógio fixo)
+│   │   │   ├── rede.py          IP do cliente atrás de proxies (PROXIES_CONFIAVEIS)
+│   │   │   ├── cabecalhos.py    cabeçalhos de segurança em toda resposta (middleware ASGI)
 │   │   │   └── saude.py         GET /health e /health/db (confere as tabelas de negócio)
 │   │   └── modulos/             um pacote por assunto; cada um ganha código no seu PR
 │   │       ├── autenticacao/    sessões, cookie, usuario_logado, exigir_papel, limite de login
@@ -167,10 +169,12 @@ lavajato-inteligente/
 │   │       ├── mensagens/       textos.py (carga validada e montagem), servico.py (gravar, retirar), GET /mensagens
 │   │       ├── notificacoes/    canais chat, WhatsApp e console
 │   │       ├── relatorios/      finanças e tempos
+│   │       ├── demo/            modo demonstração: contas públicas, GET /demo e os bloqueios (5.4)
 │   │       └── configuracoes/   leitura tipada e escrita com histórico (repositorio.py), o interruptor da
 │   │                            previsão (previsao.py: pendências e desligamento automático), a chave PIX
 │   │                            (pix.py: validação por tipo e formatação), GET e PATCH /configuracoes
 │   ├── scripts/seed_demo.py     banco de demonstração (cria um banco novo no Postgres local)
+│   ├── scripts/reiniciar_demo.py   recria a demonstração publicada no banco que já existe (5.4)
 │   └── tests/                   contra um PostgreSQL real (banco por execução, TRUNCATE entre testes)
 ├── frontend/                    Vite + React + TS
 │   ├── src/
@@ -185,6 +189,8 @@ lavajato-inteligente/
 │   │   ├── components/formulario/ Campo, CampoSenha, CaixaDeMarcar, RegrasDaSenha, ErroDoEnvio e BotaoEnviar
 │   │   ├── components/agenda/   GrupoDeOpcoes (rádios em cartões), tipo de lavagem, dia, horário e selo de status
 │   │   ├── components/estado/   Esqueleto, Carregando, ErroAoCarregar ("Tentar de novo") e Vazio
+│   │   ├── components/texto/    ItensComPonto (itens com "·" que nunca abre nem fecha a linha)
+│   │   ├── components/demo/     AvisoDaDemo (login: contas públicas da demonstração)
 │   │   ├── components/layout/   LayoutBase (menu do usuário: Meu perfil, Trocar senha e Sair),
 │   │   │                        TelaDeAcesso (login e troca de senha) e PaginaEmConstrucao
 │   │   └── paginas/
@@ -193,7 +199,9 @@ lavajato-inteligente/
 ├── docs/                        ARQUITETURA.md (este), PLANO-REFERENCIA.md
 ├── Dockerfile                   multi-stage: front → api-dev → produção
 ├── docker-compose.yml           desenvolvimento: db (PostgreSQL 18), api e web
-├── .github/                     CI e modelo de PR
+├── render.yaml                  Blueprint do Render (seção 17.5)
+├── CHANGELOG.md                 o que mudou em cada versão
+├── .github/                     CI, reinício diário da demonstração e modelo de PR
 └── .env.example
 ```
 
@@ -298,7 +306,32 @@ Código: `backend/app/core/seguranca.py` (senha e token), `backend/app/modulos/a
 - No front, `RotaProtegida` redireciona: sem sessão → `/login`; senha provisória → `/trocar-senha`; papel
   errado → a tela do próprio papel (o admin entra em `/operador`). É **só UX**: a barreira real é a API.
 
-`ROTAS_PUBLICAS`: `GET /health`, `GET /health/db`, `POST /sessoes`, `GET /sessoes/atual`, `POST /usuarios`.
+`ROTAS_PUBLICAS`: `GET /health`, `GET /health/db`, `POST /sessoes`, `GET /sessoes/atual`, `POST /usuarios`,
+`GET /demo` (além do acompanhamento público e do webhook da Meta).
+
+### 5.4 Modo demonstração (`DEMO=true`)
+
+Código: `app/modulos/demo/` e `scripts/reiniciar_demo.py`. A instância publicada no Render **é** a demonstração
+(um serviço, um banco no Neon).
+
+- Contas públicas: `admin@demo.invalid`, `operador@demo.invalid` e `cliente@demo.invalid` (o domínio `.invalid` é
+  reservado e nunca recebe e-mail), todas com `SENHA_DEMO_PUBLICA`. Com `DEMO=true`, a API não sobe sem essa
+  senha (ou com ela fraca). As outras contas fictícias (clientes e o segundo operador, também `@demo.invalid`)
+  ficam com uma senha aleatória que ninguém conhece.
+- `GET /api/v1/demo` (público): `{ativo, contas: [{papel, email}], senha}`; fora da demonstração,
+  `{ativo: false, contas: [], senha: null}`. O login mostra o aviso "Ambiente de demonstração: os dados são
+  fictícios e reiniciam todo dia", um botão "Entrar como …" para cada conta e a senha.
+- Bloqueado só o que travaria a demonstração até o próximo reinício, com **403** `bloqueado_na_demo`:
+  `PATCH /usuarios/{id}/senha` (redefinir a senha de outra pessoa), `PATCH /usuarios/{id}` com `ativo: false`
+  (ativar continua livre) e `PATCH /usuarios/eu/senha` **das três contas públicas** (quem se cadastrou na demo troca
+  a própria senha normalmente). O resto (PIX, vagas, equipe, atendimentos) fica livre.
+- Reinício diário (`.github/workflows/reiniciar-demo.yml`, 03:00 de Recife e sob demanda, com o código da `main`):
+  `reiniciar_demo.py --permitir-remoto` aplica as migrações pendentes, faz `TRUNCATE` de todas as tabelas de
+  negócio numa transação com a trava de escrita da API, recoloca os dados iniciais e semeia com o gerador do
+  `seed_demo.py` (pessoas, carros e ~4 semanas de histórico). O dia de hoje tem horário fixo (07:00 às 08:00):
+  um carro entregue, um pronto, seis na fila com as duas vagas livres e dois agendamentos à tarde. O script recusa
+  rodar sem `DEMO=true`, sem senha válida, com `WHATSAPP_ATIVO=true` ou num servidor remoto sem
+  `--permitir-remoto`; não imprime senha nem token (o log do Actions é público).
 
 ---
 
@@ -960,6 +993,7 @@ Admin ⊇ operador em todas as rotas de operação (não nas rotas só de client
 |---|---|---|---|---|---|---|
 | GET | `/health` | ✅ | ✅ | ✅ | ✅ | `{"status":"ok"}` |
 | GET | `/health/db` | ✅ | ✅ | ✅ | ✅ | 503 se o banco cair, faltar tabela (`banco_incompleto`) ou o pool esgotar; para conferir à mão (o Render usa `/health`, que não toca no banco) |
+| GET | `/demo` | ✅ | ✅ | ✅ | ✅ | `{ativo, contas, senha}`: com `DEMO=true`, as contas públicas e a senha para o login (5.4) |
 | POST | `/sessoes` | ✅ | ✅ | ✅ | ✅ | Login. 201, grava o cookie, devolve `{usuario, destino}` |
 | GET | `/sessoes/atual` | ✅ | ✅ | ✅ | ✅ | Há sessão? Sempre 200: `{autenticado, usuario}` |
 | DELETE | `/sessoes/atual` | — | ✅ | ✅ | ✅ | Logout, 204 (liberada com a troca de senha pendente) |
@@ -1428,7 +1462,18 @@ serve só de referência visual: o código pago dele não entra no projeto.
 | `api-dev` | `python:3.14-slim` + uv | Dependências de dev; usado pelo docker-compose com `--reload` |
 | `producao` (padrão) | `python:3.14-slim` + uv | `uv sync --locked --no-dev`, código da API, `dist/` em `/app/static`, usuário não-root (uid 10001) |
 
-Comando de produção: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --timeout-graceful-shutdown 5 --proxy-headers`.
+Comando de produção: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --timeout-graceful-shutdown 5 --proxy-headers --forwarded-allow-ips='*'`.
+O uvicorn, assim, troca o `request.client` pela entrada **mais à esquerda** do `X-Forwarded-For`, que o cliente
+controla; por isso os limites por IP usam `app/core/rede.py` (`ip_do_cliente`): com `PROXIES_CONFIAVEIS=N`, o IP
+é a N-ésima entrada a contar da **direita** (cada proxy só acrescenta). No Render, N = 2 (Cloudflare e o proxy do
+Render); 0 (padrão) usa o IP da conexão.
+
+Toda resposta leva os cabeçalhos de segurança (`app/core/cabecalhos.py`, middleware ASGI puro, que não segura o
+SSE): `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: frame-ancestors
+'none'; base-uri 'self'; object-src 'none'` (sem CSP completa por causa do Swagger em `/docs`),
+`Referrer-Policy: strict-origin-when-cross-origin` (a rota que define a sua, como o acompanhamento com
+`no-referrer`, vence) e `Permissions-Policy` sem câmera, microfone e localização; `Strict-Transport-Security`
+só com `AMBIENTE=producao`. Sem CORS: o front e a API estão na mesma origem.
 O FastAPI entrega os arquivos do React; qualquer rota que não seja arquivo cai no `index.html`,
 **exceto** `/api` e `/api/*`, que respondem 404 no erro padrão.
 
@@ -1447,8 +1492,11 @@ Lista completa e comentada em `.env.example`: `AMBIENTE`, `TIMEZONE`, `PORT`, `D
 `DATABASE_URL_TESTE`, `POSTGRES_PORTA_LOCAL`, `ADMIN_EMAIL`, `ADMIN_SENHA`, `SESSAO_HORAS`,
 `COOKIE_SEGURO`, `WHATSAPP_ATIVO`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_SEGREDO_APP`,
 `WHATSAPP_TOKEN_VERIFICACAO`, `WHATSAPP_VERSAO_API`, `WHATSAPP_IDIOMA`, `URL_SITE`, `MENSAGENS_BOT`,
-`FRONTEND_DIST`, `VITE_API_PROXY`. Com `WHATSAPP_ATIVO=true`, faltar credencial ou `URL_SITE` impede a subida. Com `AMBIENTE=producao`, uma
-`DATABASE_URL` sem `sslmode=require` (ou `verify-full`) também impede.
+`FRONTEND_DIST`, `VITE_API_PROXY`, `PROXIES_CONFIAVEIS`, `DEMO` e `SENHA_DEMO_PUBLICA` (mais a
+`RENDER_EXTERNAL_URL`, que o Render define sozinho). Impedem a subida: `WHATSAPP_ATIVO=true` sem alguma credencial
+ou sem `URL_SITE`; `DEMO=true` sem `SENHA_DEMO_PUBLICA` válida; e, com `AMBIENTE=producao`, uma `DATABASE_URL`
+sem `sslmode=require` (ou `verify-full`) ou uma `URL_SITE` que não seja `https://` ou aponte para `localhost`.
+`URL_SITE` vazia usa a `RENDER_EXTERNAL_URL` (fora de produção, `http://localhost:5173`).
 
 ### 17.4 CI (`.github/workflows/ci.yml`)
 
@@ -1460,11 +1508,24 @@ Em `pull_request` e `push` para `main` e `develop`, três jobs em paralelo:
 | frontend | `npm ci`, `lint`, `typecheck`, `test` (Vitest), `build` |
 | docker | `docker build` da imagem de produção, sem push |
 
+`.github/workflows/reiniciar-demo.yml` (não é check de PR): todo dia às 06:00 UTC (03:00 de Recife) e por
+`workflow_dispatch`, faz o checkout da `main`, `uv sync --locked --no-dev` e roda
+`scripts/reiniciar_demo.py --permitir-remoto` com os secrets `DATABASE_URL` e `SENHA_DEMO_PUBLICA` do
+repositório (seção 5.4). Só roda no repositório original (forks não têm os secrets).
+
 ### 17.5 Deploy (Render)
 
-Web service **Docker** a partir da `main`, health check `/api/v1/health` (não toca no banco: o Neon dormindo
-não derruba a instância), 1 instância. Segredos (`DATABASE_URL`, `ADMIN_*`, `WHATSAPP_*`) só no painel do Render.
-O plano free dorme após 15 min: o SSE reconecta sozinho e a varredura de "não compareceu" também roda nas leituras.
+Blueprint em `render.yaml` (Render > New > Blueprint): web service **Docker**, plano free, região `virginia` (a do
+Neon), a partir da `main`, health check `/api/v1/health` (não toca no banco: o Neon dormindo não derruba a
+instância), 1 instância e `autoDeployTrigger: checksPass` (só publica com os checks do GitHub verdes). Valores
+fixos no arquivo: `AMBIENTE=producao`, `TIMEZONE`, `PROXIES_CONFIAVEIS=2`, `WHATSAPP_ATIVO=false` e `DEMO=true`.
+Segredos com `sync: false` (o Render pede na criação e guarda só no painel): `DATABASE_URL` e
+`SENHA_DEMO_PUBLICA`. `URL_SITE` fica vazia (vale a `RENDER_EXTERNAL_URL`). Sem `ADMIN_*`: na demonstração, o
+admin é a conta pública, recriada todo dia (seção 5.4).
+
+O plano free dorme após 15 min sem tráfego e acorda em ~1 min no primeiro acesso: o SSE reconecta sozinho (`retry`,
+`ping` e "Reconectando…") e a varredura de "não compareceu" também roda nas leituras. O reinício diário da
+demonstração roda no GitHub Actions, não no Render (o free não tem cron nem `preDeployCommand`).
 
 Banco no **Neon** (PostgreSQL 18), na mesma região do Render:
 
@@ -1477,6 +1538,19 @@ Banco no **Neon** (PostgreSQL 18), na mesma região do Render:
 - Antes de uma migração em produção: `pg_dump --format=custom --no-owner "$DATABASE_URL" > backup.dump`
   (restaurar com `pg_restore --no-owner -d <url> backup.dump`). O Neon também guarda o histórico para
   restaurar um ponto no tempo dentro da janela do plano.
+
+### 17.6 Conferência depois do deploy
+
+1. `GET /api/v1/health` e `GET /api/v1/health/db` respondem 200 (`versao_schema` igual à última migração).
+2. Actions > **Reiniciar demonstração** > Run workflow; depois, o login mostra o aviso e os três acessos entram.
+3. Fluxo completo: operador inicia, conclui e entrega; o cliente acompanha ao vivo noutra janela.
+4. IP atrás dos proxies (`PROXIES_CONFIAVEIS=2`): 6 logins errados seguidos no mesmo e-mail, cada um com um
+   `X-Forwarded-For` inventado diferente, precisam dar **429** no 6º:
+   `curl -s -o /dev/null -w "%{http_code}\n" -H "Content-Type: application/json" -H "X-Forwarded-For: 9.9.9.$i" -d '{"email":"cliente@demo.invalid","senha":"errada123"}' https://<servico>.onrender.com/api/v1/sessoes`
+   (com `i` de 1 a 6). Se der 401 nas seis, o valor está alto demais. Se, depois de bloquear num computador,
+   outra rede (o celular no 4G) também receber 429 no mesmo e-mail, está baixo demais.
+5. Os cabeçalhos: `curl -sI https://<servico>.onrender.com/` mostra `strict-transport-security` e
+   `x-frame-options: DENY`.
 
 ---
 
@@ -1500,7 +1574,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | 8 | `feature/whatsapp` | Outbox `notificacoes`, provedores console e Cloud API, novas tentativas, webhook de status, `wa_id`, página pública de acompanhamento, status no card do operador, avisos escolhidos pelo admin (feito depois do PR 9) |
 | 9 | `feature/entrega-e-agradecimento` | Entrega com forma de pagamento e desfazer, chave `entrega` em `mensagens-bot.json`, prontos de qualquer dia, "Copiar mensagem" do balcão, cartão "Lavagem entregue" |
 | 10 | `feature/painel-admin` | Ao vivo, histórico, finanças, configurações e equipe |
-| 11 | `release/1.0.0` | Deploy no Render, variáveis, backup e teste do fluxo completo em produção |
+| 11 | `release/1.0.0` | Deploy no Render (Blueprint), modo demonstração com reinício diário, IP do cliente atrás de proxies, `URL_SITE` validada, cabeçalhos de segurança, versão 1.0.0 e `CHANGELOG.md` |
 
 ---
 
@@ -1514,7 +1588,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Auditoria de UX do PR 4: o que ficou para depois | Nota do Impeccable: 25/40 antes do polish (detector sem achados nas 4 telas, em 360 e 1280 px). Ficaram de fora, em ordem de impacto: **"próximo a chegar"** em destaque (a busca está na linha seguinte); **recolher cancelados e não compareceu** em "Mostrar encerrados"; **"Atualizado às HH:MM"** perto das abas (até o SSE); **endereço e "como chegar"** no cartão do cliente; **resumo fixo no rodapé** do agendamento no celular (hoje fica acima do botão, no fim da rolagem); o balcão **começar pela placa** e preencher um cliente de retorno; abas "Em lavagem" e "Prontos" clicáveis só para mostrar "Disponível em breve"; "Salvar" do perfil sem noção de alteração pendente; escassez de vaga ("1 vaga") sem destaque. Depois do polish a nota foi a **29/40**; a reavaliação ainda apontou: "Seu horário" com o mesmo visual de "Lotado" (merece a cor da marca); o resumo sem o carro; no operador, a hora lida duas vezes pelo leitor de tela e linhas repetidas da mesma placa (uma cancelada) com o mesmo peso |
 | Auditoria de UX do PR 5 (fila com prioridade): o que ficou para depois | Nota do Impeccable (crítica com os dois subagentes, em /operador com fila, em lavagem e prontos, e /cliente nos estados na fila, lavando e pronto): **27/40** antes do polish e **28/40** depois; detector sem achados nas duas telas e em 7 estados no navegador. Polish feito: Desfazer no Iniciar lavagem, busca que troca de aba sozinha com contadores filtrados, Limpar busca, botão desabilitado com visual esmaecido, "Desfazer" do aviso com 44 px, última etapa do cliente com check, preço sem quebrar, foco no cartão quando a fila esvazia e nome acessível das abas sem palavras grudadas. Resolvido depois, no mesmo PR (decisão do dono do produto): o contador da Agenda conta só quem falta chegar e quem já passou fica em "Já passaram (n)", recolhido (antes o "0" aparecia com 3 cartões); a aba inicial é a Fila quando ninguém falta chegar; "Você é o 3º da fila" virou "Posição na fila: 3º" (o texto assumia o gênero). Ficou, em ordem de impacto: as duas ações principais separadas (**Iniciar** no topo e **Concluir** atrás de uma aba; em 1280 px, Fila e Em lavagem lado a lado); a **busca não trata O e 0** (BETO não acha BET0R12) nem busca por nome; o cartão "Próximo" repete o 1º da Fila; o motivo em azul no cartão parece link; o "·" fica sozinho no começo da linha quando ela quebra; ordem dos dados muda entre as abas (Em lavagem abre pela placa); o cliente **não sabe por que** novos passam na frente (explicar a prioridade) e não tem previsão (PR 6); o "Pronto" do cliente sem destaque nem valor a pagar |
 | Auditoria de UX do PR 6 (tempo previsto): o que ficou para depois | Telas: /admin (aba Configurações), /cliente (na fila, lavando, atrasado) e /operador (Fila e Em lavagem). **UI/UX Pro Max**: faixa de 5 a 240 min ligada aos campos por `aria-describedby`, ícone no erro do tempo e minutos ("cerca de") fora da região `aria-live`. **Impeccable** (crítica com os dois subagentes, 360 e 1280 px; detector do CLI sem achados): **28/40** antes e **28/40** na reavaliação depois do primeiro polish; o segundo revisor achou outros pontos, e o P1 dele foi corrigido em seguida. Polish feito: a dica do interruptor diz que vale para o cliente **e** o operador; "cerca de" em blocos de 5 min; ligado, um erro de digitação não desliga o interruptor; pendência de vagas diz a faixa; "previsão de término" para o leitor de tela e sem espaço duplo; lista de tempos e interruptor sem caixa dentro do cartão (detector: `nested-cards`); **trocar de aba não perde o que foi digitado** (`forceMount`) e "Há alterações ainda não salvas."; esvaziar um tempo mostra o erro no blur; cada pendência é um botão que leva ao campo; "Lavando há" em âmbar quando atrasado; "(cerca de …)" sem quebrar sozinho. **Magic**: só referências (unidade "min" dentro do campo; linha rótulo + dica + interruptor). **chrome-devtools** (360 e 1280 px): Lighthouse 100 em acessibilidade e 100 em boas práticas nas três telas (SEO 63: telas logadas bloqueadas para indexação, de propósito); console sem erros; configurações feitas só pelo teclado (ordem: aba → painel → vagas → tempos → interruptor → Salvar); Slow 4G mostra "Carregando…", o esqueleto da tela e "Salvando…"; fluxo completo (2 vagas e tempos 35/70/100 → previsão ligada → 3 check-ins → cliente vê "Pronto por volta de 15:35" → Iniciar lavagem → 1º da fila, e com o tempo correndo 15:35 → 15:25 e 16:40 → 16:30). Resolvido depois, no mesmo PR (decisões do dono do produto): previsão por **simulação das vagas**; **textos unificados** ("Pronto por volta de" no cliente; "Termina ~" com relógio no operador, também no Próximo da fila); **atraso visível de qualquer aba** ("1 passou do tempo" no contador de Em lavagem); **Salvar numa chamada** (`duracoes` no `PATCH /configuracoes`); **"Sair sem salvar?"** ao sair com alteração pendente. **Nota final do Impeccable: 31/40** (crítica completa com os dois subagentes depois dessas mudanças; detector e overlay sem achados nas 3 telas, em 360 e 1280 px). Corrigido logo depois da medição: o selo "1 passou do tempo" estourava a aba Em lavagem e cobria a vizinha (agora quebra para a linha de baixo, dentro da aba); "Continuar editando" devolve o foco ao link usado; o marcador da lista "Para ligar, falta:" alinhado à primeira linha. Lighthouse depois de tudo: 100/100 em acessibilidade e boas práticas nas 3 telas, em 360 e 1280 px. Ficou também: o operador não vê **quanto** passou do tempo ("+30 min"); o cartão Em lavagem põe o "Termina ~" num lugar diferente do da Fila, e o cronômetro do "Lavando há" parece o relógio do "Termina"; "Ordem de chegada" em azul parece link; ritmo do formulário do admin (folga antes do interruptor em 360 px; linha larga e vazia em 1280 px) e "Salvar" ativo sem alteração; na tela do operador a aba pisca de Agenda para Fila ao carregar. Ficou, em ordem de impacto: o **horário não é o protagonista** no cartão do cliente (18 px abaixo da posição em 28 px) nem na fila do operador (coluna tabular no desktop); "Tempo (minutos)" repetido em cada linha mais o sufixo "min"; o "(cerca de …)" fica escondido do leitor de tela (o horário diz o mesmo); salto de layout quando a posição e a previsão chegam; o estado atrasado do cliente não dá próximo passo ("avisamos quando ficar pronto", PR 7/8); abas "Em construção" do /admin quebram 3+1 em 360 px |
-| Tamanho do pacote do front | Pacote JavaScript acima de 500 kB: code splitting por tela (React.lazy nas rotas /cliente, /operador e /admin) no PR do deploy. |
+| Tamanho do pacote do front | Pacote JavaScript acima de 500 kB: code splitting por tela (React.lazy nas rotas /cliente, /operador e /admin) fica para a 1.1 (a release só leva ajustes finais). |
 | Escrita de serviços e configurações | `PATCH /servicos/{id}` só com `duracao_min`; `PATCH /configuracoes` com `vagas`, `prioridade_n`, `previsao_ativa`, `duracoes`, PIX e `whatsapp_avisos`, com histórico. Ainda faltam: criar tipo, preço, ativo e ordem, e as chaves `tolerancia_min`, horário de funcionamento, dias da semana, antecedência e horizonte |
 | Preço do relatório é o do agendamento | O faturamento usa o `preco_centavos` copiado na criação do atendimento. Se o admin mudar o preço entre o agendamento e a entrega, o relatório (e a cobrança) seguem o preço antigo; é a regra, e a aba Finanças diz isso em uma linha |
 | Relatório soma em Python | Até 31 dias de entregues numa leitura, somados em Python. Com o volume de um lava-jato (dezenas por dia) é leve; com milhares por dia, valeria agregar no SQL |
@@ -1530,7 +1604,11 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | Sessão no SSE conferida a cada 20 s | Uma sessão que vence sozinha (sem logout nem desativação) fica aberta até o próximo ping, no máximo 20 s; as ações do admin e o logout encerram na hora |
 | Carro concluído num dia e não entregue sumia da aba Prontos no dia seguinte (`concluidos` era só de hoje) | **Resolvido** no PR "entrega e agradecimento": a lista tem todo concluído ainda não entregue, de qualquer dia, com o selo "Pronto desde ontem" / "Pronto desde 28/11" |
 | Mensagens `agendado` e `check_in` | Aceitas pelo CHECK da v5, mas o app não grava: o bot fala só no início e na conclusão. Desde o PR 8, o `PATCH` de `whatsapp_avisos` só aceita `iniciou`, `concluiu` e `entrega` (a leitura ainda tolera os 5 tipos) |
-| Render free dorme | Conexões SSE caem. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4) |
+| Render free dorme | Conexões SSE caem e o primeiro acesso leva ~1 min. O não compareceu não depende de tarefa periódica: roda nas leituras (6.4). O README avisa do primeiro acesso lento |
+| Ordem do `X-Forwarded-For` no Render | `PROXIES_CONFIAVEIS=2` segue o caminho cliente → Cloudflare → proxy do Render, descrito pela comunidade e não documentado pelo Render. Conferir depois do deploy (seção 17.6); se o Render mudar a cadeia, ajustar só a variável |
+| Demonstração aberta | Qualquer pessoa entra como admin e pode mudar PIX, vagas e equipe até o reinício das 03:00; só o que travaria a demo é bloqueado (5.4). Com o reinício, a fila e as finanças voltam ao estado fictício todo dia |
+| Agendamento do GitHub Actions | Em repositório público, o GitHub desliga workflows agendados depois de 60 dias sem atividade; o reinício também pode atrasar em horários de pico do Actions |
+| Separadores "·" em outras telas | Corrigidos no resumo do agendamento e no /operador (`ItensComPonto`). Ainda usam texto corrido: o cartão do cliente (`Cliente.tsx`, lavagem, carro e "entregue") e a página pública de acompanhamento |
 | Driver do Turso síncrono e sem timeout | **Resolvido** com a troca pelo PostgreSQL: psycopg 3 com timeout de conexão e de espera no pool (503 em vez de thread presa) |
 | Escritas serializadas pelo advisory lock | Uma trava global (`transacao_imediata`) para tudo que confere antes de gravar: simples e correto no volume de um lava-jato; com muito volume, valeria uma trava por dia/horário |
 | Suíte do backend mais lenta no Windows | Contra o Postgres do Docker Desktop, a suíte leva ~4 min 45 s (cada conexão nova custa ~20 ms); o grosso do tempo continua no scrypt das senhas |

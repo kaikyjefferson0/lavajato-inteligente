@@ -1,0 +1,50 @@
+# Changelog
+
+Todas as mudanças relevantes do projeto. Formato baseado em
+[Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em
+[Versionamento Semântico](https://semver.org/lang/pt-BR/).
+
+## [1.0.0] - 2026-12-03
+
+Primeira versão publicada: a demonstração no Render, com o banco no Neon.
+
+### Adicionado
+
+- **Cliente:** cadastro, agendamento por tipo de lavagem, dia e horário com vaga; remarcar e cancelar enquanto
+  agendado; acompanhamento ao vivo (posição na fila, "pronto por volta de", chat com a chave PIX e o valor);
+  avisos pelo WhatsApp só com autorização explícita. (#3, #4, #7)
+- **Página pública de acompanhamento** `/acompanhar/{token}`, sem login, com limite por IP contra varredura. (#9)
+- **Operador:** check-in, cliente de balcão, agenda do dia, fila com o motivo de cada posição, iniciar, concluir,
+  entregar com a forma de pagamento e desfazer o último passo; botão "Enviar pelo WhatsApp" no modo console. (#4, #5, #8, #9)
+- **Fila com prioridade configurável:** clientes novos passam na frente, com a vez de um antigo a cada N novos. (#5)
+- **Tempo previsto** por simulação das vagas, com interruptor validado. (#6)
+- **Tempo real (SSE)** e mensagens do bot no início, na conclusão e na entrega. (#7, #8)
+- **WhatsApp Cloud API** com outbox, novas tentativas e webhook de status conferido pela assinatura; modo console
+  por padrão. (#9)
+- **Admin:** Finanças (faturamento, ticket médio, divisão por tipo, forma de pagamento e operador, tempos de espera
+  e de lavagem) e Configurações (vagas, previsão, prioridade, PIX e avisos). (#10)
+- **Modo demonstração** (`DEMO=true`): o login mostra as contas públicas (admin, operador e cliente
+  `@demo.invalid`) com um botão para entrar em cada uma; os dados fictícios são recriados todo dia pelo
+  workflow "Reiniciar demonstração"; ficam bloqueados redefinir a senha de outra pessoa, desativar contas e trocar
+  a senha das contas públicas.
+- **Deploy:** `render.yaml` (Blueprint: Docker, plano free, região Virginia, health check em `/api/v1/health` e
+  deploy só com os checks verdes).
+- **Cabeçalhos de segurança** em toda resposta (`X-Content-Type-Options`, `X-Frame-Options`,
+  `frame-ancestors 'none'`, `Referrer-Policy`, `Permissions-Policy`) e HSTS em produção.
+
+### Alterado
+
+- Banco: do SQLite/Turso para o **PostgreSQL 18** (psycopg 3 com pool; Neon em produção), com migrações próprias,
+  advisory lock nas escritas que conferem vaga e testes contra um PostgreSQL real. (#11)
+- Com `AMBIENTE=producao`, a API não sobe com `URL_SITE` em `http://` ou apontando para `localhost`; vazia, usa a
+  `RENDER_EXTERNAL_URL`.
+
+### Corrigido
+
+- O IP do cliente (limite de login e da página de acompanhamento) passa a vir da direita do `X-Forwarded-For`
+  (`PROXIES_CONFIAVEIS`): antes, a entrada mais à esquerda, que o próprio cliente pode inventar, permitia escapar
+  do limite.
+- O "·" que separa os dados não abre mais a linha nova quando ela quebra no celular (resumo do agendamento e
+  cartões do operador).
+
+[1.0.0]: https://github.com/kaikyjefferson0/lavajato-inteligente/releases/tag/v1.0.0
