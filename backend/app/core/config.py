@@ -9,7 +9,7 @@ from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/ (pasta do pyproject.toml). Caminhos relativos do .env partem daqui.
@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     SESSAO_HORAS: int = 12
     # Vazio = segue o ambiente (Secure só em produção).
     COOKIE_SEGURO: bool | None = None
+    # Quantos proxies acrescentam ao X-Forwarded-For na frente da API (app/core/rede.py).
+    # 0 = sem proxy: vale o IP da conexão. Render: 2 (Cloudflare e o proxy do Render).
+    PROXIES_CONFIAVEIS: int = Field(default=0, ge=0, le=5)
 
     # --- WhatsApp Cloud API (seção 12; guia em docs/WHATSAPP.md) -------------------------
     # false (padrão) = modo console: os avisos só vão para o log e o operador envia pelo wa.me.

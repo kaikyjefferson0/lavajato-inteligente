@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from app.core.banco import abrir_conexao
 from app.core.erros import ErroApp
+from app.core.rede import ip_do_cliente
 from app.core.relogio import AgoraDep
 from app.modulos.acompanhamento import servico
 from app.modulos.acompanhamento.limite import LimiteDoAcompanhamento
@@ -53,13 +54,9 @@ class Acompanhamento(BaseModel):
 _CABECALHOS_PRIVADOS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-def _ip(request: Request) -> str:
-    return request.client.host if request.client else "desconhecido"
-
-
 def _conferir_limite(request: Request) -> None:
     limite: LimiteDoAcompanhamento = request.app.state.limite_acompanhamento
-    espera = limite.acessar(_ip(request), datetime.now(UTC))
+    espera = limite.acessar(ip_do_cliente(request), datetime.now(UTC))
     if espera:
         raise ErroApp(
             429,
@@ -71,7 +68,7 @@ def _conferir_limite(request: Request) -> None:
 
 def _nao_encontrado(request: Request) -> ErroApp:
     limite: LimiteDoAcompanhamento = request.app.state.limite_acompanhamento
-    limite.registrar_erro(_ip(request), datetime.now(UTC))
+    limite.registrar_erro(ip_do_cliente(request), datetime.now(UTC))
     return _NAO_ENCONTRADO
 
 
