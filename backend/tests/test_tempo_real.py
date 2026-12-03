@@ -220,6 +220,8 @@ async def test_conecta_com_retry_cabecalhos_e_o_estado_inicial_do_cliente(
             assert resposta.headers["content-type"].startswith("text/event-stream")
             assert resposta.headers["cache-control"] == "no-cache"
             assert resposta.headers["x-accel-buffering"] == "no"
+            # O middleware dos cabeçalhos de segurança não segura o fluxo (estado chega abaixo).
+            assert resposta.headers["x-content-type-options"] == "nosniff"
             assert "content-encoding" not in resposta.headers
             leitor = LeitorSSE(resposta)
 

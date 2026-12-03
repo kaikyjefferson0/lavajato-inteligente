@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, FastAPI
 
 from app.core import saude
 from app.core.banco import abrir_conexao, abrir_pool, fechar_pool
+from app.core.cabecalhos import CabecalhosDeSeguranca
 from app.core.config import settings
 from app.core.erros import registrar_tratadores_de_erro
 from app.core.estaticos import registrar_front
@@ -122,6 +123,8 @@ def criar_app() -> FastAPI:
         "Cloud API" if settings.WHATSAPP_ATIVO else "console (WHATSAPP_ATIVO=false)",
     )
     registrar_tratadores_de_erro(app)
+    # Cabeçalhos de segurança em toda resposta; HSTS só em produção (HTTPS).
+    app.add_middleware(CabecalhosDeSeguranca, hsts=settings.AMBIENTE == "producao")
     app.include_router(criar_api_v1())
     # Por último: a rota coringa do front não pode encobrir nenhuma rota da API.
     registrar_front(app, settings.pasta_frontend)

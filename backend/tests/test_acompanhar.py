@@ -143,7 +143,8 @@ def test_token_valido_traz_so_os_campos_permitidos(
     assert (corpo["status"], corpo["posicao"]) == ("aguardando", 1)
     assert corpo["chegada_em"] == "2027-03-10T12:00:00+00:00"
     assert resposta.headers["cache-control"] == "no-store"
-    assert resposta.headers["referrer-policy"] == "no-referrer"
+    # Só o da rota: o padrão do middleware de segurança não é acrescentado por cima.
+    assert resposta.headers.get_list("referrer-policy") == ["no-referrer"]
 
 
 def test_resposta_nunca_traz_contato_valores_nem_outros_clientes(
