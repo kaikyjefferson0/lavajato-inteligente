@@ -35,3 +35,10 @@ def intervalo_em_utc(de: date, ate: date, fuso: ZoneInfo) -> tuple[datetime, dat
     inicio = datetime.combine(de, time(0, 0), tzinfo=fuso).astimezone(UTC)
     fim = datetime.combine(ate + timedelta(days=1), time(0, 0), tzinfo=fuso).astimezone(UTC)
     return inicio, fim
+
+
+def completar_periodo(de: date | None, ate: date | None, hoje: date) -> tuple[date, date]:
+    """Sem nenhum, hoje; com um só, aquele dia (as mesmas regras do relatório e do histórico)."""
+    if de is None and ate is None:
+        return hoje, hoje
+    return (de or ate or hoje), (ate or de or hoje)

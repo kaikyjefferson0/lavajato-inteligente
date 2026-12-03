@@ -4,6 +4,32 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.1.0] - 2026-12-03
+
+### Adicionado
+
+- **Admin > Ao vivo:** o que está acontecendo agora, sem precisar abrir a operação: indicadores do dia (fila,
+  vagas ocupadas, prontos, quem ainda vai chegar, entregas, faturamento e espera típica), as vagas com o tempo
+  de lavagem e o término previsto, a fila na ordem com o motivo, os prontos com o valor a cobrar e os agendados
+  que faltam chegar. Atualiza sozinho pelo tempo real que o operador já usa.
+- **Admin > Histórico:** atendimentos de até 31 dias com filtros (status, tipo, operador, busca por placa ou
+  nome) e paginação, a **linha do tempo** de cada atendimento (quem fez cada etapa, os desfazer e os avisos do
+  WhatsApp), as **mudanças de configuração** (quem mudou o quê e quando) e os **avisos do WhatsApp** com o status
+  e o motivo de cada falha.
+- API (só admin): `GET /historico/atendimentos`, `GET /historico/atendimentos/{id}`, `GET /historico/configuracoes`
+  e `GET /historico/notificacoes`.
+- A aba do painel do administrador fica na URL (`/admin?aba=historico`): recarregar ou mandar o link abre a mesma
+  aba.
+- **Demonstração:** o reinício diário grava também os avisos das entregas passadas e alguns ajustes de
+  configuração ao longo das semanas, para o Histórico abrir com conteúdo.
+
+### Corrigido
+
+- **Auditoria de UX do Ao vivo e do Histórico** (360 e 1280 px): as legendas dos indicadores do Ao vivo não são
+  mais cortadas com reticências em tela larga (quebram em até 2 linhas); no celular, as três abas internas do
+  Histórico viram colunas iguais e "Avisos do WhatsApp" não sai mais cortada à direita; o gatilho e as opções dos
+  seletores (Status, Tipo de lavagem, Operador) passam a ter 44 px de toque, alinhados com a busca.
+
 ## [1.0.1] - 2026-12-03
 
 ### Corrigido
@@ -58,5 +84,6 @@ Primeira versão publicada: a demonstração no Render, com o banco no Neon.
 - O "·" que separa os dados não abre mais a linha nova quando ela quebra no celular (resumo do agendamento e
   cartões do operador).
 
+[1.1.0]: https://github.com/kaikyjefferson0/lavajato-inteligente/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/kaikyjefferson0/lavajato-inteligente/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/kaikyjefferson0/lavajato-inteligente/releases/tag/v1.0.0

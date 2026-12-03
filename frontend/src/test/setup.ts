@@ -21,6 +21,11 @@ if (!prototipo.setPointerCapture) {
   prototipo.hasPointerCapture = () => false
 }
 
+// O jsdom não rola elementos; o Select do Radix chama scrollIntoView no item escolhido ao abrir.
+if (!Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {}
+}
+
 afterEach(() => {
   // O sonner guarda os toasts no módulo: sem isso, o toast de um teste aparece no seguinte.
   toast.dismiss()

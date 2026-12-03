@@ -6,12 +6,10 @@
  * (sem biblioteca), com resumo em texto e a tabela dos mesmos valores como alternativa.
  */
 import { CalendarRange, Info, ReceiptText } from 'lucide-react'
-import { useId, useState, type ReactNode } from 'react'
-import { GrupoDeOpcoes } from '@/components/agenda/GrupoDeOpcoes'
+import { useId, type ReactNode } from 'react'
 import { Carregando, ErroAoCarregar, Esqueleto, Vazio } from '@/components/estado/Estados'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { FORMAS_DE_PAGAMENTO, hojeEmRecife, mensagemAmigavel } from '@/lib/agenda'
+import { SeletorDePeriodo } from '@/components/periodo/SeletorDePeriodo'
+import { FORMAS_DE_PAGAMENTO, mensagemAmigavel } from '@/lib/agenda'
 import {
   descreverPeriodo,
   formatarData,
@@ -19,94 +17,17 @@ import {
   formatarDiaPorExtenso,
   formatarMinutos,
   formatarReais,
-  MAXIMO_DE_DIAS,
-  periodoDoAtalho,
   porcentagem,
+  usePeriodo,
   useRelatorio,
-  validarPeriodo,
-  type Atalho,
-  type Periodo,
   type Relatorio,
   type Tempo,
 } from '@/lib/relatorios'
 import { cn } from '@/lib/utils'
 
-const ATALHOS: { valor: Atalho; nome: string }[] = [
-  { valor: 'hoje', nome: 'Hoje' },
-  { valor: '7', nome: 'Últimos 7 dias' },
-  { valor: '30', nome: 'Últimos 30 dias' },
-  { valor: 'personalizado', nome: 'Personalizado' },
-]
-
 const NOME_DA_FORMA = Object.fromEntries(FORMAS_DE_PAGAMENTO.map((f) => [f.valor, f.nome]))
 
 const CARTAO = 'rounded-xl border bg-card p-4 shadow-sm sm:p-5'
-
-// --- Período ----------------------------------------------------------------------------------
-
-function SeletorDePeriodo({
-  hoje,
-  atalho,
-  personalizado,
-  aoMudarAtalho,
-  aoMudarPersonalizado,
-  erro,
-}: {
-  hoje: string
-  atalho: Atalho
-  personalizado: Periodo
-  aoMudarAtalho: (atalho: Atalho) => void
-  aoMudarPersonalizado: (periodo: Periodo) => void
-  erro: string | null
-}) {
-  const id = useId()
-  const idErro = `${id}-erro`
-  return (
-    <div className="space-y-3">
-      <GrupoDeOpcoes
-        id={`${id}-atalho`}
-        nome={`${id}-atalho`}
-        legenda="Período"
-        valor={atalho}
-        aoMudar={(valor) => aoMudarAtalho(valor as Atalho)}
-        opcoes={ATALHOS.map((a) => ({
-          valor: a.valor,
-          conteudo: <span className="flex w-full items-center justify-center pr-3 text-center font-medium">{a.nome}</span>,
-        }))}
-        className="grid-cols-2 sm:grid-cols-4"
-      />
-      {atalho === 'personalizado' && (
-        <div className="space-y-1.5">
-          <div className="grid grid-cols-2 gap-3 sm:max-w-md">
-            {(['de', 'ate'] as const).map((campo) => (
-              <div key={campo} className="space-y-1.5">
-                <Label htmlFor={`${id}-${campo}`} className="text-sm font-semibold">
-                  {campo === 'de' ? 'De' : 'Até'}
-                </Label>
-                <Input
-                  id={`${id}-${campo}`}
-                  type="date"
-                  max={hoje}
-                  value={personalizado[campo]}
-                  onChange={(e) => aoMudarPersonalizado({ ...personalizado, [campo]: e.target.value })}
-                  aria-invalid={erro ? true : undefined}
-                  aria-describedby={erro ? `${id}-dica ${idErro}` : `${id}-dica`}
-                  className="numeros"
-                />
-              </div>
-            ))}
-          </div>
-          <p id={`${id}-dica`} className="text-sm text-muted-foreground">
-            Até {MAXIMO_DE_DIAS} dias.
-          </p>
-          <p id={idErro} aria-live="polite" className="text-sm font-medium text-destructive empty:hidden">
-            {erro}
-          </p>
-        </div>
-      )}
-    </div>
-  )
-}
 
 // --- Números principais --------------------------------------------------------------------
 
@@ -435,11 +356,8 @@ function Tempos({ relatorio }: { relatorio: Relatorio }) {
 // --- A aba ---------------------------------------------------------------------------------
 
 export function AbaFinancas() {
-  const hoje = hojeEmRecife()
-  const [atalho, setAtalho] = useState<Atalho>('hoje')
-  const [personalizado, setPersonalizado] = useState<Periodo>(() => periodoDoAtalho('7', hoje))
-  const erroDoPeriodo = atalho === 'personalizado' ? validarPeriodo(personalizado) : null
-  const periodo = atalho === 'personalizado' ? (erroDoPeriodo ? null : personalizado) : periodoDoAtalho(atalho, hoje)
+  const escolha = usePeriodo()
+  const periodo = escolha.periodo
   const relatorio = useRelatorio(periodo)
   const dados = relatorio.data
   // Números de outro período na tela: chegando os novos, ou o personalizado está inválido.
@@ -496,14 +414,7 @@ export function AbaFinancas() {
         </h2>
         <p className="text-muted-foreground">Conta os carros entregues, pelo dia da entrega.</p>
       </div>
-      <SeletorDePeriodo
-        hoje={hoje}
-        atalho={atalho}
-        personalizado={personalizado}
-        aoMudarAtalho={setAtalho}
-        aoMudarPersonalizado={setPersonalizado}
-        erro={erroDoPeriodo}
-      />
+      <SeletorDePeriodo {...escolha} />
       {/* O período mostrado é o que chegou da API: com a troca em andamento, diz "Atualizando…". */}
       <p role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         {dados && !relatorio.isError && (

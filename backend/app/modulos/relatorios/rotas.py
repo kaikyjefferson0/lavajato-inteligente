@@ -11,7 +11,7 @@ from app.core.relogio import AgoraDep
 from app.modulos.agenda.regras import hoje_local
 from app.modulos.autenticacao.dependencias import AdminDep, ConexaoDep
 from app.modulos.relatorios.esquemas import Relatorio
-from app.modulos.relatorios.periodo import problema_do_periodo
+from app.modulos.relatorios.periodo import completar_periodo, problema_do_periodo
 from app.modulos.relatorios.servico import montar_relatorio
 
 router = APIRouter(prefix="/relatorios", tags=["relatórios"])
@@ -32,11 +32,7 @@ def relatorio(
 ) -> Any:
     """`?de=AAAA-MM-DD&ate=AAAA-MM-DD`, dias de Recife, os dois inclusive. Sem nenhum, hoje; com um
     só, aquele dia. Conta os atendimentos `entregue` pelo dia de `entregue_em`."""
-    if de is None and ate is None:
-        de = ate = hoje_local(agora, settings.fuso)
-    de = de or ate
-    ate = ate or de
-    assert de is not None and ate is not None
+    de, ate = completar_periodo(de, ate, hoje_local(agora, settings.fuso))
     if problema := problema_do_periodo(de, ate):
         raise ErroApp(422, "dados_invalidos", problema["mensagem"], detalhes=[problema])
     return montar_relatorio(conexao, de, ate, settings.fuso)

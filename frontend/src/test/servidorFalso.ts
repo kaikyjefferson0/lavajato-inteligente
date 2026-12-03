@@ -22,10 +22,11 @@ import type {
   Servico,
   StatusAtendimento,
 } from '@/lib/agenda'
-import { somarDias } from '@/lib/agenda'
+import { hojeEmRecife, somarDias } from '@/lib/agenda'
 import type { Usuario } from '@/lib/auth'
 import { ehTipoPix, normalizarChave, validarChave, validarNomeDoPix } from '@/lib/pix'
 import { validarPeriodo, type Periodo, type Relatorio } from '@/lib/relatorios'
+import type { AtendimentoComHistorico, Aviso, MudancaDeConfiguracao } from '@/lib/historico'
 import type { MensagemDoBot } from '@/lib/tempo-real'
 import { respostaJson, usuarioFalso } from '@/test/renderizar'
 
@@ -228,6 +229,14 @@ type Opcoes = {
   mensagens?: MensagemDoBot[]
   /** GET /relatorios (admin): o corpo de cada período; o padrão é um período sem atendimentos. */
   relatorio?: (periodo: Periodo) => Relatorio | Response
+  /** Equipe para GET /usuarios?papel= (admin): operadores e administradores. */
+  equipe?: Usuario[]
+  /** GET /historico/atendimentos/{id}: eventos e avisos de cada atendimento. */
+  linhaDoTempo?: Record<number, Pick<AtendimentoComHistorico, 'eventos' | 'avisos'>>
+  /** GET /historico/configuracoes: as mudanças, a mais recente primeiro. */
+  mudancas?: MudancaDeConfiguracao[]
+  /** GET /historico/notificacoes: os avisos, o mais recente primeiro. */
+  avisos?: Aviso[]
 }
 
 type Corpo = Record<string, unknown>
@@ -712,6 +721,71 @@ export function servidorFalso(opcoes: Opcoes = {}) {
       const ultimo = [...estado.atendimentos].reverse().find((a) => a.origem === 'app')
       const meu = ativoDoCliente() ?? (ultimo?.status === 'entregue' ? ultimo : undefined)
       return respostaJson(200, { itens: meu ? estado.mensagens.filter((m) => m.atendimento_id === meu.id) : [] })
+    }
+
+    if (chave === 'GET /usuarios') {
+      if (estado.usuario.papel !== 'admin') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const papel = url.searchParams.get('papel')
+      return respostaJson(200, { itens: (opcoes.equipe ?? []).filter((u) => !papel || u.papel === papel) })
+    }
+    if (chave === 'GET /historico/atendimentos') {
+      // Como a API: período pelo dia do atendimento, filtros, o mais recente primeiro e paginado.
+      if (estado.usuario.papel !== 'admin') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const q = url.searchParams
+      const de = q.get('de') ?? HOJE
+      const ate = q.get('ate') ?? de
+      const problema = validarPeriodo({ de, ate })
+      if (problema) return erro(422, 'dados_invalidos', problema)
+      const status = q.getAll('status')
+      const servico = q.get('servico_id')
+      const busca = (q.get('busca') ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+      const placa = busca.toUpperCase().replace(/[^A-Z0-9]/g, '')
+      const sem = (t: string) => t.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+      const todos = estado.atendimentos
+        .filter((a) => a.data_agendada >= de && a.data_agendada <= ate)
+        .filter((a) => !status.length || status.includes(a.status))
+        .filter((a) => !servico || a.servico_id === Number(servico))
+        .filter((a) => !busca || sem(a.nome_cliente).includes(busca) || (placa !== '' && a.placa.includes(placa)))
+        .sort((x, y) => y.data_agendada.localeCompare(x.data_agendada) || y.id - x.id)
+      const pagina = Number(q.get('pagina') ?? 1)
+      const porPagina = Number(q.get('por_pagina') ?? 20)
+      return respostaJson(200, {
+        itens: todos.slice((pagina - 1) * porPagina, pagina * porPagina),
+        total: todos.length,
+        pagina,
+        por_pagina: porPagina,
+      })
+    }
+    if (chave === 'GET /historico/configuracoes' || chave === 'GET /historico/notificacoes') {
+      if (estado.usuario.papel !== 'admin') return erro(403, 'sem_permissao', 'Você não tem permissão')
+      const q = url.searchParams
+      const de = q.get('de') ?? HOJE
+      const ate = q.get('ate') ?? de
+      const dia = (instante: string) => hojeEmRecife(new Date(instante))
+      const lista: { em: string; status?: string; tipo?: string }[] =
+        chave === 'GET /historico/configuracoes'
+          ? (opcoes.mudancas ?? [])
+          : (opcoes.avisos ?? []).map((a) => ({ ...a, em: a.criado_em }))
+      const status = q.get('status')
+      const tipo = q.get('tipo')
+      const todos = lista
+        .filter((i) => dia(i.em) >= de && dia(i.em) <= ate)
+        .filter((i) => !status || i.status === status)
+        .filter((i) => !tipo || i.tipo === tipo)
+      const pagina = Number(q.get('pagina') ?? 1)
+      const porPagina = Number(q.get('por_pagina') ?? 20)
+      return respostaJson(200, {
+        itens: todos.slice((pagina - 1) * porPagina, pagina * porPagina),
+        total: todos.length,
+        pagina,
+        por_pagina: porPagina,
+      })
+    }
+    const doHistorico = caminho.match(/^\/historico\/atendimentos\/(\d+)$/)
+    if (metodo === 'GET' && doHistorico) {
+      const alvo = estado.atendimentos.find((a) => a.id === Number(doHistorico[1]))
+      if (!alvo) return erro(404, 'nao_encontrado', 'Atendimento não encontrado')
+      return respostaJson(200, { ...alvo, eventos: [], avisos: [], ...opcoes.linhaDoTempo?.[alvo.id] })
     }
 
     if (chave === 'GET /health') return respostaJson(200, { status: 'ok' })

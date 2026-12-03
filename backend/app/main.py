@@ -25,6 +25,7 @@ from app.modulos.autenticacao.limite import LimiteTentativas
 from app.modulos.configuracoes import rotas as rotas_configuracoes
 from app.modulos.demo import rotas as rotas_demo
 from app.modulos.fila import rotas as rotas_fila
+from app.modulos.historico import rotas as rotas_historico
 from app.modulos.mensagens import rotas as rotas_mensagens
 from app.modulos.mensagens.textos import carregar_textos
 from app.modulos.notificacoes import rotas as rotas_webhook_whatsapp
@@ -42,7 +43,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 
 PREFIXO_API = "/api/v1"
 # A mesma do backend/pyproject.toml e do frontend/package.json (há um teste).
-VERSAO = "1.0.1"
+VERSAO = "1.1.0"
 
 
 def preparar_banco() -> None:
@@ -100,6 +101,7 @@ def criar_api_v1() -> APIRouter:
     api.include_router(rotas_acompanhamento.router)
     api.include_router(rotas_webhook_whatsapp.router)
     api.include_router(rotas_relatorios.router)
+    api.include_router(rotas_historico.router)
     api.include_router(rotas_demo.router)
     return api
 

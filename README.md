@@ -1,7 +1,7 @@
 # lavajato inteligente
 
 [![CI](https://github.com/kaikyjefferson0/lavajato-inteligente/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kaikyjefferson0/lavajato-inteligente/actions/workflows/ci.yml)
-[![Versão 1.0.1](https://img.shields.io/badge/vers%C3%A3o-1.0.1-blue)](CHANGELOG.md)
+[![Versão 1.1.0](https://img.shields.io/badge/vers%C3%A3o-1.1.0-blue)](CHANGELOG.md)
 
 **[▶ Demonstração ao vivo: lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**
 
@@ -12,7 +12,7 @@ operador sabe quem é o próximo e o dono vê o faturamento, sem planilha nem ca
 
 ## Demonstração
 
-A versão 1.0.1 está no ar em **[lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**,
+A versão 1.1.0 está no ar em **[lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**,
 como ambiente de demonstração:
 
 - Os acessos dos três perfis (**administrador**, **operador** e **cliente**) aparecem na própria tela de login, com
@@ -303,7 +303,7 @@ Detalhes em [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
 - [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist do PR
-- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão (atual: 1.0.1)
+- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão (atual: 1.1.0)
 - [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
 
 ## Autor
