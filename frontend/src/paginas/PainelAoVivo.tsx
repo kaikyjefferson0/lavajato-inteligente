@@ -101,7 +101,7 @@ function Indicadores({ itens }: { itens: Indicador[] }) {
         <div key={item.rotulo} className={cn(CARTAO, 'flex min-w-0 flex-col gap-0.5 p-3 sm:p-4')}>
           <dt className="text-sm font-medium text-muted-foreground">{item.rotulo}</dt>
           <dd className="numeros text-[1.375rem] leading-tight font-bold tracking-tight">{item.valor}</dd>
-          <dd className="truncate text-sm text-muted-foreground" title={item.dica}>
+          <dd className="line-clamp-2 text-sm text-pretty text-muted-foreground" title={item.dica}>
             {item.dica}
           </dd>
         </div>

@@ -841,9 +841,14 @@ export function AbaHistorico() {
         <p className="text-muted-foreground">O que já aconteceu: atendimentos, mudanças de configuração e avisos enviados.</p>
       </div>
       <Tabs defaultValue="atendimentos">
-        <TabsList variant="line" aria-label="Seções do histórico" className="w-full justify-start overflow-x-auto">
+        {/* No celular, três colunas iguais com o texto quebrando: nenhuma aba some para a direita. */}
+        <TabsList variant="line" aria-label="Seções do histórico" className="grid w-full grid-cols-3 sm:flex sm:justify-start">
           {SECOES.map((s) => (
-            <TabsTrigger key={s.valor} value={s.valor} className="flex-none">
+            <TabsTrigger
+              key={s.valor}
+              value={s.valor}
+              className="min-w-0 px-1.5 text-center text-[0.8125rem] leading-tight whitespace-normal sm:flex-none sm:px-3 sm:text-sm sm:whitespace-nowrap"
+            >
               {s.nome}
             </TabsTrigger>
           ))}
