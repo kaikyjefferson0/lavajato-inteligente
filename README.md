@@ -1,7 +1,7 @@
 # lavajato inteligente
 
 [![CI](https://github.com/kaikyjefferson0/lavajato-inteligente/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kaikyjefferson0/lavajato-inteligente/actions/workflows/ci.yml)
-[![Versão 1.0.0](https://img.shields.io/badge/vers%C3%A3o-1.0.0-blue)](CHANGELOG.md)
+[![Versão 1.0.1](https://img.shields.io/badge/vers%C3%A3o-1.0.1-blue)](CHANGELOG.md)
 
 **[▶ Demonstração ao vivo: lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**
 
@@ -12,20 +12,24 @@ operador sabe quem é o próximo e o dono vê o faturamento, sem planilha nem ca
 
 ## Demonstração
 
-A versão 1.0.0 está no ar em **[lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**,
+A versão 1.0.1 está no ar em **[lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**,
 como ambiente de demonstração:
 
 - Os acessos dos três perfis (**administrador**, **operador** e **cliente**) aparecem na própria tela de login, com
   um botão para entrar em cada um.
 - Os dados são fictícios e reiniciam todo dia de madrugada: uma fila com seis carros e as duas vagas livres para
   testar o "Iniciar lavagem", e quatro semanas de histórico na aba Finanças.
+- A conta de cliente é um cliente antigo, sem pedido em aberto: ela abre com a última lavagem entregue e o botão
+  "Agendar nova lavagem". Como é uma conta só para todos, quem agendar deixa o pedido para os próximos visitantes até
+  o reinício. Para testar do zero, crie sua conta na aba **Criar conta**.
 - Para a demonstração continuar aberta a todos, ficam desligados só: redefinir a senha de outra pessoa, desativar
   contas e trocar a senha das contas públicas.
 
 > O site roda no plano gratuito do Render, que dorme depois de 15 minutos sem acesso: o **primeiro acesso pode
 > levar cerca de 1 minuto**. Depois disso, a navegação é normal.
 
-Dica: abra o operador numa janela e o cliente em outra (ou no celular) para ver a fila mudar ao vivo.
+Dica: agende como cliente numa janela e acompanhe pelo operador em outra (ou no celular): dê o "Chegou" e veja a
+fila mudar ao vivo.
 
 ## Funcionalidades
 
@@ -299,7 +303,7 @@ Detalhes em [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
 - [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist do PR
-- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão (atual: 1.0.0)
+- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão (atual: 1.0.1)
 - [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
 
 ## Autor

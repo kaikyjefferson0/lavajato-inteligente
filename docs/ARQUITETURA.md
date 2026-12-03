@@ -320,7 +320,8 @@ Código: `app/modulos/demo/` e `scripts/reiniciar_demo.py`. A instância publica
   ficam com uma senha aleatória que ninguém conhece.
 - `GET /api/v1/demo` (público): `{ativo, contas: [{papel, email}], senha}`; fora da demonstração,
   `{ativo: false, contas: [], senha: null}`. O login mostra o aviso "Ambiente de demonstração: os dados são
-  fictícios e reiniciam todo dia", um botão "Entrar como …" para cada conta e a senha.
+  fictícios e reiniciam todo dia", um botão "Entrar como …" para cada conta, a senha e a linha "Para testar do
+  zero, crie sua conta na aba Criar conta".
 - Bloqueado só o que travaria a demonstração até o próximo reinício, com **403** `bloqueado_na_demo`:
   `PATCH /usuarios/{id}/senha` (redefinir a senha de outra pessoa), `PATCH /usuarios/{id}` com `ativo: false`
   (ativar continua livre) e `PATCH /usuarios/eu/senha` **das três contas públicas** (quem se cadastrou na demo troca
@@ -329,7 +330,10 @@ Código: `app/modulos/demo/` e `scripts/reiniciar_demo.py`. A instância publica
   `reiniciar_demo.py --permitir-remoto` aplica as migrações pendentes, faz `TRUNCATE` de todas as tabelas de
   negócio numa transação com a trava de escrita da API, recoloca os dados iniciais e semeia com o gerador do
   `seed_demo.py` (pessoas, carros e ~4 semanas de histórico). O dia de hoje tem horário fixo (07:00 às 08:00):
-  um carro entregue, um pronto, seis na fila com as duas vagas livres e dois agendamentos à tarde. O script recusa
+  um carro entregue, um pronto, seis na fila com as duas vagas livres e dois agendamentos à tarde. A
+  `cliente@demo.invalid` é um cliente antigo **sem pedido hoje** (fora da cena do dia): abre com a última lavagem
+  entregue e o botão "Agendar nova lavagem". Limite aceito: a conta é uma só para todos, então quem agendar deixa um
+  pedido ativo para os próximos visitantes até o reinício (dá para cancelar enquanto está `agendado`). O script recusa
   rodar sem `DEMO=true`, sem senha válida, com `WHATSAPP_ATIVO=true` ou num servidor remoto sem
   `--permitir-remoto`; não imprime senha nem token (o log do Actions é público).
 
@@ -1575,6 +1579,7 @@ Cada funcionalidade é **um PR para `develop`**, com testes e CI verde:
 | 9 | `feature/entrega-e-agradecimento` | Entrega com forma de pagamento e desfazer, chave `entrega` em `mensagens-bot.json`, prontos de qualquer dia, "Copiar mensagem" do balcão, cartão "Lavagem entregue" |
 | 10 | `feature/painel-admin` | Ao vivo, histórico, finanças, configurações e equipe |
 | 11 | `release/1.0.0` | Deploy no Render (Blueprint), modo demonstração com reinício diário, IP do cliente atrás de proxies, `URL_SITE` validada, cabeçalhos de segurança, versão 1.0.0 e `CHANGELOG.md` |
+| 12 | `hotfix/1.0.1` | A conta `cliente@demo.invalid` sem pedido hoje (dá para agendar) e o aviso da demo com o caminho para a aba Criar conta |
 
 ---
 

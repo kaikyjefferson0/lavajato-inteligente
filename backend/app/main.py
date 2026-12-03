@@ -42,7 +42,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 
 PREFIXO_API = "/api/v1"
 # A mesma do backend/pyproject.toml e do frontend/package.json (há um teste).
-VERSAO = "1.0.0"
+VERSAO = "1.0.1"
 
 
 def preparar_banco() -> None:

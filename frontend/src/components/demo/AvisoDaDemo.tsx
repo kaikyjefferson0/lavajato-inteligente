@@ -1,5 +1,5 @@
 import { FlaskConical, LogIn } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { ErroDoEnvio } from '@/components/formulario/Envio'
 import { Button } from '@/components/ui/button'
 import { mensagemDeErro } from '@/lib/api'
@@ -15,6 +15,7 @@ const NOME_DO_PAPEL: Record<ContaPublica['papel'], string> = {
 /**
  * Só com DEMO=true na API: diz que os dados são fictícios e mostra os três acessos públicos,
  * cada um com um botão que já entra na conta (a senha também aparece, para quem prefere digitar).
+ * As contas são uma só para todos: quem quer testar do zero é levado à aba Criar conta.
  */
 export function AvisoDaDemo() {
   const demo = useDemonstracao()
@@ -60,6 +61,17 @@ export function AvisoDaDemo() {
       </ul>
       <p className="mt-3 text-sm">
         Senha das três contas: <span className="font-mono font-semibold break-all">{senha}</span>
+      </p>
+      <p className="mt-1 text-sm text-pretty">
+        Para testar do zero, crie sua conta na aba{' '}
+        <Link
+          to="/login?aba=criar"
+          replace
+          className="rounded-sm font-semibold underline underline-offset-4 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          Criar conta
+        </Link>
+        .
       </p>
       {entrar.isError && (
         <div className="mt-3">
