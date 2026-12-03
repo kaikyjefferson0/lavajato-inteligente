@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CircleAlert,
   CircleCheck,
-  Construction,
   FlaskConical,
   Info,
   MessageSquareText,
@@ -58,6 +57,7 @@ import { registrarPerguntaDeSaida } from '@/lib/saida'
 import { useTituloDaPagina } from '@/lib/titulo'
 import { cn } from '@/lib/utils'
 import { AbaFinancas } from '@/paginas/Financas'
+import { AbaHistorico } from '@/paginas/Historico'
 import { AbaAoVivo } from '@/paginas/PainelAoVivo'
 
 const TODOS_OS_SERVICOS = ['servicos', 'todos'] as const
@@ -1126,15 +1126,6 @@ function AbaConfiguracoes() {
   )
 }
 
-function EmConstrucao() {
-  return (
-    <p className="flex items-center gap-2 rounded-lg border bg-card p-4 text-muted-foreground">
-      <Construction aria-hidden="true" className="size-5 shrink-0" />
-      Em construção
-    </p>
-  )
-}
-
 const ABAS = ['ao-vivo', 'historico', 'financas', 'configuracoes'] as const
 type AbaDoAdmin = (typeof ABAS)[number]
 
@@ -1180,7 +1171,7 @@ export function Admin() {
           <AbaAoVivo />
         </TabsContent>
         <TabsContent value="historico" className="mt-4">
-          <EmConstrucao />
+          <AbaHistorico />
         </TabsContent>
         <TabsContent value="financas" className="mt-4">
           <AbaFinancas />
