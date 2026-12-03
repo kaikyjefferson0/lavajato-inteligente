@@ -15,9 +15,13 @@ O que faz, no banco que JÁ EXISTE em DATABASE_URL (o mesmo que o Render usa):
    `cliente@demo.invalid`) com SENHA_DEMO_PUBLICA, e as demais (clientes e o segundo operador,
    também @demo.invalid) com uma senha aleatória que ninguém conhece;
 4. monta o dia de hoje em horários fixos (07:00 às 08:00 de Recife), para a cena fazer sentido o
-   dia inteiro: um carro entregue, um pronto esperando a retirada, seis na fila (novos e antigos,
-   a `cliente@demo.invalid` entre eles), as duas vagas livres para quem testar o "Iniciar
-   lavagem", e dois agendamentos à tarde.
+   dia inteiro: um carro entregue, um pronto esperando a retirada, seis na fila (novos e antigos),
+   as duas vagas livres para quem testar o "Iniciar lavagem", e dois agendamentos à tarde.
+
+A `cliente@demo.invalid` é o Rafael, cliente antigo SEM pedido hoje: a conta abre com a última
+lavagem entregue e o botão "Agendar nova lavagem". A conta é uma só para todos: quem agendar
+deixa o pedido para os próximos visitantes até o reinício (dá para cancelar enquanto está
+"agendado"); o aviso da demo sugere criar uma conta para testar do zero.
 
 Recusa rodar (sem conectar em nada) sem DEMO=true, sem SENHA_DEMO_PUBLICA válida, com
 WHATSAPP_ATIVO=true (os celulares fictícios podem ser de alguém) ou com um servidor que não é
@@ -57,6 +61,7 @@ from scripts.seed_demo import (
     KLEBER,
     LARISSA,
     MARINA,
+    RAFAEL,
     RICARDO,
     Balcao,
     Conta,
@@ -71,7 +76,8 @@ EMAIL = dict(CONTAS_PUBLICAS)
 
 
 def perfil_publico(senha_publica: str) -> Perfil:
-    """Admin, operador e cliente públicos; a cliente pública é a Marina (na fila hoje)."""
+    """Admin, operador e cliente públicos. A conta cliente pública é o Rafael, cliente antigo
+    sem pedido hoje, para quem entrar poder agendar; a cena do dia não o usa."""
     return Perfil(
         admin=EMAIL["admin"],
         operadores=(EMAIL["operador"], f"aline@{DOMINIO_DA_DEMO}"),
@@ -79,7 +85,7 @@ def perfil_publico(senha_publica: str) -> Perfil:
         senha_publica=senha_publica,
         senha_interna=senha_aleatoria(),
         publicas=EMAILS_PUBLICOS,
-        trocas=((MARINA.chave, EMAIL["cliente"]),),
+        trocas=((RAFAEL.chave, EMAIL["cliente"]),),
     )
 
 

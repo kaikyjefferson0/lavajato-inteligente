@@ -1,5 +1,10 @@
 # lavajato inteligente
 
+[![CI](https://github.com/kaikyjefferson0/lavajato-inteligente/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kaikyjefferson0/lavajato-inteligente/actions/workflows/ci.yml)
+[![Versão 1.0.1](https://img.shields.io/badge/vers%C3%A3o-1.0.1-blue)](CHANGELOG.md)
+
+**[▶ Demonstração ao vivo: lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**
+
 Agendamento e fila do dia para lava-jato: o cliente marca pelo celular e acompanha o carro ao vivo, o
 operador sabe quem é o próximo e o dono vê o faturamento, sem planilha nem caderno.
 
@@ -7,15 +12,24 @@ operador sabe quem é o próximo e o dono vê o faturamento, sem planilha nem ca
 
 ## Demonstração
 
-O projeto está publicado no Render como **ambiente de demonstração**: a tela de login mostra três acessos
-(administrador, operador e cliente) com um botão para entrar em cada um. Os dados são fictícios e voltam ao
-estado inicial todo dia às 03:00 (horário de Recife): uma fila com seis carros e as duas vagas livres para testar
-o "Iniciar lavagem", e quatro semanas de histórico na aba Finanças.
+A versão 1.0.1 está no ar em **[lavajato-inteligente.onrender.com](https://lavajato-inteligente.onrender.com)**,
+como ambiente de demonstração:
 
-> O plano gratuito do Render dorme depois de 15 minutos sem acesso: o **primeiro acesso pode levar cerca de 1
-> minuto**. Depois disso, a navegação é normal.
+- Os acessos dos três perfis (**administrador**, **operador** e **cliente**) aparecem na própria tela de login, com
+  um botão para entrar em cada um.
+- Os dados são fictícios e reiniciam todo dia de madrugada: uma fila com seis carros e as duas vagas livres para
+  testar o "Iniciar lavagem", e quatro semanas de histórico na aba Finanças.
+- A conta de cliente é um cliente antigo, sem pedido em aberto: ela abre com a última lavagem entregue e o botão
+  "Agendar nova lavagem". Como é uma conta só para todos, quem agendar deixa o pedido para os próximos visitantes até
+  o reinício. Para testar do zero, crie sua conta na aba **Criar conta**.
+- Para a demonstração continuar aberta a todos, ficam desligados só: redefinir a senha de outra pessoa, desativar
+  contas e trocar a senha das contas públicas.
 
-Dica: abra o operador numa janela e o cliente em outra (ou no celular) para ver a fila mudar ao vivo.
+> O site roda no plano gratuito do Render, que dorme depois de 15 minutos sem acesso: o **primeiro acesso pode
+> levar cerca de 1 minuto**. Depois disso, a navegação é normal.
+
+Dica: agende como cliente numa janela e acompanhe pelo operador em outra (ou no celular): dê o "Chegou" e veja a
+fila mudar ao vivo.
 
 ## Funcionalidades
 
@@ -82,7 +96,7 @@ inclusive para o cliente de balcão, e mostra só o primeiro nome, o carro e o a
 | Tempo real | Server-Sent Events (SSE) |
 | Avisos | WhatsApp Cloud API (oficial da Meta), com modo console |
 | Qualidade | pytest, ruff, ESLint, Vitest, Testing Library |
-| Entrega | Docker multi-stage, docker-compose, GitHub Actions |
+| Entrega | Docker multi-stage, docker-compose, GitHub Actions; publicado no Render (Blueprint) com o banco no Neon |
 
 A API fica em `/api/v1`, com documentação interativa em `/docs`. Em produção é um serviço só: o FastAPI
 entrega a API e o React compilado na mesma origem.
@@ -179,6 +193,13 @@ docker run --rm -p 8000:8000 -e URL_SITE=https://seu-site.exemplo -e DATABASE_UR
 A imagem roda com `AMBIENTE=producao`: a API só sobe com `sslmode=require` na `DATABASE_URL` e uma `URL_SITE`
 `https://` que não seja `localhost` (para testar a imagem na sua máquina, passe também `-e AMBIENTE=desenvolvimento`).
 
+### Publicação (Render + Neon)
+
+A demonstração é essa mesma imagem, descrita no [`render.yaml`](render.yaml) (Blueprint: plano gratuito, região
+Virginia, junto do Neon). Cada merge na `main` publica sozinho, só depois dos checks do CI verdes. Os segredos
+(`DATABASE_URL` e `SENHA_DEMO_PUBLICA`) ficam no painel do Render e nos secrets do GitHub, nunca no repositório.
+Passo a passo e a conferência depois do deploy: seções 17.5 e 17.6 do [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md).
+
 ### Sem Docker
 
 Pré-requisitos: [uv](https://docs.astral.sh/uv/), Node.js 24 e um PostgreSQL 18. O mais simples é subir só
@@ -257,11 +278,11 @@ Os testes do backend precisam de um PostgreSQL local (o do compose: `docker comp
 cria um banco próprio (`lavajato_teste_...`), limpa as tabelas entre os testes e apaga o banco no fim; o conftest
 recusa servidores que não sejam locais.
 
-O GitHub Actions roda três jobs em cada PR e em cada push para `main` e `develop`: backend (ruff + pytest com um
-PostgreSQL 18 de serviço),
-frontend (lint, typecheck, testes e build) e o build da imagem Docker. Um quarto workflow, **Reiniciar
-demonstração**, recria os dados do site publicado todo dia (e sob demanda, em Actions > Run workflow). Antes de abrir um PR com mudança no front,
-`npm run ci:linux` (na pasta `frontend`) repete a verificação do front no mesmo Linux do CI, via Docker.
+O workflow **CI** do GitHub Actions roda três jobs em cada PR e em cada push para `main` e `develop`: backend
+(ruff + pytest com um PostgreSQL 18 de serviço), frontend (lint, typecheck, testes e build) e o build da imagem
+Docker. Um segundo workflow, **Reiniciar demonstração**, recria os dados do site publicado todo dia de madrugada (e
+sob demanda, em Actions > Run workflow). Antes de abrir um PR com mudança no front, `npm run ci:linux` (na pasta
+`frontend`) repete a verificação do front no mesmo Linux do CI, via Docker.
 
 ## Fluxo de trabalho
 
@@ -282,7 +303,7 @@ Detalhes em [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): fonte da verdade (decisões, modelo de dados, rotas × papéis, telas)
 - [`docs/WHATSAPP.md`](docs/WHATSAPP.md): avisos por WhatsApp, modo console e como ativar o envio real
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Git Flow, commits e checklist do PR
-- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão
+- [`CHANGELOG.md`](CHANGELOG.md): o que mudou em cada versão (atual: 1.0.1)
 - [`docs/PLANO-REFERENCIA.md`](docs/PLANO-REFERENCIA.md): plano do projeto antigo (só referência)
 
 ## Autor

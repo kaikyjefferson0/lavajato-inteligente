@@ -4,6 +4,17 @@ Todas as mudanças relevantes do projeto. Formato baseado em
 [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e versões em
 [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [1.0.1] - 2026-12-03
+
+### Corrigido
+
+- **Demonstração:** a conta `cliente@demo.invalid` nascia com uma lavagem na fila do dia e não conseguia agendar
+  (a tela abria no acompanhamento e a API recusava um segundo pedido). Agora ela é um cliente antigo sem pedido hoje:
+  abre com a última lavagem entregue e o botão "Agendar nova lavagem". A fila do dia continua a mesma.
+- O aviso da demonstração no login ganhou a linha "Para testar do zero, crie sua conta na aba Criar conta", com
+  link para a aba: a conta pública é uma só para todos, e quem agendar deixa o pedido para os próximos visitantes
+  até o reinício.
+
 ## [1.0.0] - 2026-12-03
 
 Primeira versão publicada: a demonstração no Render, com o banco no Neon.
@@ -47,4 +58,5 @@ Primeira versão publicada: a demonstração no Render, com o banco no Neon.
 - O "·" que separa os dados não abre mais a linha nova quando ela quebra no celular (resumo do agendamento e
   cartões do operador).
 
+[1.0.1]: https://github.com/kaikyjefferson0/lavajato-inteligente/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/kaikyjefferson0/lavajato-inteligente/releases/tag/v1.0.0
