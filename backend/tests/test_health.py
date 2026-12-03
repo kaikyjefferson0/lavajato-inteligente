@@ -154,3 +154,17 @@ def test_producao_com_ssl_obrigatorio_sobe(modo: str) -> None:
 
     assert config.url_banco == url
     assert "s@ep" not in repr(config)  # a senha da URL não vai para o log
+
+
+def test_versao_e_a_mesma_no_back_no_front_e_no_docs(cliente: TestClient) -> None:
+    import json
+    import tomllib
+
+    from app.core.config import RAIZ_REPOSITORIO
+    from app.main import VERSAO
+
+    pyproject = tomllib.loads((RAIZ_REPOSITORIO / "backend" / "pyproject.toml").read_text("utf-8"))
+    package = json.loads((RAIZ_REPOSITORIO / "frontend" / "package.json").read_text("utf-8"))
+
+    assert pyproject["project"]["version"] == package["version"] == VERSAO
+    assert cliente.get("/api/v1/openapi.json").json()["info"]["version"] == VERSAO

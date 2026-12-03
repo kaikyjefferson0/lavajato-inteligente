@@ -41,6 +41,8 @@ from app.modulos.usuarios.admin_inicial import garantir_admin_inicial
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
 PREFIXO_API = "/api/v1"
+# A mesma do backend/pyproject.toml e do frontend/package.json (há um teste).
+VERSAO = "1.0.0"
 
 
 def preparar_banco() -> None:
@@ -105,7 +107,7 @@ def criar_api_v1() -> APIRouter:
 def criar_app() -> FastAPI:
     app = FastAPI(
         title="lavajato-inteligente",
-        version="0.1.0",
+        version=VERSAO,
         summary="Agendamento e fila de lava-jato",
         docs_url="/docs",
         redoc_url=None,
